@@ -19,7 +19,7 @@ public static class SubscriptionHosting
         builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = TimeSpan.FromSeconds(45));
         builder.Services.AddSingleton<SubscriptionSoap>();
         builder.Services.AddSingleton(s => new SubscriptionReportRunner(s.GetRequiredService<CatalogService>(),
-            s.GetRequiredService<SubscriptionSoap>().Parameters, s.GetRequiredService<SubscriptionSoap>().Client, options));
+            s.GetRequiredService<SubscriptionSoap>().Parameters, s.GetRequiredService<SubscriptionSoap>().Client, options, portal));
         builder.Services.AddSingleton<ISubscriptionReportRunner>(s => s.GetRequiredService<SubscriptionReportRunner>());
         builder.Services.AddSingleton<SubscriptionService>();
         builder.Services.AddSingleton<SubscriptionWorker>();

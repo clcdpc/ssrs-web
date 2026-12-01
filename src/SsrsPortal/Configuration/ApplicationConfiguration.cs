@@ -17,6 +17,10 @@ internal sealed record ApplicationConfiguration(PortalOptions Portal, CatalogMon
         monitor.Validate();
         var entra = ExternalConfigurationLoader.Bind<EntraOptions>(configuration, "Entra");
         entra.Validate(portal.TestAuth);
+        if (configuration.GetSection("Subscriptions:MaxLinkCharacters").Exists())
+        {
+            throw new InvalidOperationException("Remove Subscriptions:MaxLinkCharacters. Configure Portal:MaxReportLinkQueryBytes and Portal:MaxReportLinkUrlBytes to match the commissioned site.");
+        }
         var subscriptions = ExternalConfigurationLoader.Bind<SubscriptionOptions>(configuration, "Subscriptions", false);
         subscriptions.Validate();
         FileLoggingOptions.Validate(configuration);

@@ -15,6 +15,8 @@ public sealed class PortalOptions
     public int MaxMetadataItems { get; set; } = 6000;
     public int MaxOptions { get; set; } = 5000;
     public int MaxParameters { get; set; } = 100;
+    public int MaxReportLinkQueryBytes { get; set; } = 2048;
+    public int MaxReportLinkUrlBytes { get; set; } = 4096;
     public int MaxStreams { get; set; } = 100;
     public int MaxToggleActions { get; set; } = 1000;
     public int MaxSessions { get; set; } = 100;
@@ -40,6 +42,10 @@ public sealed class PortalOptions
             throw new InvalidOperationException("Test authentication requires synthetic SOAP.");
         }
         var uri = ReportServerUri(ReportServer);
+        if (MaxReportLinkQueryBytes < 1 || MaxReportLinkQueryBytes > MaxReportLinkUrlBytes || MaxReportLinkUrlBytes > 224 * 1024)
+        {
+            throw new InvalidOperationException("Portal report link limits require 1 <= MaxReportLinkQueryBytes <= MaxReportLinkUrlBytes <= 229376 bytes.");
+        }
         if (RequestSeconds is < 1 or > 120 || MaxSoapBytes is < 1024 or > 64 * 1024 * 1024 ||
             MaxOutputBytes is < 128 or > 32 * 1024 * 1024 || MaxMetadataItems is < 1 or > 10000 ||
             MaxOptions is < 1 or > 10000 || MaxParameters is < 1 or > 200 || MaxStreams is < 1 or > 200 || MaxToggleActions is < 1 or > 2000 ||

@@ -21,7 +21,6 @@ public sealed class SubscriptionOptions
     public int MaxRecipients { get; set; } = 20;
     public int MaxSubscriptionsPerOwner { get; set; } = 100;
     public int MaxAttachmentBytes { get; set; } = 6 * 1024 * 1024;
-    public int MaxLinkCharacters { get; set; } = 16000;
     public int MaxAttempts { get; set; } = 3;
 
     public void Validate()
@@ -41,7 +40,7 @@ public sealed class SubscriptionOptions
                 string.IsNullOrWhiteSpace(MessageStream) || MessageStream.Length > 100 || MessageStream.Any(char.IsControl) ||
                 Workers is < 1 or > 8 || ExecutionSeconds is < 30 or > 3600 || DeliverySeconds is < 5 or > 120 ||
                 MaxRecipients is < 1 or > 50 || MaxSubscriptionsPerOwner is < 1 or > 1000 ||
-                MaxAttachmentBytes is < 1024 or > 6 * 1024 * 1024 || MaxLinkCharacters is < 1024 or > 224 * 1024 || MaxAttempts is < 1 or > 5)
+                MaxAttachmentBytes is < 1024 or > 6 * 1024 * 1024 || MaxAttempts is < 1 or > 5)
             { throw new ArgumentException(); }
         }
         catch (Exception e) when (e is ArgumentException or FormatException)

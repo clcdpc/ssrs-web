@@ -681,8 +681,10 @@
                     else { for (const value of selected) { url.searchParams.append(field.name, value); } }
                 }
                 if (fields.length && noExecute) { url.searchParams.append("portal:noExecute", "true"); }
-                if (new TextEncoder().encode(JSON.stringify({ query: url.search })).length > 224 * 1024) {
-                    throw new Error("These selections exceed the report link size limit. Select fewer values before copying.");
+                const encoder = new TextEncoder();
+                if (encoder.encode(url.search.slice(1)).length > Number(report.dataset.maxLinkQueryBytes) ||
+                    encoder.encode(url.pathname + url.search).length > Number(report.dataset.maxLinkUrlBytes)) {
+                    throw new Error("This report link is too long. Use fewer or shorter inputs, or select View report.");
                 }
                 if (!navigator.clipboard?.writeText) { throw new Error("Clipboard access is unavailable. Allow clipboard access in your browser and try again."); }
                 await navigator.clipboard.writeText(url.href);

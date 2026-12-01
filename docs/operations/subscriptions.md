@@ -69,10 +69,11 @@ All settings belong under `Subscriptions` in the existing external file. Default
 - `MaxRecipients`: 20 (1–50).
 - `MaxSubscriptionsPerOwner`: 100 (1–1000).
 - `MaxAttachmentBytes`: 6291456 (1024–6291456).
-- `MaxLinkCharacters`: 16000 (1024–229376).
 - `MaxAttempts`: 3 (1–5).
 
 `PostmarkServerToken` and `From` are required only when enabled. `PortalBaseUrl` must be an HTTPS origin with no path, query or credentials. Connection `Initial Catalog` must be `SsrsWeb`.
+
+Link and combined delivery use the portal's shared byte limits at creation, editing and execution. A resolved link that exceeds either limit fails before delivery. Choose fewer inputs or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](README.md#report-link-hosting)
 
 Schedule definitions are independent of Hangfire job IDs. Options include one-time; elapsed-minute intervals (5–10080 minutes); local daily/every N days; selected weekdays/every N weeks; selected month days; relative weekdays (first through fourth or last); and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
 

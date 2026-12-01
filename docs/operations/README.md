@@ -36,15 +36,36 @@ Tune portal/SSRS deadlines and capacity only after synthetic load and approved l
 
 Canonical `/report/...` routes identify catalog-authorized reports, not SSRS URL-access endpoints. Queries can contain report inputs. Disable IIS `cs-uri-query`, proxy query logs, request/body tracing and framework request-start logging, as for OIDC callbacks. Application exception and scoped execution logs retain their restricted access rules.
 
-Link limits are:
+Clipboard and subscription report links default to **2,048 bytes for the encoded query** and **4,096 bytes for the encoded request target**. These defaults match the standard IIS request-filtering limits. The query count starts after `?`. The target includes the escaped path, any application path base, and the entire query with its `?` separator. The origin and fragment are excluded. A link may reach either limit exactly. [IIS request limits](https://learn.microsoft.com/en-us/iis/configuration/system.webserver/security/requestfiltering/requestlimits/)
+
+Before upgrading, remove `Subscriptions:MaxLinkCharacters` from the external file, including on hosts with subscriptions disabled. Its presence stops startup and deployment validation with migration instructions. The previous default of 16,000 characters counted the absolute subscription URL. Use the new defaults unless the site has been commissioned for different byte limits. Update `Deployment:ConfigurationRevision` when editing the file.
+
+Inspect the effective configuration at the SSRS Web site or application from an administrative PowerShell prompt. Substitute the initialized site name if it differs.
+
+```powershell
+$appcmd = Join-Path $env:windir 'System32/inetsrv/appcmd.exe'
+& $appcmd list config 'ssrs-web/' /section:system.webServer/security/requestFiltering /config:*
+```
+
+If larger links are required, record the existing settings. This example sets an 8 KiB query and a 12 KiB URL limit for this site. Repeat the inspection and check the effective limits on any proxy in front of the site.
+
+```powershell
+& $appcmd set config 'ssrs-web/' /section:system.webServer/security/requestFiltering /requestLimits.maxQueryString:8192 /requestLimits.maxUrl:12288 /commit:apphost
+```
+
+Set `Portal:MaxReportLinkQueryBytes` and `Portal:MaxReportLinkUrlBytes` at or below the corresponding effective limits, then validate the external configuration and restart the portal through the commissioned procedure. Subscriptions recheck resolved defaults before delivery. Interactive runs and attachment-only subscriptions retain their own bounds.
+
+**Live IIS acceptance remains open.** Use a safe test report and non-sensitive values through the deployed HTTPS hostname. Copy and open a boundary-sized link in a fresh signed-in tab and open a delivered subscription link. Verify the resolved selections, including repeated values, explicit nulls and encoded Unicode. Test each boundary independently with the other limit allowing headroom. Add one encoded ASCII byte and confirm copying or saving the link is refused. To check IIS itself, open a manually extended test URL beyond each effective IIS limit and inspect the IIS log substatus (404.15 for query length, 404.14 for URL length). Record byte counts and outcomes without recording the input values.
+
+Independent application safeguards include the following limits.
 
 - Kestrel request lines, total headers and HTTP/2 header fields: 256 KiB, matching the body bound.
-- Link initialization and Copy report link: 224 KiB.
+- Link initialization and parameter-selection requests: 224 KiB.
 - Inputs: 100 by default, at most 200.
 - Selected values per input: at most 5,000, also bounded by `MaxOptions`.
 - Each value: 2,048 characters. Catalog paths: 512 characters.
 
-IIS/proxies may reject smaller URLs **before ASP.NET Core runs**. Review finite URL/query/request-line limits for large selections. Kestrel success does not prove IIS support. Test encoded percent, plus, question-mark and Unicode names through actual request filtering. Do not disable filtering or change operational IIS settings merely to bypass failures. Keep strict segment validation, catalog authorization and the generated `web.config` security restrictions.
+IIS and proxies can also reject particular encoded characters before ASP.NET Core runs. Include percent, plus, question-mark and Unicode report names in live verification. Preserve filtering, catalog authorization and the generated `web.config` security restrictions.
 
 Recycling clears local catalog IDs and sessions, but canonical links remain valid. Existing-tab recovery can report expiry and restore the original link without rerunning. A fresh valid parameterized link runs through normal staff/antiforgery checks. Legacy opaque-ID addresses may fail after recycle. PDF Print and downloads use owner-bound sessions and no-store responses.
 
@@ -94,7 +115,7 @@ Before readiness, actual worker startup must protect/unprotect a local smoke val
 
 ### Configuration reference
 
-Required values have no operational default. Sizes below are bytes, with MiB equivalents. See [report link hosting](#report-link-hosting) for fixed request/link limits, [persistent keys](#persistent-data-protection-keys) for `DataProtection`, and [subscriptions](subscriptions.md#configuration-bounds-and-scheduling) for delivery settings.
+Required values have no operational default. Sizes below are bytes, with MiB equivalents. See [report link hosting](#report-link-hosting) for IIS commissioning, [persistent keys](#persistent-data-protection-keys) for `DataProtection`, and [subscriptions](subscriptions.md#configuration-bounds-and-scheduling) for delivery settings.
 
 | JSON setting | Required value, default and supported bounds |
 | --- | --- |
@@ -120,6 +141,8 @@ Required values have no operational default. Sizes below are bytes, with MiB equ
 | `Portal:MaxMetadataItems` | `6,000`; 1–10,000 combined catalog items |
 | `Portal:MaxOptions` | `5,000`; 1–10,000 choices per parameter; selected values are also capped at 5,000 |
 | `Portal:MaxParameters` | `100`; 1–200 parameters per report |
+| `Portal:MaxReportLinkQueryBytes` | Defaults to 2,048 bytes. Range is 1 through `MaxReportLinkUrlBytes`. |
+| `Portal:MaxReportLinkUrlBytes` | Defaults to 4,096 bytes. Maximum is 229,376 bytes (224 KiB). |
 | `Portal:MaxStreams` | `100`; 1–200 output streams per rendered page |
 | `Portal:MaxToggleActions` | `1,000`; 1–2,000 expand/collapse actions per rendered page; mappings also consume session budgets |
 | `Portal:MaxSessions` | `100`; 1–500 logical sessions per process; a pending replacement may share its source session's capacity slot |
