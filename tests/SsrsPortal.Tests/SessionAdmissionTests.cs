@@ -29,11 +29,19 @@ public sealed class SessionAdmissionTests
         h.Options.Validate(true);
         var run = await h.Execution.RunAsync("owner", (await h.Report()).Id, Harness.Inputs(), default);
         var retained = h.Sessions.Snapshot();
-        using (var lease = await h.Sessions.AcquireAsync(run.Token, "owner", default))
+        using var slots = Slots(2);
+        using (var lease = await h.Sessions.AcquireAsync(run.Token, "owner", default, slots))
         {
             Assert.Contains("Page 1", lease.Session.Html);
             Assert.Equal((minimum - session) * MiB, h.Sessions.Snapshot().Bytes - retained.Bytes);
+            var contender = h.Sessions.Reserve("other", lease.Session.Report);
+            Assert.Equal("capacity", (await Assert.ThrowsAsync<PortalException>(() =>
+                h.Sessions.AcquireAsync(contender.Token, "other", default, slots))).Code);
+            Assert.Equal(0, contender.Active);
+            Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
+            Assert.True(h.Sessions.Cancel(contender.Token, "other"));
         }
+        Assert.Equal(2, slots.GetStatistics()!.CurrentAvailablePermits);
         Assert.Equal(retained, h.Sessions.Snapshot());
     }
 
