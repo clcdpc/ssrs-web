@@ -31,8 +31,10 @@ Run the remaining packaging, dependency, and repository checks:
 ```powershell
 dotnet publish src/SsrsPortal/SsrsPortal.csproj -c Release --no-build --no-restore -o artifacts/publish
 pwsh -NoProfile -File ./scripts/release/Export-ThirdPartyNotices.ps1 -PublishDirectory artifacts/publish
-pwsh -NoProfile -File ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath "$PWD/artifacts/administrative-setup.zip" -SourceCommit (git rev-parse HEAD)
-pwsh -NoProfile -File ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip
+$sourceCommit = git rev-parse HEAD # For a release rebuild, use the reviewed tag commit.
+pwsh -NoProfile -File ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath "$PWD/artifacts/administrative-setup.zip" -SourceCommit $sourceCommit
+pwsh -NoProfile -File ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip -ExpectedSourceCommit $sourceCommit
+python tests/release/test_setup_archive.py
 dotnet list SsrsPortal.slnx package --vulnerable --include-transitive
 npm audit --audit-level=low
 node --test scripts/check-generated-artifacts.test.cjs

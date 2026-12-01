@@ -35,7 +35,7 @@ Use this procedure for deployed DEV and Production when subscriptions are requir
    - Hangfire attribution/licenses under `Database/Licenses/Hangfire`; project `LICENSE` and `COPYRIGHT.md` under `Database/Licenses/Project`.
    - `Operations/Configure-SubscriptionIis.ps1`.
 
-   The deterministic manifest records exact source and file hashes. The artifact does not authorize execution. For local verification, generate it with `New-SubscriptionSetupArtifact.ps1`, then run `Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip`. Original SQL bytes and validation are preserved. No operational JSON or credentials ship.
+   The deterministic manifest records exact source and file hashes. The artifact does not authorize execution. For a local rebuild, set `$sourceCommit` to the reviewed release commit in your Git checkout. Generate with `New-SubscriptionSetupArtifact.ps1 -OutputPath "$PWD/artifacts/administrative-setup.zip" -SourceCommit $sourceCommit`, then run `Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip -ExpectedSourceCommit $sourceCommit`. Original SQL bytes and validation are preserved. No operational JSON or credentials ship.
 
 2. As SQL migration administrator, provision a dedicated `SsrsWeb` database, backup/recovery policy, TLS and IIS service-account login/user. Run `pwsh ./Database/Initialize-Subscriptions.ps1 -SqlServer sql.example.invalid` with integrated administrative authentication. Add `-TrustServerCertificate` only to deliberately trust that server's certificate. Alternatively, run all three numbered scripts in order in SSMS.
 

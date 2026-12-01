@@ -5,6 +5,53 @@ $script:ReleaseRepositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 
 function Stop-Release([string] $Code) { throw [IO.InvalidDataException]::new($Code) }
 function Get-ReleaseHash([string] $Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Get-ReleaseBytesHash([byte[]] $Bytes) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant() }
+function Resolve-SetupCommit([string] $SourceCommit) {
+    if ($SourceCommit -cnotmatch '\A[0-9a-fA-F]{40}\z') { Stop-Release "Release.InvalidSourceCommit: $SourceCommit" }
+    $commit = git --no-replace-objects -C $script:ReleaseRepositoryRoot rev-parse --verify "${SourceCommit}^{commit}"
+    if ($LASTEXITCODE -ne 0 -or $commit -ine $SourceCommit) {
+        Stop-Release "Release.InvalidSourceCommit: $SourceCommit"
+    }
+    return $commit
+}
+
+function Get-SetupPayload([string] $Commit) {
+    $sources = @{}
+    foreach ($name in @('001-Subscriptions.sql','002-Hangfire.sql','003-SubscriptionPermissions.sql','Initialize-Subscriptions.ps1')) {
+        $sources["Database/$name"] = "scripts/subscriptions/$name"
+    }
+    foreach ($name in @('LICENSE.md','COPYING','COPYING.LESSER','README.md')) {
+        $sources["Database/Licenses/Hangfire/$name"] = "scripts/subscriptions/vendor/hangfire/$name"
+    }
+    foreach ($name in @('LICENSE','COPYRIGHT.md')) {
+        $sources["Database/Licenses/Project/$name"] = $name
+    }
+    $sources['Operations/Configure-SubscriptionIis.ps1'] = 'scripts/subscriptions/Configure-SubscriptionIis.ps1'
+
+    $payload = @{}
+    foreach ($entry in $sources.GetEnumerator()) {
+        $object = "${Commit}:$($entry.Value)"
+        $start = [Diagnostics.ProcessStartInfo]::new('git')
+        $start.WorkingDirectory = $script:ReleaseRepositoryRoot
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        foreach ($argument in @('--no-replace-objects', 'cat-file', 'blob', $object)) {
+            $start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        $memory = [IO.MemoryStream]::new()
+        try {
+            $process.StandardOutput.BaseStream.CopyTo($memory)
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { Stop-Release "Release.MissingSourceBlob: $object" }
+            $payload[$entry.Key] = $memory.ToArray()
+        } finally {
+            $memory.Dispose()
+            $process.Dispose()
+        }
+    }
+    return $payload
+}
+
 function Read-ReleaseJson([byte[]] $Bytes) {
     if ($Bytes.Length -gt 4194304) { Stop-Release 'Release.JsonBound' }
     $value = [Text.UTF8Encoding]::new($false,$true).GetString($Bytes)
