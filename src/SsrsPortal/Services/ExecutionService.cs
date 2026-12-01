@@ -27,7 +27,7 @@ public sealed class ExecutionService(SsrsClient soap, CatalogService catalog, Pa
         logger?.LogDebug("Report execution started for {ReportPath}.", report.Path);
         try
         {
-            using var lease = await sessions.AcquireAsync(session.Token, owner, ct);
+            using var lease = await sessions.AcquireAsync(session.Token, owner, ct, waitForSession: false);
             var info = await soap.LoadAsync(report.Path, lease.Cancellation);
             if (info.CredentialsRequired)
             {

@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Net;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using SsrsPortal.Mock;
@@ -27,6 +29,7 @@ internal static class BrowserCheckRunner
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var probe = new FirstPageProbe();
+            var charts = new ChartStreamProbe();
             // Qualify the additional navigation against the real inherited dark
             // branding and wide PNG in the successful cold-start scenario.
             var configuration = mode == "valid" ? new Dictionary<string, string?>
@@ -37,7 +40,11 @@ internal static class BrowserCheckRunner
             await using var factory = new PortalFactory(configuration, configureServices: services =>
             {
                 services.AddSingleton(new SyntheticSsrsHandler { Branding = SyntheticBranding.Dark with { Logo = SyntheticBranding.SsrsWideLogo, Gate = gate.Task } });
-                services.Configure<MvcOptions>(options => options.Filters.Add(probe));
+                services.Configure<MvcOptions>(options =>
+                {
+                    options.Filters.Add(probe);
+                    options.Filters.Add(charts);
+                });
             });
             await using var host = factory.WithWebHostBuilder(builder => builder.UseContentRoot(Path.Combine(root, "src", "SsrsPortal")));
             host.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps()));
@@ -84,6 +91,24 @@ internal static class BrowserCheckRunner
                         await process.StandardInput.WriteLineAsync("OUTAGE_READY");
                         await process.StandardInput.FlushAsync();
                     }
+                    else if (line == "START_CHARTS")
+                    {
+                        mock!.TargetResponseGates["RenderStream|(execution)"] = charts.Release.Task;
+                        await process.StandardInput.WriteLineAsync("CHARTS_READY");
+                        await process.StandardInput.FlushAsync();
+                    }
+                    else if (line == "WAIT_FOR_CHARTS")
+                    {
+                        await charts.Queued.Task.WaitAsync(deadline.Token);
+                        var slots = host.Services.GetRequiredService<ConcurrencyLimiter>();
+                        if (slots.GetStatistics()!.CurrentAvailablePermits != 7)
+                        {
+                            throw new InvalidOperationException("Only the active chart stream should hold an API permit.");
+                        }
+                        await process.StandardInput.WriteLineAsync("CHARTS_QUEUED");
+                        await process.StandardInput.FlushAsync();
+                    }
+                    else if (line == "RELEASE_CHARTS") { charts.Release.TrySetResult(); }
                     else { Console.WriteLine(line); }
                 }
                 await process.WaitForExitAsync(deadline.Token);
@@ -106,6 +131,22 @@ internal static class BrowserCheckRunner
         {
             if (context.HttpContext.User.Identity?.IsAuthenticated == true && context.HttpContext.Request.Path == "/") { Entered.TrySetResult(); }
             await next();
+        }
+    }
+
+    private sealed class ChartStreamProbe : IAsyncResourceFilter, IOrderedFilter
+    {
+        public int Order => int.MinValue;
+        public TaskCompletionSource Queued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _streams;
+
+        public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
+        {
+            var executing = next();
+            if (context.ActionDescriptor is ControllerActionDescriptor { ControllerName: "Reports", ActionName: "Stream" }
+                && Interlocked.Increment(ref _streams) == 3) { Queued.TrySetResult(); }
+            await executing;
         }
     }
 }

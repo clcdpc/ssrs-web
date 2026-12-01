@@ -480,6 +480,16 @@ public sealed class ExternalConfigurationTests
     }
 
     [Theory]
+    [InlineData(33554432)]
+    [InlineData(92274687)]
+    public async Task UnusableAggregateBudgetReportsItsCalculatedStartupMinimum(long aggregate)
+    {
+        await using var factory = new PortalFactory(new() { ["Portal:MaxAggregateSessionBytes"] = aggregate.ToString() });
+        var error = Assert.Throws<InvalidOperationException>(() => factory.Browser());
+        Assert.Contains("Portal:MaxAggregateSessionBytes must be at least 92274688 bytes", error.Message);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("SECRET_SQL_SYNTAX_SENTINEL")]
     [InlineData("Server=sql.invalid;Database=ReportServer;User ID=SECRET_USER_SENTINEL;Password=SECRET_SQL_SENTINEL;Encrypt=true")]

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.RateLimiting;
 using SsrsPortal.Core;
 
 namespace SsrsPortal.Services;
@@ -80,7 +81,8 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         }
     }
 
-    public async Task<SessionLease> AcquireAsync(string token, string owner, CancellationToken ct)
+    public async Task<SessionLease> AcquireAsync(string token, string owner, CancellationToken ct,
+        ConcurrencyLimiter? executionSlots = null, bool waitForSession = true)
     {
         ReportSession s;
         lock (_sync)
@@ -91,19 +93,30 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
                 logger?.LogWarning("Report session invalid or expired for owner {Owner}.", owner);
                 throw new PortalException("session", 404);
             }
+            // One holder plus at most one report's worth of resource waiters.
+            if (s.Active >= 1 + options.MaxStreams) { throw new PortalException("capacity", 429); }
             s.Active++;
         }
         var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Stop.Token);
         linked.CancelAfter(TimeSpan.FromSeconds(options.RequestSeconds));
         var entered = false;
+        RateLimitLease? permit = null;
         try
         {
-            await s.Gate.WaitAsync(linked.Token);
-            entered = true;
+            // Existing sessions take their gate before global admission. Run already owns
+            // global admission and may only try the gate of its newly reserved session.
+            entered = await s.Gate.WaitAsync(waitForSession ? Timeout.Infinite : 0, linked.Token);
+            if (!entered) { throw new PortalException("capacity", 429); }
+            if (executionSlots != null)
+            {
+                permit = await executionSlots.AcquireAsync(1, linked.Token);
+                if (!permit.IsAcquired) { throw new PortalException("capacity", 429); }
+            }
+            linked.Token.ThrowIfCancellationRequested();
             lock (_sync)
             {
                 Expire();
-                var scratch = options.MaxSoapBytes + 2L * options.MaxOutputBytes;
+                var scratch = options.WorkingSpaceBytes;
                 if (s.Removed)
                 {
                     throw new PortalException("session", 404);
@@ -113,11 +126,12 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
                     throw new PortalException("capacity", 429);
                 }
                 _bytes += scratch;
-                return new SessionLease(this, s, linked, scratch);
+                return new SessionLease(this, s, linked, scratch, permit);
             }
         }
         catch
         {
+            permit?.Dispose();
             linked.Dispose();
             if (entered)
             {
@@ -323,11 +337,12 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         }
     }
 
-    internal void Release(ReportSession s, long scratch)
+    internal void Release(ReportSession s, long scratch, RateLimitLease? permit)
     {
         lock (_sync)
         {
             _bytes -= scratch;
+            permit?.Dispose();
             s.LastAccess = time.GetUtcNow();
             s.Gate.Release();
             s.Active--;
@@ -356,14 +371,14 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
     }
 }
 
-public sealed class SessionLease(SessionStore store, ReportSession session, CancellationTokenSource linked, long scratch) : IDisposable
+public sealed class SessionLease(SessionStore store, ReportSession session, CancellationTokenSource linked, long scratch, RateLimitLease? permit) : IDisposable
 {
     public ReportSession Session { get; } = session;
     public CancellationToken Cancellation => linked.Token;
     public void Dispose()
     {
         linked.Dispose();
-        store.Release(Session, scratch);
+        store.Release(Session, scratch, permit);
     }
 }
 

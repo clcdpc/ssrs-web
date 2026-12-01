@@ -1,0 +1,170 @@
+using System.Net;
+using System.Threading.RateLimiting;
+using Microsoft.Extensions.DependencyInjection;
+using SsrsPortal.Core;
+using SsrsPortal.Mock;
+using SsrsPortal.Services;
+
+namespace SsrsPortal.Tests;
+
+public sealed class SessionAdmissionTests
+{
+    private const int MiB = 1024 * 1024;
+
+    [Theory]
+    [InlineData(24, 16, 32, 88)]
+    [InlineData(20, 16, 32, 84)]
+    [InlineData(24, 12, 32, 80)]
+    [InlineData(24, 16, 16, 72)]
+    public async Task MinimumBudgetRunsReportAndMatchesActualReservation(int soap, int output, int session, int minimum)
+    {
+        using var h = new Harness();
+        h.Options.Validate(true);
+        h.Options.MaxSoapBytes = soap * MiB;
+        h.Options.MaxOutputBytes = output * MiB;
+        h.Options.MaxSessionBytes = session * MiB;
+        h.Options.MaxAggregateSessionBytes = minimum * MiB - 1;
+        Assert.Contains($"{minimum * MiB} bytes", Assert.Throws<InvalidOperationException>(() => h.Options.Validate(true)).Message);
+        h.Options.MaxAggregateSessionBytes++;
+        h.Options.Validate(true);
+        var run = await h.Execution.RunAsync("owner", (await h.Report()).Id, Harness.Inputs(), default);
+        var retained = h.Sessions.Snapshot();
+        using (var lease = await h.Sessions.AcquireAsync(run.Token, "owner", default))
+        {
+            Assert.Contains("Page 1", lease.Session.Html);
+            Assert.Equal((minimum - session) * MiB, h.Sessions.Snapshot().Bytes - retained.Bytes);
+        }
+        Assert.Equal(retained, h.Sessions.Snapshot());
+    }
+
+    [Fact]
+    public async Task ChartWaitersUseOneSessionAndLeaveAllOtherExecutionSlotsAvailable()
+    {
+        using var h = new Harness(o => o.MaxStreams = 16);
+        using var slots = Slots(8);
+        var report = await h.Report("Expandable Groups");
+        var input = new ParameterInput(new() { ["initiallyExpanded"] = ["false"], ["behavior"] = ["charts"] });
+        var run = await h.Execution.RunAsync("owner", report.Id, input, default);
+        var second = await h.Execution.RunAsync("other", report.Id, input, default);
+        var before = h.Sessions.Snapshot();
+        Task[] images;
+        using (var holder = await h.Sessions.AcquireAsync(run.Token, "owner", default, slots))
+        {
+            // Each call runs synchronously to the contested gate, so all 16 waiters
+            // are registered before we inspect either permits or working space.
+            images = holder.Session.Streams.Keys.Select(async stream =>
+            {
+                using var lease = await h.Sessions.AcquireAsync(run.Token, "owner", default, slots);
+                var image = await h.Execution.StreamAsync(lease, stream);
+                Assert.Equal("image/png", image.MimeType);
+            }).ToArray();
+            Assert.Equal(16, images.Length);
+            Assert.All(images, task => Assert.False(task.IsCompleted));
+            Assert.Equal(7, slots.GetStatistics()!.CurrentAvailablePermits);
+            Assert.Equal(0, slots.GetStatistics()!.CurrentQueuedCount);
+            Assert.Equal(before.Bytes + h.Options.WorkingSpaceBytes, h.Sessions.Snapshot().Bytes);
+            Assert.Equal("capacity", (await Assert.ThrowsAsync<PortalException>(() =>
+                h.Sessions.AcquireAsync(run.Token, "owner", default, slots))).Code);
+            using var other = await h.Sessions.AcquireAsync(second.Token, "other", default, slots);
+            Assert.Equal("image/png", (await h.Execution.StreamAsync(other, other.Session.Streams.Keys.First())).MimeType);
+        }
+        await Task.WhenAll(images).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(before, h.Sessions.Snapshot());
+        Assert.Equal(8, slots.GetStatistics()!.CurrentAvailablePermits);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationAtEitherGateReleasesEveryReference(bool revoke)
+    {
+        using var h = new Harness();
+        using var slots = Slots(1);
+        var report = await h.Report();
+        var session = h.Sessions.Reserve("owner", report);
+        var second = h.Sessions.Reserve("other", report);
+        var baseline = h.Sessions.Snapshot();
+        using (var occupied = slots.AttemptAcquire())
+        using (var abort = new CancellationTokenSource())
+        {
+            var globalWait = h.Sessions.AcquireAsync(session.Token, "owner", abort.Token, slots);
+            var sessionWait = h.Sessions.AcquireAsync(session.Token, "owner", abort.Token, slots);
+            Assert.False(globalWait.IsCompleted);
+            Assert.False(sessionWait.IsCompleted);
+            Assert.Equal(1, slots.GetStatistics()!.CurrentQueuedCount);
+            Assert.Equal("capacity", (await Assert.ThrowsAsync<PortalException>(() =>
+                h.Sessions.AcquireAsync(second.Token, "other", default, slots))).Code);
+            Assert.Equal(0, second.Active);
+            Assert.Equal(baseline, h.Sessions.Snapshot());
+            if (revoke) { h.Sessions.Cancel(session.Token, "owner"); }
+            else { abort.Cancel(); }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => globalWait);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sessionWait);
+            Assert.Equal(0, session.Active);
+            Assert.Equal(0, slots.GetStatistics()!.CurrentQueuedCount);
+        }
+        using (var next = await h.Sessions.AcquireAsync(second.Token, "other", default, slots))
+        {
+            Assert.Equal(0, slots.GetStatistics()!.CurrentAvailablePermits);
+        }
+        Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
+        h.Sessions.CancelOwner("owner");
+        h.Sessions.CancelOwner("other");
+        Assert.Equal((0, 0L), h.Sessions.Snapshot());
+    }
+
+    [Fact]
+    public async Task StreamAndInfoWaitBeforeAdmissionAndReleaseCapacityAfterSoapFailure()
+    {
+        await using var f = new PortalFactory();
+        using var user = await f.Login();
+        var run = await user.Run();
+        var store = f.Services.GetRequiredService<SessionStore>();
+        var slots = f.Services.GetRequiredService<ConcurrencyLimiter>();
+        var before = store.Snapshot();
+        var owner = AuthenticationTests.Tenant + ":00000000-0000-0000-0000-000000000011";
+        Task<HttpResponseMessage> stream, info;
+        using (var page = await store.AcquireAsync(run.Token, owner, default))
+        {
+            f.Mock.FailOperation = "RenderStream";
+            f.Mock.Failure = MockFailure.WrongMime;
+            stream = user.Http.GetAsync($"/api/executions/{run.Token}/streams/{page.Session.Streams.Keys.First()}");
+            info = user.Http.GetAsync($"/api/executions/{run.Token}/info");
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                store.Snapshot(); // Synchronize with the store's reference increments.
+                return page.Session.Active == 3;
+            }, TimeSpan.FromSeconds(5)), "Both MVC requests must reach the held session gate.");
+            Assert.Equal(8, slots.GetStatistics()!.CurrentAvailablePermits);
+            Assert.Equal(HttpStatusCode.OK, (await user.Http.GetAsync("/api/catalog")).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.BadGateway, (await stream).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await info).StatusCode);
+        Assert.Equal(before, store.Snapshot());
+        Assert.Equal(8, slots.GetStatistics()!.CurrentAvailablePermits);
+    }
+
+    [Fact]
+    public async Task GlobalExhaustionPreservesDeadlineAndCancellationRoutes()
+    {
+        await using var f = new PortalFactory(new() { ["Portal:MaxConcurrentSoap"] = "1", ["Portal:RequestSeconds"] = "2" });
+        using var user = await f.Login();
+        var run = await user.Run();
+        var slots = f.Services.GetRequiredService<ConcurrencyLimiter>();
+        using (var occupied = slots.AttemptAcquire())
+        {
+            Assert.Equal(HttpStatusCode.TooManyRequests, (await user.Http.GetAsync("/api/catalog")).StatusCode);
+            Assert.Equal(HttpStatusCode.GatewayTimeout, (await user.Http.GetAsync($"/api/executions/{run.Token}/info")).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await user.Post($"/api/executions/{run.Token}/replacement/CANCEL/", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await user.Post($"/api/executions/{run.Token}/CANCEL/", new { })).StatusCode);
+        }
+        Assert.Equal((0, 0L), f.Services.GetRequiredService<SessionStore>().Snapshot());
+        Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
+        Assert.Equal(HttpStatusCode.OK, (await user.Http.GetAsync("/api/catalog")).StatusCode);
+    }
+
+    private static ConcurrencyLimiter Slots(int count) => new(new ConcurrencyLimiterOptions
+    {
+        PermitLimit = count, QueueLimit = count, QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+    });
+}

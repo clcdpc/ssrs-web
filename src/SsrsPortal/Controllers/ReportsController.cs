@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Net.Http.Headers;
 using SsrsPortal.Core;
@@ -13,6 +14,7 @@ namespace SsrsPortal.Controllers;
 public sealed class ReportsController(CatalogService catalog, ParameterService parameters, SessionStore sessions, ExecutionService execution, IAntiforgery csrf) : ControllerBase
 {
     private string Owner => StaffAuthorization.Owner(User);
+    private SessionLease Lease => HttpContext.Features.GetRequiredFeature<SessionLease>();
     [HttpGet("csrf")]
     public object Csrf() => new { token = csrf.GetAndStoreTokens(HttpContext).RequestToken };
     [HttpGet("catalog")]
@@ -44,64 +46,59 @@ public sealed class ReportsController(CatalogService catalog, ParameterService p
     [HttpPost("reports/{id}/run")]
     public Task<RunResult> Run(string id, ParameterInput input, CancellationToken ct) => execution.RunAsync(Owner, id, input, ct);
     [HttpPost("executions/{token}/page/{page:int}")]
-    public async Task<PageResult> Page(string token, int page, CancellationToken ct)
-    {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
-        return await execution.PageAsync(lease, page);
-    }
+    [SessionExecution]
+    public Task<PageResult> Page(int page) => execution.PageAsync(Lease, page);
     [HttpPost("executions/{token}/toggle/{actionToken}")]
-    public async Task<PageResult> Toggle(string token, string actionToken, CancellationToken ct)
-    {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
-        return await execution.ToggleAsync(lease, actionToken);
-    }
+    [SessionExecution]
+    public Task<PageResult> Toggle(string actionToken) => execution.ToggleAsync(Lease, actionToken);
     [HttpPost("executions/{token}/synchronize")]
-    public async Task<PageResult> Synchronize(string token, CancellationToken ct)
-    {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
-        return await execution.SynchronizeAsync(lease);
-    }
+    [SessionExecution]
+    public Task<PageResult> Synchronize() => execution.SynchronizeAsync(Lease);
     [HttpGet("executions/{token}/info")]
-    public async Task<object> Info(string token, CancellationToken ct)
+    [SessionExecution]
+    public object Info()
     {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
-        var s = lease.Session;
+        var s = Lease.Session;
         return new { s.Token, name = s.Report.Name, reportId = s.Report.Id, s.Page, s.Pages, s.Revision, s.NeedsSynchronization, input = s.Input, pending = s.Replaces != null, sourceToken = s.Replaces };
     }
     [HttpGet("executions/{token}/viewer")]
-    public async Task Viewer(string token, CancellationToken ct, [FromQuery] long? revision = null)
+    [SessionExecution]
+    public async Task Viewer([FromQuery] long? revision = null)
     {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
+        var lease = Lease;
         if (lease.Session.NeedsSynchronization) { throw new PortalException("synchronize", 409); }
         if (revision.HasValue && revision != lease.Session.Revision) { throw new PortalException("view-stale", 409); }
         Response.ContentType = "text/html; charset=utf-8";
         await Response.WriteAsync(lease.Session.Html, lease.Cancellation);
     }
     [HttpGet("executions/{token}/streams/{stream}")]
-    public async Task Stream(string token, string stream, CancellationToken ct)
+    [SessionExecution]
+    public async Task Stream(string stream)
     {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
+        var lease = Lease;
         var output = await execution.StreamAsync(lease, stream);
         Response.ContentType = output.MimeType;
         Response.ContentLength = output.Bytes.Length;
         await Response.Body.WriteAsync(output.Bytes, lease.Cancellation);
     }
     [HttpGet("executions/{token}/exports/{format}")]
-    public async Task Export(string token, string format, CancellationToken ct)
+    [SessionExecution]
+    public async Task Export(string format)
     {
         if (!OutputFormat.All.TryGetValue(format, out var definition))
         {
             throw new PortalException("format", 400);
         }
-        await WriteExportAsync(token, definition, false, null, ct);
+        await WriteExportAsync(definition, false, null);
     }
     [HttpGet("executions/{token}/print")]
-    public Task Print(string token, CancellationToken ct, [FromQuery] long? revision = null) =>
-        WriteExportAsync(token, OutputFormat.All["pdf"], true, revision, ct);
+    [SessionExecution]
+    public Task Print([FromQuery] long? revision = null) =>
+        WriteExportAsync(OutputFormat.All["pdf"], true, revision);
 
-    private async Task WriteExportAsync(string token, OutputFormat definition, bool inline, long? revision, CancellationToken ct)
+    private async Task WriteExportAsync(OutputFormat definition, bool inline, long? revision)
     {
-        using var lease = await sessions.AcquireAsync(token, Owner, ct);
+        var lease = Lease;
         if (revision.HasValue && revision != lease.Session.Revision) { throw new PortalException("view-stale", 409); }
         var output = await execution.ExportAsync(lease, definition);
         Response.ContentType = definition.Mime;
