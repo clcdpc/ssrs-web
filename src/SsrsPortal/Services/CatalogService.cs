@@ -260,9 +260,10 @@ public sealed class CatalogService(SsrsClient soap, PortalOptions options, TimeP
                 }
                 return true;
             }
+            string? ParentId(string path) =>
+                folders.TryGetValue(path[..path.LastIndexOf('/')], out var folderPath) ? Id(folderPath) : null;
             var reports = visible.Where(i => i.Type is "Report" or "LinkedReport").ToDictionary(i => Id(i.Path),
-                i => new CatalogReport(Id(i.Path), i.Name, i.Path, policy,
-                    folders.Contains(i.Path[..i.Path.LastIndexOf('/')]) ? Id(i.Path[..i.Path.LastIndexOf('/')]) : null), StringComparer.Ordinal);
+                i => new CatalogReport(Id(i.Path), i.Name, i.Path, policy, ParentId(i.Path)), StringComparer.Ordinal);
             // Retain the established navigation behavior: folders containing visible reports.
             var reportFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var report in reports.Values)
@@ -274,13 +275,8 @@ public sealed class CatalogService(SsrsClient soap, PortalOptions options, TimeP
             }
             var allowed = visible.Where(i => i.Type is "Report" or "LinkedReport" ||
                 (i.Type == "Folder" && reportFolders.Contains(i.Path))).ToArray();
-            var paths = allowed.Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var entries = allowed.Select(i =>
-            {
-                var parent = i.Path[..i.Path.LastIndexOf('/')];
-                return new CatalogEntry(Id(i.Path), paths.Contains(parent) ? Id(parent) : null, i.Name, i.Type,
-                    i.Type is "Report" or "LinkedReport" ? ReportUrl.For(reports[Id(i.Path)]) : null);
-            }).ToArray();
+            var entries = allowed.Select(i => new CatalogEntry(Id(i.Path), ParentId(i.Path), i.Name, i.Type,
+                i.Type is "Report" or "LinkedReport" ? ReportUrl.For(reports[Id(i.Path)]) : null)).ToArray();
             ct.ThrowIfCancellationRequested();
             lock (_sync)
             {

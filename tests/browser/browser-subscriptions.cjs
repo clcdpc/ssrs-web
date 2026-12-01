@@ -90,6 +90,12 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     await row().getByRole("button", { name: "History for Branches delivered", exact: true }).click();
     await page.getByText("Accepted by Postmark", { exact: true }).last().waitFor(); await scan("Subscription execution history");
     await page.locator("#history-close").click();
+    await page.route(`**/api/subscriptions/${created.id}/history`, route => route.fulfill({
+        json: [{ ...history[0], status: "Failed", diagnostic: "recipient-limit-exceeded", providerMessageId: null }]
+    }), { times: 1 });
+    await row().getByRole("button", { name: "History for Branches delivered", exact: true }).click();
+    await page.locator("#history-rows").getByText(/Edit the subscription and reduce the number of unique addresses/).waitFor();
+    await page.locator("#history-close").click();
     await row().getByRole("link", { name: "Edit Branches delivered", exact: true }).click(); await page.locator("#subscription-editor[open]").waitFor(); await settled();
     assert.match(await page.locator("#schedule-summary").innerText(), /No remaining occurrences/);
     assert.equal(await dialog.getByLabel("Use default for endDate", { exact: true }).isChecked(), true);

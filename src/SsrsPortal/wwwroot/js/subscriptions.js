@@ -185,8 +185,11 @@
                 const items = await api("/api/subscriptions/" + subscription.id + "/history", "GET", undefined, controller.signal);
                 if (historyController !== controller || !history.open) { return; }
                 for (const item of items) {
+                    const diagnostic = item.diagnostic === "recipient-limit-exceeded"
+                        ? "Too many recipients. Edit the subscription and reduce the number of unique addresses across To, Cc and Bcc."
+                        : item.diagnostic || "—";
                     const row = node("tr"); row.append(node("td", date(item.occurrenceUtc)), node("td", statusText(item.status)), node("td", item.attempts),
-                        node("td", (item.diagnostic || "—") + (item.providerMessageId ? " · Message ID: " + item.providerMessageId : ""))); target.append(row);
+                        node("td", diagnostic + (item.providerMessageId ? " · Message ID: " + item.providerMessageId : ""))); target.append(row);
                     row.setAttribute("role", "row");
                     [...row.children].forEach((cell, index) => { cell.setAttribute("role", "cell"); cell.dataset.label = ["Scheduled", "Outcome", "Attempts", "Details"][index]; });
                 }

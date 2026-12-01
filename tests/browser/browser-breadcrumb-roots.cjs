@@ -23,11 +23,11 @@ const { checkHeader } = require("./branding-visual-assertions.cjs");
     try {
         await page.goto("/TestLogin"); await page.getByRole("button", { name: "Sign in to demonstration", exact: true }).click(); await page.waitForURL(baseURL + "/"); await settle();
         assert.deepEqual(await labels(), ["All folders"]); assert.equal(await page.locator(".catalog-row").count(), 2); await copy();
-        await page.getByRole("link", { name: "Folder: Training", exact: true }).click(); await settle();
-        assert.deepEqual(await labels(), ["All folders", "Training"]); await copy();
+        await page.getByRole("link", { name: "Folder: training", exact: true }).click(); await settle();
+        assert.deepEqual(await labels(), ["All folders", "training"]); await copy();
         await page.getByRole("link", { name: "Folder: Reports", exact: true }).click();
         await page.getByRole("link", { name: "Report: One Input", exact: true }).click(); await settle();
-        assert.deepEqual(await labels(), ["All folders", "Training", "Reports", "One Input"]); await copy(); await scan("actual multiple-root report");
+        assert.deepEqual(await labels(), ["All folders", "training", "Reports", "One Input"]); await copy(); await scan("actual multiple-root report");
         await page.locator(".breadcrumbs a").first().click(); await settle(); assert.deepEqual(await labels(), ["All folders"]);
         await page.getByRole("searchbox", { name: "Search available reports", exact: true }).fill("Other report");
         await page.getByRole("button", { name: "Search", exact: true }).click(); await settle();
