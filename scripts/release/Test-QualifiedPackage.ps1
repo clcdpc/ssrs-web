@@ -23,7 +23,9 @@ $releaseLock = Read-ReleaseJson ([IO.File]::ReadAllBytes($releaseLockPath))
 $companionLock = $releaseLock.dependencies['net10.0']['Clc.Deployment.AspNetCore']
 $companion = "Clc.Deployment.AspNetCore/$($companionLock.resolved)"
 $ordinary = Join-Path $work 'ordinary'
-$sourceCommit = '1111111111111111111111111111111111111111'
+$sourceCommit = git -C $repository rev-parse --verify HEAD
+$admin = Join-Path $work 'administrative-setup.zip'
+$null = & "$PSScriptRoot/New-SubscriptionSetupArtifact.ps1" -OutputPath $admin -SourceCommit $sourceCommit
 Push-Location $repository
 try {
     dotnet restore src/SsrsPortal/SsrsPortal.csproj --locked-mode
@@ -41,6 +43,7 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
     $publish = Join-Path $work $identity.releaseId
     & "$PSScriptRoot/Publish-QualifiedPortal.ps1" -ToolkitRoot $ToolkitRoot -Tag $tag -SourceCommit $sourceCommit `
         -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary
+    & "$PSScriptRoot/Test-SubscriptionPublish.ps1" -PublishDirectory $publish -AdministrationArchive $admin -ExpectedSourceCommit $sourceCommit
     $metadata = @{
         contractFamily = 'clc-iis-release'; schemaVersion = 3; recordKind = 'release-metadata'
         applicationId = $config.applicationId; targetId = $route.targetId; releaseId = $identity.releaseId

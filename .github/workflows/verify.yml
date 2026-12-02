@@ -62,6 +62,8 @@ jobs:
           $env:TMP = $scratch
           & "$env:RUNNER_TEMP/ssrs-test-tools/pwsh/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot artifacts/clc-deployment -PesterManifest "$env:RUNNER_TEMP/ssrs-test-tools/pester/Pester.psd1"
           if ($LASTEXITCODE -ne 0) { throw 'Consumer deployment contract checks failed.' }
+      - name: Test commit-bound administrative archives
+        run: python tests/release/test_setup_archive.py
       - run: dotnet restore SsrsPortal.slnx --locked-mode
       - run: dotnet build SsrsPortal.slnx -c Release --no-restore
       - run: dotnet test tests/SsrsPortal.SubscriptionTests -c Release --no-build --filter "FullyQualifiedName~DeploymentCompatibility|FullyQualifiedName~ProgramDeploymentIntegration" --logger "console;verbosity=minimal"
@@ -123,25 +125,27 @@ jobs:
             $null = [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$syntaxErrors)
             if ($syntaxErrors) { throw ($syntaxErrors | Out-String) }
           }
+      - name: Test commit-bound administrative archives
+        run: python tests/release/test_setup_archive.py
       - run: dotnet restore SsrsPortal.slnx --locked-mode
       - run: dotnet build SsrsPortal.slnx -c Release --no-restore
-      - run: dotnet test SsrsPortal.slnx -c Release --no-build --logger "console;verbosity=minimal"
+      - run: dotnet test SsrsPortal.slnx -c Release --no-build --logger "console;verbosity=minimal" --logger trx
         env:
           # Failed-startup fixtures need no watchers for the default JSON sources
           # the portal discards before loading its non-reloading external file.
           # Keep every assertion while avoiding the runner's inotify limit.
           DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE: 'false'
+      - name: Retain full solution test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tests/*/TestResults/*.trx
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify Clc.Configuration operational publish guard
         shell: pwsh
         run: ./scripts/Test-ConfigurationPublishGuard.ps1
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~FileLogging" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~ExternalConfiguration" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Breadcrumb|FullyQualifiedName~CatalogNavigation|FullyQualifiedName~Workspace|FullyQualifiedName~Parameter" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Soap|FullyQualifiedName~Diagnostics|FullyQualifiedName~LogHygiene" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~CatalogMonitor" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~CatalogCache|FullyQualifiedName~CatalogMeasurement|FullyQualifiedName~SsrsDelegation|FullyQualifiedName~GlobalBlocklist|FullyQualifiedName~Execution|FullyQualifiedName~Authentication|FullyQualifiedName~Security" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Branding" --logger "console;verbosity=minimal"
-      - run: dotnet test tests/SsrsPortal.Tests/SsrsPortal.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Toggle|FullyQualifiedName~HtmlSafety" --logger "console;verbosity=minimal"
       - run: dotnet publish src/SsrsPortal/SsrsPortal.csproj -c Release --no-build --no-restore -o artifacts/publish
       - run: ./scripts/release/Export-ThirdPartyNotices.ps1 -PublishDirectory artifacts/publish
         shell: pwsh
@@ -149,7 +153,7 @@ jobs:
         shell: pwsh
         run: |
           $null=./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath (Join-Path $PWD 'artifacts/administrative-setup.zip') -SourceCommit $env:GITHUB_SHA
-          ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip
+          ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip -ExpectedSourceCommit $env:GITHUB_SHA
       - name: Verify published example and exclude operational configuration/logging fixtures
         shell: pwsh
         run: |

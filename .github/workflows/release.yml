@@ -107,7 +107,7 @@ jobs:
               -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary
           $admin = Join-Path $env:RUNNER_TEMP 'administrative-setup.zip'
           $null = ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath $admin -SourceCommit $env:GITHUB_SHA
-          ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory $publish -AdministrationArchive $admin
+          ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory $publish -AdministrationArchive $admin -ExpectedSourceCommit $env:GITHUB_SHA
       - name: Build the qualified release package
         id: package
         env:

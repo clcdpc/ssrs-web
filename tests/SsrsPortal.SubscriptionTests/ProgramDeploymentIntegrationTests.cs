@@ -26,6 +26,45 @@ public sealed class ProgramDeploymentIntegrationTests
 {
     private const string SyntheticReleaseSourceCommit = "1111111111111111111111111111111111111111";
 
+    public required TestContext TestContext { get; set; }
+    private ArtifactDirectory? ownedArtifacts;
+
+    private string CreateArtifacts(string prefix)
+    {
+        ownedArtifacts = new ArtifactDirectory(Path.Combine(RepositoryRoot(), "artifacts"), prefix);
+        TestContext.WriteLine("Deployment test artifacts: " + ownedArtifacts.DirectoryPath);
+        return ownedArtifacts.DirectoryPath;
+    }
+
+    [TestCleanup]
+    public void CleanSuccessfulArtifacts()
+    {
+        ownedArtifacts?.Finish(TestContext.CurrentTestOutcome);
+    }
+
+    private sealed class ArtifactDirectory(string parent, string prefix)
+    {
+        public string DirectoryPath { get; } = Directory.CreateDirectory(Path.Combine(parent, prefix + "-" + Guid.NewGuid().ToString("N"))).FullName;
+
+        public void Finish(UnitTestOutcome outcome)
+        {
+            if (outcome == UnitTestOutcome.Passed) { Directory.Delete(DirectoryPath, recursive: true); }
+        }
+    }
+
+    [TestMethod]
+    public async Task OverlappingArtifactDirectoriesRetainOnlyFailedRuns()
+    {
+        var parent = CreateArtifacts("artifact-cleanup");
+        var runs = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() => new ArtifactDirectory(parent, "run"))));
+        var diagnostic = Path.Combine(runs[1].DirectoryPath, "diagnostic.txt");
+        File.WriteAllText(diagnostic, "retained");
+        runs[1].Finish(UnitTestOutcome.Failed);
+        runs[0].Finish(UnitTestOutcome.Passed);
+        Assert.IsFalse(Directory.Exists(runs[0].DirectoryPath));
+        Assert.AreEqual("retained", File.ReadAllText(diagnostic));
+    }
+
     [TestMethod]
     [DataRow("v1.0.0-dev.1", "ssrs-web-dev")]
     [DataRow("v1.0.0", "ssrs-web-production")]
@@ -69,7 +108,7 @@ public sealed class ProgramDeploymentIntegrationTests
     public async Task ActualReleaseBuildRejectsMissingInvalidOrOverriddenTarget(string tag, string target, string diagnostic)
     {
         var repository = RepositoryRoot();
-        var artifacts = Path.Combine(repository, "artifacts", "invalid-release-binding-" + Guid.NewGuid().ToString("N"));
+        var artifacts = CreateArtifacts("invalid-release-binding");
         var result = await RunProcess("dotnet", repository,
             ["build", Path.Combine(repository, "src", "SsrsPortal", "SsrsPortal.csproj"), "-c", "Release", "--artifacts-path", artifacts,
                 "-p:ClcIdentityKind=Release", "-p:ClcReleaseId=ssrs-web-negative-test", "-p:ClcSourceCommit=" + SyntheticReleaseSourceCommit,
@@ -85,7 +124,7 @@ public sealed class ProgramDeploymentIntegrationTests
     public async Task ActualArtifactOnlyReleaseCannotDiscoverValidateOrStart(string tag)
     {
         var repository = RepositoryRoot();
-        var artifacts = Path.Combine(repository, "artifacts", "artifact-only-release-" + Guid.NewGuid().ToString("N"));
+        var artifacts = CreateArtifacts("artifact-only-release");
         var publish = Path.Combine(artifacts, "publish");
         var result = await RunProcess("dotnet", repository,
             ["publish", Path.Combine(repository, "src", "SsrsPortal", "SsrsPortal.csproj"), "-c", "Release", "--artifacts-path", Path.Combine(artifacts, "build"),
@@ -112,8 +151,7 @@ public sealed class ProgramDeploymentIntegrationTests
         }
 
         var repository = RepositoryRoot();
-        var artifacts = Path.Combine(repository, "artifacts", "program-release-acceptance-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(artifacts);
+        var artifacts = CreateArtifacts("program-release-acceptance");
         var releaseId = releaseTag.Replace('.', '-');
         var syntheticIdentity = PrepareSyntheticReleaseIdentity(releaseId, repository);
         var sourceCommit = syntheticIdentity.SourceCommit;
@@ -388,6 +426,7 @@ public sealed class ProgramDeploymentIntegrationTests
             var retainedKeys = FileInventory(keyDirectory);
             var retainedConfiguration = File.ReadAllBytes(configPath);
             StopPublishedProgram(process);
+            process.Dispose();
             process = null;
             AssertInventory(retainedKeys, keyDirectory);
             CollectionAssert.AreEqual(retainedConfiguration, File.ReadAllBytes(configPath));
@@ -430,6 +469,7 @@ public sealed class ProgramDeploymentIntegrationTests
             var restartedReadiness = await WaitForReadiness(client, process, secondAddress, TimeSpan.FromSeconds(30));
             AssertReadiness(restartedReadiness, retainedValidation, "integration-001");
             StopPublishedProgram(process);
+            process.Dispose();
             process = null;
             AssertInventory(retainedKeys, keyDirectory);
             CollectionAssert.AreEqual(retainedConfiguration, File.ReadAllBytes(configPath));
@@ -453,8 +493,7 @@ public sealed class ProgramDeploymentIntegrationTests
     [TestMethod]
     public async Task SyntheticReleaseIdentityDoesNotReadOrMutateDirtyGitState()
     {
-        var artifacts = Path.Combine(RepositoryRoot(), "artifacts", "synthetic-identity-regression-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(artifacts);
+        var artifacts = CreateArtifacts("synthetic-identity-regression");
         var repository = Path.Combine(artifacts, "controlled-repository");
         Directory.CreateDirectory(repository);
         var poisonedWorkspace = Path.Combine(artifacts, "poisoned-parent-git-state");
@@ -502,13 +541,12 @@ public sealed class ProgramDeploymentIntegrationTests
         {
             foreach (var variable in oldGitEnvironment)
             { Environment.SetEnvironmentVariable(variable.Key, variable.Value); }
-            foreach (var file in Directory.GetFiles(artifacts, "*", SearchOption.AllDirectories))
-            {
-                if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
-                { throw new InvalidOperationException("Reparse point found in the owned synthetic Git fixture; cleanup stopped."); }
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-            Directory.Delete(artifacts, recursive: true);
+        }
+        foreach (var file in Directory.GetFiles(artifacts, "*", SearchOption.AllDirectories))
+        {
+            if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
+            { throw new InvalidOperationException("Reparse point found in the owned synthetic Git fixture; cleanup stopped."); }
+            File.SetAttributes(file, FileAttributes.Normal);
         }
     }
 
@@ -775,7 +813,7 @@ public sealed class ProgramDeploymentIntegrationTests
         var loadContext = new PublishedAssemblyLoadContext(assemblyPath);
         try
         {
-            var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
+            var assembly = loadContext.LoadPublishedAssembly(assemblyPath);
             var package = loadContext.LoadFromAssemblyName(new AssemblyName("Clc.Deployment.AspNetCore"));
             var type = package.GetType("Clc.Deployment.AspNetCore.ClcApplicationIdentity", throwOnError: true)!;
             var read = type.GetMethod("ReadFromAssembly", BindingFlags.Public | BindingFlags.Static)!;
@@ -794,7 +832,7 @@ public sealed class ProgramDeploymentIntegrationTests
         var loadContext = new PublishedAssemblyLoadContext(assemblyPath);
         try
         {
-            var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
+            var assembly = loadContext.LoadPublishedAssembly(assemblyPath);
             var contractType = assembly.GetType("SsrsPortal.Configuration.DeploymentContract", throwOnError: true)!;
             var validate = contractType.GetMethod("Validate", BindingFlags.Static | BindingFlags.NonPublic)!;
             var arguments = new[] { "--validate-deployment", "--configuration-path", configPath,
@@ -850,10 +888,15 @@ public sealed class ProgramDeploymentIntegrationTests
         private readonly AssemblyDependencyResolver resolver;
         internal PublishedAssemblyLoadContext(string assemblyPath) : base("ssrs-published-identity-test", isCollectible: true)
         { resolver = new AssemblyDependencyResolver(assemblyPath); }
+        internal Assembly LoadPublishedAssembly(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return LoadFromStream(stream);
+        }
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             var path = resolver.ResolveAssemblyToPath(assemblyName);
-            return path is null ? null : LoadFromAssemblyPath(path);
+            return path is null ? null : LoadPublishedAssembly(path);
         }
     }
 
