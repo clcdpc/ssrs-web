@@ -24,8 +24,7 @@ function Write-BrowserHostState([string]$stage) {
     @(
         "$stage - portal PID $($server.Id) $processState"
         if ($IsLinux) {
-            (Select-String -Path /proc/meminfo -Pattern '^(MemAvailable|SwapFree):').Line
-            (Select-String -Path /proc/vmstat -Pattern '^oom_kill ').Line
+            (Select-String -LiteralPath '/proc/meminfo', '/proc/vmstat' -Pattern '^(MemAvailable:|SwapFree:|oom_kill )' -ErrorAction SilentlyContinue).Line
             Get-Content -LiteralPath /sys/fs/cgroup/memory.events -ErrorAction SilentlyContinue
         }
     ) | Tee-Object -FilePath (Join-Path $runDirectory 'host.log') -Append | Write-Host
