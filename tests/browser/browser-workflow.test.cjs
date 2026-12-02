@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -17,10 +19,11 @@ function browserStep(name) {
 }
 
 const full = "Complete synthetic browser and accessibility suite";
+const coldStart = "Cold-start branding and catalog root breadcrumbs through real HTTPS and Razor";
 const later = [
     "Clipboard links at the combined URL byte limit",
     "Subscription UI, delivery doubles and accessibility",
-    "Cold-start branding and catalog root breadcrumbs through real HTTPS and Razor"
+    coldStart
 ];
 
 test("independent browser suites can run after an earlier failure", () => {
@@ -39,4 +42,26 @@ test("a required browser failure still fails the job", () => {
     for (const name of [full, ...later]) {
         assert.equal(browserStep(name).match(/^        continue-on-error: (.+)$/m)?.[1] ?? "false", "false", name);
     }
+});
+
+test("cold-start logging preserves the dotnet exit code", t => {
+    const commands = browserStep(coldStart).match(/^        run: \|\n((?:          [^\n]*\n)+)/m)?.[1];
+    assert.ok(commands, "The cold-start step must have a run block");
+
+    const temporaryRoot = realpathSync(os.tmpdir());
+    const directory = mkdtempSync(path.join(temporaryRoot, "ssrs-cold-start-"));
+    t.after(() => {
+        assert.equal(path.dirname(directory), temporaryRoot);
+        rmSync(directory, { recursive: true, force: true });
+    });
+
+    const gitBash = path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "bin", "bash.exe");
+    const bash = process.platform === "win32" && existsSync(gitBash) ? gitBash : "bash";
+    const result = spawnSync(bash, ["--noprofile", "--norc", "-e", "-c",
+        "set +o pipefail\ndotnet() { echo 'cold-start failed'; return 23; }\n" + commands
+    ], { cwd: directory, encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, 23, result.stdout + result.stderr);
+    assert.equal(readFileSync(path.join(directory, "artifacts/browser-runner/branding-breadcrumbs.log"), "utf8").trim(),
+        "cold-start failed");
 });

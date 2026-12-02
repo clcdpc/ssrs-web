@@ -94,6 +94,10 @@ jobs:
             sqllocaldb delete $instance
             if ($LASTEXITCODE -ne 0) { throw 'Failed to remove the private SQL instance.' }
           }
+      - name: Require subscription SQL verification
+        if: ${{ success() && steps.sql.outcome != 'success' }}
+        shell: pwsh
+        run: throw 'Required subscription SQL verification did not succeed.'
       - name: Retain SQL discovery and test results
         if: ${{ !cancelled() && steps.sql.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
@@ -240,6 +244,7 @@ jobs:
         if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p artifacts/browser-runner
           dotnet run --project tests/SsrsPortal.BrowserChecks -c Release --no-build -- . 2>&1 | tee artifacts/browser-runner/branding-breadcrumbs.log
         env:
