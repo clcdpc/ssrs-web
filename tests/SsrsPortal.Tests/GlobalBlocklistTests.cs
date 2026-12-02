@@ -216,7 +216,8 @@ public sealed class GlobalBlocklistTests
     [InlineData("")]
     public async Task UnknownCatalogHiddenStateCannotBeInterpretedAsVisible(string value)
     {
-        using var h = new Harness(wrapHandler: inner => new ListedHiddenHandler(inner, value));
+        using var h = new Harness(wrapHandler: inner => new CatalogListingHandler(inner,
+            items => items.Elements().First().Element(SyntheticSsrsHandler.Management + "Hidden")!.SetValue(value)));
         Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
         Assert.Equal(0, h.Mock.Calls.GetValueOrDefault("GetItemDefinition|" + SyntheticSsrsHandler.Holds));
     }
@@ -248,7 +249,7 @@ public sealed class GlobalBlocklistTests
         Assert.Equal((0, 0L), h.Sessions.Snapshot());
     }
 
-    private sealed class ListedHiddenHandler(HttpMessageHandler inner, string value, string? path = null) : DelegatingHandler(inner)
+    private sealed class CatalogListingHandler(HttpMessageHandler inner, Action<XElement> edit) : DelegatingHandler(inner)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -256,13 +257,8 @@ public sealed class GlobalBlocklistTests
             if (request.Headers.GetValues("SOAPAction").Single().EndsWith("/ListChildren\"", StringComparison.Ordinal))
             {
                 var xml = XDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-                var ns = SyntheticSsrsHandler.Management;
-                var item = xml.Descendants(ns + "CatalogItem").FirstOrDefault(i => path == null || (string?)i.Element(ns + "Path") == path);
-                if (item != null)
-                {
-                    item.Element(ns + "Hidden")!.Value = value;
-                    response.Content.Dispose(); response.Content = new StringContent(xml.ToString(), Encoding.UTF8, "text/xml");
-                }
+                edit(xml.Descendants(SyntheticSsrsHandler.Management + "CatalogItems").Single());
+                response.Content.Dispose(); response.Content = new StringContent(xml.ToString(), Encoding.UTF8, "text/xml");
             }
             return response;
         }
@@ -340,11 +336,43 @@ public sealed class GlobalBlocklistTests
     public async Task ContradictoryHiddenMetadataForTheSameAncestorFailsClosed(bool innerFirst)
     {
         // GetProperties says Archive is visible, but its ListChildren item says it is hidden.
-        using var h = new Harness(wrapHandler: inner => new ListedHiddenHandler(inner, "true", "/Training/Archive"));
+        var ns = SyntheticSsrsHandler.Management;
+        using var h = new Harness(wrapHandler: inner => new CatalogListingHandler(inner, items =>
+            items.Elements().SingleOrDefault(i => (string?)i.Element(ns + "Path") == "/Training/Archive")?.Element(ns + "Hidden")!.SetValue("true")));
         const string nestedRoot = "/Training/Archive/Books";
         h.Options.AllowedRoots = innerFirst ? [nestedRoot, "/Training"] : ["/Training", nestedRoot];
         h.Mock.CatalogItems = [new("/Training/Archive", "Folder"), new(nestedRoot, "Folder"), new(nestedRoot + "/Index")];
         Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
+    }
+
+    [Fact]
+    public async Task CatalogListingCannotReintroduceAnInaccessibleRootOutsideItsScope()
+    {
+        const string archive = "/Training/Archive", books = archive + "/Books", index = books + "/Index";
+        var ns = SyntheticSsrsHandler.Management;
+        var includeMisplacedRows = false;
+        using var h = new Harness(wrapHandler: inner => new CatalogListingHandler(inner, items =>
+        {
+            if (includeMisplacedRows)
+            {
+                items.Add(
+                    new XElement(ns + "CatalogItem", new XElement(ns + "Path", books),
+                        new XElement(ns + "Name", "Books"), new XElement(ns + "TypeName", "Folder")),
+                    new XElement(ns + "CatalogItem", new XElement(ns + "Path", index),
+                        new XElement(ns + "Name", "Index"), new XElement(ns + "TypeName", "Report")));
+            }
+        }));
+        h.Options.AllowedRoots = ["/training/reports", books];
+        h.Mock.CatalogItems = [new("/Training/Reports", "Folder"), new("/Training/Reports/Daily"), new(archive, "Folder"), new(books, "Folder"), new(index)];
+        var oldReport = await h.Catalog.ResolvePathAsync(index, default);
+        h.Mock.CatalogItems = h.Mock.CatalogItems.Select(i => i.Path == archive ? i with { Hidden = true } : i).ToArray();
+        includeMisplacedRows = true;
+        await h.Catalog.RefreshFromSqlAsync(new(1, 0), default);
+
+        var entries = await h.Catalog.BrowseAsync(default);
+        Assert.Equal(new[] { "Daily" }, entries.Where(e => e.Type == "Report").Select(e => e.Name));
+        Assert.Equal("notfound", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.ResolvePathAsync(index, default))).Code);
+        Assert.Equal("notfound", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.ResolveAsync(oldReport.Id, default))).Code);
     }
 
     [Theory]

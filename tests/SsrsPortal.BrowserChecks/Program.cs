@@ -110,9 +110,10 @@ internal static class BrowserCheckRunner
                         await process.StandardInput.FlushAsync();
                     }
                     else if (line == "RELEASE_CHARTS") { charts.Release.TrySetResult(); }
-                    else if (line == "RENAME_SUBSCRIPTION_REPORT")
+                    else if (line is "RENAME_SUBSCRIPTION_REPORT" or "RENAME_SUBSCRIPTION_REPORT_AGAIN")
                     {
-                        mock!.CatalogItems = [new("/Training/Reports", "Folder"), new("/Training/Reports/ONE INPUT"), new("/Training/Daily")];
+                        var name = line == "RENAME_SUBSCRIPTION_REPORT" ? "ONE INPUT" : "one input";
+                        mock!.CatalogItems = [new("/Training/Reports", "Folder"), new("/Training/Reports/" + name), new("/Training/Daily")];
                         await host.Services.GetRequiredService<CatalogService>().RefreshFromSqlAsync(new(1, 0), deadline.Token);
                         await process.StandardInput.WriteLineAsync("REPORT_RENAMED");
                         await process.StandardInput.FlushAsync();

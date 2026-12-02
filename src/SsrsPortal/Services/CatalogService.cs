@@ -207,6 +207,10 @@ public sealed class CatalogService(SsrsClient soap, PortalOptions options, TimeP
             {
                 foreach (var item in await soap.ListAsync(root, ct))
                 {
+                    if (!PathPolicy.Within(item.Path, root))
+                    {
+                        continue;
+                    }
                     if (folderHidden.TryGetValue(item.Path, out var hidden) && (item.Type != "Folder" || item.Hidden != hidden))
                     {
                         throw new PortalException("service", message: "Catalog refresh received contradictory folder type or visibility metadata.");

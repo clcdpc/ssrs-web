@@ -100,9 +100,9 @@
             editor.showModal();
             try {
                 if (id) {
-                    const loaded = await api("/api/subscriptions/" + encodeURIComponent(id), "GET", undefined, controller.signal);
+                    const query = new URLSearchParams({ reportPath: report.dataset.reportPath });
+                    const loaded = await api("/api/subscriptions/" + encodeURIComponent(id) + "?" + query, "GET", undefined, controller.signal);
                     if (!current()) { return; }
-                    if (loaded.reportId !== report.dataset.id) { throw new Error("This subscription belongs to a different report."); }
                     editing = loaded;
                     const definition = editing.definition;
                     input("name").value = definition.name;

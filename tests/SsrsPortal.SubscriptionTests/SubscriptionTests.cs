@@ -281,7 +281,8 @@ public sealed class SubscriptionTests
         {
             using var other = await factory.Login(profile);
             Assert.AreEqual(0, (await other.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Length);
-            foreach (var path in new[] { "/api/subscriptions/" + view.Id, "/api/subscriptions/" + view.Id + "/history" })
+            var endpoint = $"/api/subscriptions/{view.Id}";
+            foreach (var path in new[] { endpoint, endpoint + "?reportPath=" + Uri.EscapeDataString(view.Definition.ReportPath), endpoint + "/history" })
             { using var response = await other.Http.GetAsync(path); Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode); }
             using var pause = await other.Post($"/api/subscriptions/{view.Id}/state", new SubscriptionState(false, view.Revision));
             Assert.AreEqual(HttpStatusCode.NotFound, pause.StatusCode);
@@ -314,10 +315,11 @@ public sealed class SubscriptionTests
         factory.Mock.CatalogItems = [new(currentPath), new(otherPath)];
         factory.Clock.Advance(TimeSpan.FromSeconds(factory.Services.GetRequiredService<PortalOptions>().CatalogSeconds + 1));
 
-        var edit = (await user.Http.GetFromJsonAsync<SubscriptionView>(endpoint))!;
+        var edit = (await user.Http.GetFromJsonAsync<SubscriptionView>(endpoint + "?reportPath=" + Uri.EscapeDataString(oldPath)))!;
         Assert.AreEqual(oldPath, edit.Definition.ReportPath);
-        Assert.AreEqual(await user.Id("Daily"), edit.ReportId);
-        Assert.AreNotEqual(oldId, edit.ReportId);
+        Assert.AreNotEqual(oldId, await user.Id("Daily"));
+        using var differentWorkspace = await user.Http.GetAsync(endpoint + "?reportPath=" + Uri.EscapeDataString(otherPath));
+        Assert.AreEqual(HttpStatusCode.BadRequest, differentWorkspace.StatusCode);
         using var different = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition with { ReportPath = otherPath }, edit.Revision));
         Assert.AreEqual(HttpStatusCode.BadRequest, different.StatusCode);
         using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition, edit.Revision));
@@ -345,7 +347,7 @@ public sealed class SubscriptionTests
         factory.Clock.Advance(TimeSpan.FromSeconds(options.CatalogSeconds + 1));
 
         var endpoint = $"/api/subscriptions/{view.Id}";
-        using var details = await user.Http.GetAsync(endpoint);
+        using var details = await user.Http.GetAsync(endpoint + "?reportPath=" + Uri.EscapeDataString(path));
         Assert.AreEqual(HttpStatusCode.NotFound, details.StatusCode);
         using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(view.Definition, view.Revision));
         Assert.AreEqual(HttpStatusCode.NotFound, save.StatusCode);

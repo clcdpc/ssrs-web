@@ -9,11 +9,15 @@ public sealed class SubscriptionService(ISubscriptionStore store, SubscriptionRe
     public async Task<SubscriptionRow> GetAsync(Guid id, SubscriptionOwner owner, CancellationToken ct) =>
         await store.GetAsync(id, owner, ct) ?? throw new PortalException("notfound", 404);
 
-    public async Task<SubscriptionView> GetForEditAsync(Guid id, SubscriptionOwner owner, CancellationToken ct)
+    public async Task<SubscriptionView> GetForEditAsync(Guid id, SubscriptionOwner owner, string? workspacePath, CancellationToken ct)
     {
         var view = (await GetAsync(id, owner, ct)).View;
         var report = await catalog.ResolvePathAsync(view.Definition.ReportPath, ct);
-        return view with { ReportId = report.Id };
+        if (workspacePath != null && !string.Equals(workspacePath, report.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SubscriptionValidationException("This subscription belongs to a different report.");
+        }
+        return view;
     }
 
     public async Task<SubscriptionDefinition> ValidateAsync(SubscriptionDefinition definition, CancellationToken ct)

@@ -54,8 +54,24 @@ module.exports = async ({ page, context, lines }) => {
     assert.deepEqual(saved.definition.schedule.weekdays, definition.schedule.weekdays);
     assert.equal(saved.nextDueUtc, original.nextDueUtc);
 
+    // Hold the details request until the catalog has changed beneath the already loaded workspace.
+    const details = url => url.pathname === "/api/subscriptions/" + original.id;
+    await page.route(details, async route => {
+        assert.equal(new URL(page.url()).pathname, "/report/Training/Reports/ONE%20INPUT");
+        console.log("RENAME_SUBSCRIPTION_REPORT_AGAIN");
+        assert.equal((await lines.next()).value, "REPORT_RENAMED");
+        await route.continue();
+    }, { times: 1 });
+    await edit.click();
+    await save.waitFor();
+    assert.equal(await editor.getByLabel("OrganizationID", { exact: true }).inputValue(), "33");
+    await Promise.all([page.waitForURL("**/subscriptions"), save.click()]);
+    const [savedAfterRename] = await (await context.request.get("/api/subscriptions")).json();
+    assert.equal(savedAfterRename.revision, saved.revision + 1);
+    assert.equal(savedAfterRename.definition.reportPath, "/Training/Reports/one input");
+
     await page.goto("/report/Training/Daily" + oldUrl.search + oldUrl.hash);
     await editor.getByText("This subscription belongs to a different report.", { exact: true }).waitFor();
     assert.equal(await editor.locator("#subscription-save").isDisabled(), true);
-    console.log("Subscription edit followed the canonical redirect, saved the renamed report and rejected a different report.");
+    console.log("Subscription edit saved after both a canonical redirect and a rename during editor startup. A different report was rejected.");
 };

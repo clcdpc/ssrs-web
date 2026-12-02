@@ -90,7 +90,7 @@ public sealed record SubscriptionDefinition(string Name, string ReportPath, Reci
 public sealed record SubscriptionWrite(SubscriptionDefinition Definition, int? Revision = null);
 public sealed record SubscriptionState(bool Enabled, int Revision);
 public sealed record SubscriptionView(Guid Id, int Revision, bool Enabled, SubscriptionDefinition Definition,
-    DateTimeOffset? NextDueUtc, string? LastStatus, DateTimeOffset? LastOccurrenceUtc, string? ReportId = null);
+    DateTimeOffset? NextDueUtc, string? LastStatus, DateTimeOffset? LastOccurrenceUtc);
 public sealed class SubscriptionRow
 {
     public Guid Id { get; set; }
