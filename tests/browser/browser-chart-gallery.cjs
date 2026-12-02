@@ -21,11 +21,13 @@ module.exports = async ({ page, context, lines }) => {
     const failViewerDocument = () => page.route(viewerPath, route => route.fulfill({
         status: 502, contentType: "text/html", body: "<h1>Temporary gateway failure</h1>"
     }), { times: 1 });
-    const failViewerCapacity = () => page.route(viewerPath, route => route.fulfill({
-        status: 429, json: { code: "capacity", message: "The report service is busy. Cancel an open report or try again shortly." }
+    const failViewerProblem = (status, code, message) => page.route(viewerPath, route => route.fulfill({
+        status, json: { code, message }
     }), { times: 1 });
-    const viewerCapacityResponse = () => page.waitForResponse(response =>
-        response.url().includes("/viewer?revision=") && response.status() === 429);
+    const failViewerCapacity = () => failViewerProblem(429, "capacity", "The report service is busy. Cancel an open report or try again shortly.");
+    const failViewerTimeout = () => failViewerProblem(504, "timeout", "The report request timed out. Try a smaller range or run it again.");
+    const viewerResponse = statusCode => page.waitForResponse(response =>
+        response.url().includes("/viewer?revision=") && response.status() === statusCode);
     let nextStream;
     const stageStream = async respond => {
         const active = await (await page.locator("#report-frame").elementHandle()).contentFrame();
@@ -56,6 +58,7 @@ module.exports = async ({ page, context, lines }) => {
     };
     const viewerDocumentFailed = () => outputFailed(/The report output could not be loaded\. Select Reload report output to try again\./);
     const viewerCapacityFailed = () => outputFailed(/The report service is busy\..*Select Reload report output to try again\./);
+    const viewerTimeoutFailed = () => outputFailed(/^Loading report output timed out\. Select Reload report output to try again\.$/);
     const record = response => {
         if (response.url().includes("/streams/")) { responses.set(response.url(), response); }
     };
@@ -63,9 +66,9 @@ module.exports = async ({ page, context, lines }) => {
     page.on("request", trackPost);
     await page.route(streamPath, interceptStream);
     try {
-        await failViewerCapacity();
-        const [failedView] = await Promise.all([viewerCapacityResponse(), run.click()]);
-        await viewerCapacityFailed();
+        await failViewerTimeout();
+        const [failedView] = await Promise.all([viewerResponse(504), run.click()]);
+        await viewerTimeoutFailed();
         assert.equal(await displayed(), null);
 
         await failImage(502);
@@ -137,21 +140,27 @@ module.exports = async ({ page, context, lines }) => {
         await retryPublishedPage();
         assert.match(await page.locator("#page-label").textContent(), /^Page 2/);
         const pageTwo = await displayed();
-        await failViewerCapacity();
+        await failViewerTimeout();
         const [toggleResponse, blockedView] = await Promise.all([
             page.waitForResponse(response => response.url().includes("/toggle/")),
-            viewerCapacityResponse(),
+            viewerResponse(504),
             group.press("Enter")
         ]);
         assert.equal(toggleResponse.status(), 200);
         const { viewerUrl } = await toggleResponse.json();
         assert.equal(blockedView.url(), new URL(viewerUrl, page.url()).href);
+        await stale(pageTwo, viewerTimeoutFailed);
+        const beforeReload = mutations();
+        await failViewerCapacity();
+        const [capacityView] = await Promise.all([viewerResponse(429), reload.click()]);
+        assert.equal(capacityView.url(), blockedView.url());
         await stale(pageTwo, viewerCapacityFailed);
         await failImage(502);
         await reload.click();
         await stale(pageTwo);
         await retryPublishedPage();
         assert.equal(await displayed(), viewerUrl);
+        assert.deepEqual(mutations(), beforeReload);
         assert.equal(await group.getAttribute("aria-expanded"), "true");
         assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 1);
 

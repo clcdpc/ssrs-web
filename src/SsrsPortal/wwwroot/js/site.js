@@ -325,6 +325,7 @@
                 if (error) { frame.remove(); reject(error); } else { resolve(frame); }
             };
             const aborted = () => finish(new DOMException("Cancelled", "AbortError"));
+            const timeoutMessage = "Loading report output timed out.";
             const loadFailed = (message = "The report output could not be loaded.", diagnostics) => {
                 const error = new Error(message + " Select Reload report output to try again.");
                 error.code = "view-load";
@@ -339,8 +340,10 @@
                         let problem;
                         try { problem = JSON.parse(doc?.body.textContent); } catch { /* Use the safe fallback. */ }
                         if (typeof problem?.code !== "string" || !problem.code) { loadFailed(); return; }
-                        const message = (problem.message || "The report output could not be loaded.") + (problem.trace ? " Reference: " + problem.trace : "");
-                        if (problem.code === "capacity") { loadFailed(message, problem.diagnostics); return; }
+                        const timedOut = problem.code === "timeout";
+                        const summary = timedOut ? timeoutMessage : problem.message || "The report output could not be loaded.";
+                        const message = summary + (problem.trace ? " Reference: " + problem.trace : "");
+                        if (timedOut || problem.code === "capacity") { loadFailed(message, problem.diagnostics); return; }
                         const error = new Error(message);
                         error.code = problem.code;
                         error.diagnostics = problem.diagnostics;
@@ -367,7 +370,7 @@
             };
             frame.onerror = () => loadFailed();
             signal.addEventListener("abort", aborted, { once: true });
-            timer = setTimeout(() => loadFailed("Loading report output timed out."), 125000);
+            timer = setTimeout(() => loadFailed(timeoutMessage), 125000);
             if (signal.aborted) { aborted(); return; }
             frame.src = url;
             viewer.append(frame);
