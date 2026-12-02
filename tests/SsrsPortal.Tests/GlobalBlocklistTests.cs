@@ -269,10 +269,22 @@ public sealed class GlobalBlocklistTests
     public async Task OverlappingRootsShareConsistentFolderMetadataAndOneCatalog(bool innerFirst)
     {
         using var h = new Harness();
-        h.Options.AllowedRoots = innerFirst ? ["/Training/Reports", "/Training"] : ["/Training", "/Training/Reports"];
+        h.Options.AllowedRoots = innerFirst ? ["/training/reports", "/training"] : ["/training", "/training/reports"];
+        h.Mock.CatalogItems = [new("/Training/Reports", "Folder"), new("/TRAINING/rePORTs/Holds Ratio"),
+            new("/Training/Hidden", "Folder", Hidden: true), new("/training/HIDDEN/Secret"),
+            new("/Training/Internal", "Folder"), new("/TRAINING/internal/Blocked")];
         var entries = await h.Catalog.BrowseAsync(default);
-        Assert.Single(entries, e => e.Name == "Holds Ratio");
-        Assert.Equal(SyntheticSsrsHandler.Holds, (await h.Catalog.ResolveAsync(entries.Single(e => e.Name == "Holds Ratio").Id, default)).Path);
+        Assert.Equal(3, entries.Length);
+        var root = Assert.Single(entries, e => e.Name == "training");
+        var folder = Assert.Single(entries, e => e.Name == "Reports");
+        var report = Assert.Single(entries, e => e.Name == "Holds Ratio");
+        Assert.Null(root.ParentId);
+        Assert.Equal(root.Id, folder.ParentId);
+        Assert.Equal(folder.Id, report.ParentId);
+        var workspace = await h.Catalog.WorkspaceAsync(report.Id, default);
+        Assert.Equal("/TRAINING/rePORTs/Holds Ratio", workspace.Report.Path);
+        Assert.Equal(folder.Id, workspace.Report.ParentId);
+        Assert.Equal(new[] { "training", "Reports", "Holds Ratio" }, workspace.Breadcrumbs.Items.Select(i => i.Name));
     }
 
     [Theory]

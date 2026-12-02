@@ -36,13 +36,15 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             timeout.CancelAfter(TimeSpan.FromSeconds(options.ExecutionSeconds));
-            var report = await reports.PrepareAsync(lease.Subscription.Definition, timeout.Token);
+            var definition = lease.Subscription.Definition;
+            definition = definition with { Recipients = definition.Recipients.Normalize(options.MaxRecipients) };
+            var report = await reports.PrepareAsync(definition, timeout.Token);
             // Current catalog access and owner/definition state must survive rendering.
-            await catalog.ResolvePathAsync(lease.Subscription.Definition.ReportPath, timeout.Token);
+            await catalog.ResolvePathAsync(definition.ReportPath, timeout.Token);
             if (!await lease.BeginSendAsync(time.GetUtcNow(), timeout.Token))
             { await Finish("Skipped", "changed-before-delivery"); return; }
             boundary = true;
-            var result = await delivery.SendAsync(executionId, lease.Subscription.Definition, report, timeout.Token);
+            var result = await delivery.SendAsync(executionId, definition, report, timeout.Token);
             switch (result.Outcome)
             {
                 case "Accepted": await Finish("Delivered", "postmark-accepted", result.MessageId); break;
@@ -59,7 +61,15 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
             else if (e is OperationCanceledException or HttpRequestException or SqlException ||
                      e is PortalException { Code: "query" or "catalog" or "timeout" or "service" or "capacity" })
             { await Retry(e is PortalException portal ? portal.Code : "pre-delivery-transient"); }
-            else { await Finish("Failed", e is PortalException portal ? portal.Code : e is SubscriptionValidationException ? "validation" : "pre-delivery-failure"); }
+            else
+            {
+                await Finish("Failed", e switch
+                {
+                    PortalException portal => portal.Code,
+                    SubscriptionValidationException validation => validation.Code,
+                    _ => "pre-delivery-failure"
+                });
+            }
         }
         async Task Finish(string status, string code, string? messageId = null, DateTimeOffset? retryAt = null)
         {

@@ -79,7 +79,8 @@ public sealed record Recipients(string[] To, string[] Cc, string[] Bcc)
             return new MailAddress(a).Address;
         }).Where(seen.Add).ToArray();
         var result = new Recipients(Clean(To), Clean(Cc), Clean(Bcc));
-        if (result.To.Length == 0 || seen.Count > limit) { throw new SubscriptionValidationException($"Enter at least one To recipient and at most {limit} unique recipients."); }
+        if (seen.Count > limit) { throw new SubscriptionValidationException($"Enter at most {limit} unique recipients.", "recipient-limit-exceeded"); }
+        if (result.To.Length == 0) { throw new SubscriptionValidationException("Enter at least one To recipient."); }
         return result;
     }
 }
@@ -123,7 +124,10 @@ public sealed class SubscriptionExecution
     public string? ProviderMessageId { get; set; }
     public string? Diagnostic { get; set; }
 }
-public sealed class SubscriptionValidationException(string message) : Exception(message);
+public sealed class SubscriptionValidationException(string message, string code = "validation") : Exception(message)
+{
+    public string Code { get; } = code;
+}
 internal static class SubscriptionJson
 {
     internal static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);

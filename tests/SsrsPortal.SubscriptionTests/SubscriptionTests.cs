@@ -153,6 +153,69 @@ public sealed class SubscriptionTests
         Assert.AreEqual(sends, delivery.Sent.Count);
     }
     [TestMethod]
+    public async Task LoweredRecipientLimitFailsBeforeReportOrSendAndOwnerCanCorrectNextOccurrence()
+    {
+        using var h = new Harness();
+        var options = Options;
+        var store = new SyntheticSubscriptionStore(options);
+        var runner = Runner(h, options);
+        var service = new SubscriptionService(store, runner, options, h.Clock, h.Catalog, h.Parameters);
+        var definition = Definition();
+        var view = await service.CreateAsync(Owner, definition with { Schedule = definition.Schedule with { Kind = "daily" } }, default);
+        var row = await service.GetAsync(view.Id, Owner, default);
+        var occurrence = view.NextDueUtc!.Value;
+        h.Clock.Advance(occurrence - h.Clock.GetUtcNow());
+        var next = row.Definition.Schedule.Next(occurrence)!.Value;
+        await store.ReconcileAsync(row, occurrence, next, occurrence, default);
+        var execution = (await store.WorkAsync(occurrence, default)).Single();
+        var delivery = new SyntheticSubscriptionDelivery();
+        options.MaxRecipients = 2;
+        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var calls = h.Mock.Observations.Length;
+        await worker.ExecuteAsync(execution, default);
+        await worker.ExecuteAsync(execution, default);
+        var failed = (await store.HistoryAsync(view.Id, Owner, default)).Single();
+        Assert.AreEqual("Failed", failed.Status);
+        Assert.AreEqual("recipient-limit-exceeded", failed.Diagnostic);
+        Assert.AreEqual(1, failed.Attempts);
+        Assert.IsNull(failed.SendStartedUtc);
+        Assert.AreEqual(calls, h.Mock.Observations.Length);
+        Assert.AreEqual(0, delivery.Sent.Count);
+        var stored = await service.GetAsync(view.Id, Owner, default);
+        Assert.IsTrue(stored.Enabled);
+        Assert.AreEqual(row.DefinitionJson, stored.DefinitionJson);
+
+        var corrected = view.Definition with { Recipients = view.Definition.Recipients with { Bcc = [] } };
+        view = await service.UpdateAsync(view.Id, Owner, new(corrected, view.Revision), default);
+        h.Clock.Advance(next - occurrence);
+        await worker.ExecuteAsync(await Queue(store, Owner, view, next), default);
+        Assert.AreEqual("Delivered", (await store.HistoryAsync(view.Id, Owner, default)).First().Status);
+        Assert.AreEqual(1, delivery.Sent.Count);
+    }
+    [TestMethod]
+    public async Task WorkerNormalizesStoredAddressesAcrossFieldsJustAsOnSave()
+    {
+        using var h = new Harness();
+        var options = Options;
+        options.MaxRecipients = 3;
+        var store = new SyntheticSubscriptionStore(options);
+        var runner = Runner(h, options);
+        var service = new SubscriptionService(store, runner, options, h.Clock, h.Catalog, h.Parameters);
+        var raw = Definition() with { Recipients = new([" staff@example.invalid "], ["STAFF@example.invalid", "copy@example.invalid"], ["COPY@example.invalid", "blind@example.invalid"]) };
+        var saved = await service.CreateAsync(Owner, raw, default);
+        // Exercise a stored definition that did not pass through today's save-time normalization.
+        var row = await service.GetAsync(saved.Id, Owner, default);
+        row.DefinitionJson = SubscriptionJson.Write(raw);
+        await store.SaveAsync(row, saved.Revision, default);
+        var delivery = new SyntheticSubscriptionDelivery();
+        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        await worker.ExecuteAsync(await Queue(store, Owner, saved, h.Clock.GetUtcNow()), default);
+        var sent = delivery.Sent.Single().Definition.Recipients;
+        CollectionAssert.AreEqual(saved.Definition.Recipients.To, sent.To);
+        CollectionAssert.AreEqual(saved.Definition.Recipients.Cc, sent.Cc);
+        CollectionAssert.AreEqual(saved.Definition.Recipients.Bcc, sent.Bcc);
+    }
+    [TestMethod]
     public async Task RevocationAndScheduleEditsCancelAlreadyPreparedExecution()
     {
         using var h = new Harness(); var options = Options; var store = new SyntheticSubscriptionStore(options); var runner = Runner(h);

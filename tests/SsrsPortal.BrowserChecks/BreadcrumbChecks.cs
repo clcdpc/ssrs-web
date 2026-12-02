@@ -16,8 +16,8 @@ internal static class BreadcrumbChecks
 {
     public static async Task RunAsync(string root)
     {
-        await using var factory = new PortalFactory(new() { ["Portal:AllowedRoots:1"] = "/Other" }, configureServices: services =>
-            services.AddSingleton(new SyntheticSsrsHandler { CatalogItems = [new("/Training/Reports", "Folder"), new("/Training/Reports/One Input"),
+        await using var factory = new PortalFactory(new() { ["Portal:AllowedRoots:0"] = "/training", ["Portal:AllowedRoots:1"] = "/Other" }, configureServices: services =>
+            services.AddSingleton(new SyntheticSsrsHandler { CatalogItems = [new("/TRAINING/Reports", "Folder"), new("/Training/Reports/One Input"),
                 new("/Other", "Folder"), new("/Other/Other report", "LinkedReport")] }));
         await using var host = factory.WithWebHostBuilder(builder => builder.UseContentRoot(Path.Combine(root, "src", "SsrsPortal")));
         host.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps()));
@@ -25,7 +25,7 @@ internal static class BreadcrumbChecks
         var service = host.Services.GetRequiredService<CatalogService>();
         var catalog = await service.BrowseAsync(default);
         var report = catalog.Single(e => e.Name == "One Input");
-        var folder = catalog.Single(e => e.Name == "Training");
+        var folder = catalog.Single(e => e.Name == "training");
         var direct = new CatalogEntry(report.Id, null, report.Name, "Report");
         var link = new CatalogEntry("synthetic-root-link", null, "Root linked report", "LinkedReport");
         var fixtures = new List<object>();
