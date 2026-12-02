@@ -5,7 +5,8 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Subscriptions;
 
-public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackgroundJobClient jobs, TimeProvider time)
+public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackgroundJobClient jobs, TimeProvider time,
+    SubscriptionOptions options, ILogger<SubscriptionDispatcher> logger)
 {
     [Queue("subscriptions")]
     [AutomaticRetry(Attempts = 2)]
@@ -17,8 +18,38 @@ public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackground
             var occurrence = row.Definition.Schedule.Latest(row.NextDueUtc!.Value, now);
             if (occurrence != null) { await store.ReconcileAsync(row, occurrence.Value, row.Definition.Schedule.Next(now), now, ct); }
         }
-        foreach (var id in await store.WorkAsync(now, ct))
-        { jobs.Enqueue<SubscriptionWorker>(worker => worker.ExecuteAsync(id, CancellationToken.None)); }
+        now = time.GetUtcNow();
+        var expires = now.AddSeconds(Math.Max(30 * 60, 2 * options.ExecutionSeconds));
+        foreach (var claim in await store.ClaimWorkAsync(now, expires, ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (claim.Replaced) { logger.LogWarning("Replacing expired or contended dispatch claim for execution {ExecutionId}.", claim.ExecutionId); }
+            if (claim.Recovering) { logger.LogWarning("Dispatching abandoned running execution {ExecutionId}.", claim.ExecutionId); }
+            string? jobId;
+            try
+            {
+                jobId = jobs.Enqueue<SubscriptionWorker>(worker => worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, CancellationToken.None));
+            }
+            catch (Exception ex)
+            {
+                // A storage exception can arrive after Hangfire committed the job.
+                logger.LogWarning("Enqueue outcome ambiguous for execution {ExecutionId} ({ErrorType}). Retaining claim until pickup or expiry.", claim.ExecutionId, ex.GetType().Name);
+                continue;
+            }
+            try
+            {
+                if (jobId != null) { await store.ConfirmEnqueueAsync(claim.ExecutionId, claim.ClaimId, jobId, ct); }
+                else
+                {
+                    logger.LogWarning("Hangfire declined enqueue for execution {ExecutionId}. Releasing claim.", claim.ExecutionId);
+                    await store.ReleaseClaimAsync(claim.ExecutionId, claim.ClaimId, ct);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Could not record enqueue result for execution {ExecutionId} ({ErrorType}). Recovery will use expiry.", claim.ExecutionId, ex.GetType().Name);
+            }
+        }
     }
 }
 
@@ -27,10 +58,20 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
 {
     [Queue("subscriptions")]
     [AutomaticRetry(Attempts = 0)]
-    public async Task ExecuteAsync(Guid executionId, CancellationToken stopping)
+    public Task ExecuteAsync(Guid executionId, CancellationToken stopping) => RunAsync(executionId, null, stopping);
+
+    [Queue("subscriptions")]
+    [AutomaticRetry(Attempts = 0)]
+    public Task ExecuteAsync(Guid executionId, Guid claimId, CancellationToken stopping) => RunAsync(executionId, claimId, stopping);
+
+    private async Task RunAsync(Guid executionId, Guid? claimId, CancellationToken stopping)
     {
-        await using var lease = await store.AcquireAsync(executionId, time.GetUtcNow(), stopping);
-        if (lease == null) { return; }
+        await using var lease = await store.AcquireAsync(executionId, time.GetUtcNow(), stopping, claimId);
+        if (lease == null)
+        {
+            logger.LogDebug("No lease for subscription execution {ExecutionId}. The job was stale, ineligible or the lock was busy.", executionId);
+            return;
+        }
         var boundary = false;
         try
         {

@@ -59,7 +59,7 @@ public static class SubscriptionHosting
 
 internal static class SubscriptionSchemaCheck
 {
-    internal const int ApplicationVersion = 1;
+    internal const int ApplicationVersion = 3;
     internal const int HangfireVersion = 9;
 
     internal static SqlServerStorage CreateStorage(SubscriptionOptions options, IHostEnvironment environment)

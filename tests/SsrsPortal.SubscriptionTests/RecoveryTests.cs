@@ -38,13 +38,13 @@ public sealed class RecoveryTests
         var row = new SubscriptionRow { Id = Guid.NewGuid(), TenantId = owner.TenantId, UserObjectId = owner.UserObjectId, Revision = 1, Enabled = true,
             DefinitionJson = SubscriptionJson.Write(SubscriptionTests.Definition() with { Schedule = new("interval", new DateTime(2020, 1, 1, 8, 0, 0), Every: 5) }), NextDueUtc = old };
         await store.SaveAsync(row, null, default); await store.ReconcileAsync(row, old, old.AddMinutes(5), old, default);
-        var id = (await store.WorkAsync(now, default)).Single();
+        var id = (await store.HistoryAsync(row.Id, owner, default)).Single().Id;
         await using (var lease = await store.AcquireAsync(id, old, default)) { await lease!.FinishAsync("Pending", "test-transient", null, old, old.AddMinutes(2), default); }
         row = (await store.GetAsync(row.Id, owner, default))!;
         var latest = row.Definition.Schedule.Latest(row.NextDueUtc!.Value, now)!.Value;
         await store.ReconcileAsync(row, latest, row.Definition.Schedule.Next(now), now, default);
         var history = await store.HistoryAsync(row.Id, owner, default);
-        Assert.AreEqual(2, history.Length); Assert.AreEqual("Skipped", history[1].Status); Assert.AreEqual(1, (await store.WorkAsync(now, default)).Length);
+        Assert.AreEqual(2, history.Length); Assert.AreEqual("Skipped", history[1].Status); Assert.AreEqual(1, (await store.ClaimWorkAsync(now, now.AddHours(1), default)).Length);
         Assert.AreEqual(DateTimeOffset.Parse("2026-11-03T13:00Z"), history[0].OccurrenceUtc);
     }
 }

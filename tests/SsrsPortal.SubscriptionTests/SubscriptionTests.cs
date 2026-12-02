@@ -30,7 +30,7 @@ public sealed class SubscriptionTests
     {
         var row = (await store.GetAsync(view.Id, owner, default))!;
         await store.ReconcileAsync(row, row.NextDueUtc!.Value, null, now, default);
-        return (await store.WorkAsync(now, default)).Single();
+        return (await store.HistoryAsync(row.Id, owner, default)).Single(e => e.OccurrenceUtc == row.NextDueUtc).Id;
     }
     [TestMethod]
     public void RecipientsNormalizeAcrossFieldsWithoutLeakingBcc()
@@ -197,13 +197,13 @@ public sealed class SubscriptionTests
         h.Clock.Advance(occurrence - h.Clock.GetUtcNow());
         var next = row.Definition.Schedule.Next(occurrence)!.Value;
         await store.ReconcileAsync(row, occurrence, next, occurrence, default);
-        var execution = (await store.WorkAsync(occurrence, default)).Single();
+        var claim = (await store.ClaimWorkAsync(occurrence, occurrence.AddHours(1), default)).Single();
         var delivery = new SyntheticSubscriptionDelivery();
         options.MaxRecipients = 2;
         var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
         var calls = h.Mock.Observations.Length;
-        await worker.ExecuteAsync(execution, default);
-        await worker.ExecuteAsync(execution, default);
+        await worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, default);
+        await worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, default);
         var failed = (await store.HistoryAsync(view.Id, Owner, default)).Single();
         Assert.AreEqual("Failed", failed.Status);
         Assert.AreEqual("recipient-limit-exceeded", failed.Diagnostic);
