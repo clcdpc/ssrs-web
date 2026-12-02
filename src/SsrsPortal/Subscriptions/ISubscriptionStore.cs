@@ -9,9 +9,11 @@ public interface ISubscriptionStore
     Task<SubscriptionExecution[]> HistoryAsync(Guid id, SubscriptionOwner owner, CancellationToken ct);
     Task<SubscriptionRow[]> DueAsync(DateTimeOffset now, CancellationToken ct);
     Task ReconcileAsync(SubscriptionRow row, DateTimeOffset occurrence, DateTimeOffset? next, DateTimeOffset now, CancellationToken ct);
-    Task<Guid[]> WorkAsync(DateTimeOffset now, CancellationToken ct);
-    Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct);
+    Task<DispatchClaim[]> ClaimWorkAsync(DateTimeOffset now, DateTimeOffset expires, CancellationToken ct);
+    Task ReleaseClaimAsync(Guid executionId, Guid claimId, CancellationToken ct);
+    Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct, Guid? claimId = null);
 }
+public sealed record DispatchClaim(Guid ExecutionId, Guid ClaimId, bool Replaced, bool Recovering);
 public interface ISubscriptionLease : IAsyncDisposable
 {
     SubscriptionRow Subscription { get; }

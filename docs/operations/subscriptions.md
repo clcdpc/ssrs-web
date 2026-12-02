@@ -18,7 +18,7 @@ The process uses its Windows identity. Assign its database user to `SsrsSubscrip
 
 An administrator grants these permissions. Keep the setup identity separate from the least-privilege deployed IIS worker account. Before switching identities, run `003-SubscriptionPermissions.sql` and assign its runtime role.
 
-Startup validates configuration and application schema 1. Only in Development, with no Hangfire version row/table, it calls Hangfire 1.8.25's public `SqlServerObjectsInstaller.Install`. It reuses one readiness connection for checks and installation, then verifies Hangfire version 9 before exposing storage to the server or recurring-job manager.
+Startup validates configuration and application schema 2. Only in Development, with no Hangfire version row/table, it calls Hangfire 1.8.25's public `SqlServerObjectsInstaller.Install`. It reuses one readiness connection for checks and installation, then verifies Hangfire version 9 before exposing storage to the server or recurring-job manager.
 
 Existing version 9 skips installation. Repeat starts preserve data and need no DDL permissions. Other versioned schemas fail, even in Development; upgrades require a reviewed administrator migration. Concurrent first starts use Hangfire's transactional installation lock. The application never installs `[subscriptions]`.
 
@@ -39,7 +39,9 @@ Use this procedure for deployed DEV and Production when subscriptions are requir
 
 2. As SQL migration administrator, provision a dedicated `SsrsWeb` database, backup/recovery policy, TLS and IIS service-account login/user. Run `pwsh ./Database/Initialize-Subscriptions.ps1 -SqlServer sql.example.invalid` with integrated administrative authentication. Add `-TrustServerCertificate` only to deliberately trust that server's certificate. Alternatively, run all three numbered scripts in order in SSMS.
 
-   The application migration uses a transaction/application lock, explicit version 1 and deterministic, idempotent creation. Unsupported versions fail. The pinned Hangfire script installs version 9. Non-Development environments, including Production and Staging, verify both versions at enabled startup. They never perform runtime DDL or automatic upgrades.
+   The application migration uses a transaction/application lock, idempotent creation and an in-place upgrade from version 1 to version 2. Unsupported versions fail. The pinned Hangfire script installs version 9. Non-Development environments, including Production and Staging, verify both versions at enabled startup. They never perform runtime DDL or automatic upgrades.
+
+   **Upgrading an enabled v1 installation:** Stop and drain every portal process sharing the queue, including overlapping IIS workers. Back up the database, run the matching administrative setup, deploy the schema-2 build, then start the pools. Old processes ignore claims and cannot load the new job signature. Keep queued jobs and history intact. The new worker accepts the old two-argument job on eligible, unclaimed executions and defers to any newer claim.
 
 3. Assign the IIS database user to `SsrsSubscriptionRuntime`. It permits application SELECT/INSERT/UPDATE, the email-touch procedure and Hangfire DML. It forbids changes to revocations, owner audit or application schema versions, revocation/reinstatement execution, and DDL. Assign a separate operator identity to `SsrsSubscriptionAdministrator`. Neither role needs db_owner; keep migration and runtime/operator identities separate.
 
@@ -86,6 +88,10 @@ Creating/editing a recurrence starts at its next occurrence at or after the chan
 After a prolonged outage, reconciliation selects the **latest** eligible missed occurrence and advances to the next normal occurrence. It supersedes abandoned unsent older/retry work under the execution gate. Active workers keep their gate and are not concurrently replaced. Repeated dispatch, enqueue, restart or reconciliation cannot duplicate occurrence rows or deliver one subscription concurrently.
 
 Dedicated unpooled application connections tie session-owned SQL locks to physical sessions. Hangfire uses separate storage connections. No second timer or scheduling service runs alongside it.
+
+Each dispatch atomically claims up to 100 available occurrences, excluding outstanding claims and subscriptions whose execution lock is held. The claim lasts 30 minutes or twice `ExecutionSeconds`, whichever is longer. A matching queued job can still start after expiry until a dispatcher replaces its ID. Pickup checks ownership under the existing SQL lease and clears the claim when the attempt starts. The lock protects slow workers for their entire session. After session loss, the next dispatch can recover running work. The send marker determines whether recovery may retry preparation or must record **Unknown**. Retries keep their original backoff.
+
+If Hangfire declines a job, dispatch releases that claim by ID. A storage exception leaves the outcome ambiguous, so the claim survives for pickup or expiry. A crash before enqueue also recovers at expiry. Logs distinguish declined or ambiguous enqueue, replacement of an expired claim, and recovery of an abandoned running execution. Debug logging shows rejected stale, duplicate or ineligible jobs. Repeated replacements indicate queue delay beyond the claim window or enqueue failures. Check Hangfire queue age and worker availability.
 
 ## Execution, links and delivery outcomes
 
@@ -146,11 +152,11 @@ Before rollback, set `Enabled=false` with a new configuration revision in the pr
 
 The IIS toolkit restores managed application files only. It does not roll back the `SsrsWeb` or `HangFire` schemas/data, Postmark deliveries, external configuration or Data Protection keys. Back up subscription SQL state, configuration and keys through their separate infrastructure procedures; the planned DEV `Restore-ClcIisDeployment` check verifies application-file recovery.
 
-Reenabling reuses durable state, catches up only the latest missed occurrence, and never automatically resends Unknown. Reenable only an application matching application schema 1 and Hangfire schema 9.
+Reenabling reuses durable state, catches up only the latest missed occurrence, and never automatically resends Unknown. Reenable only an application matching application schema 2 and Hangfire schema 9.
 
 Before declaring DEV acceptance, use the separate administrator-managed setup artifact and verify:
 
-1. Migrations, TLS and least-privilege runtime/operator roles on dedicated DEV `SsrsWeb`. Confirm Hangfire version 9, application schema 1, restart persistence and no production runtime DDL.
+1. Migrations, TLS and least-privilege runtime/operator roles on dedicated DEV `SsrsWeb`. Confirm Hangfire version 9, application schema 2, restart persistence and no production runtime DDL.
 2. Actual IIS identity and enabled startup configuration. Exercise query-default dates; explicit, null, blank, multiselect and cascading parameters; hidden-input restrictions; all delivery modes/formats; recipient normalization; attachments; and canonical links under real authentication.
 3. Schedules in the selected zone and across DST; pause/resume/edit; recycle/stop/restart without an interactive user; latest missed occurrence recovery; and multiple instances, if deployed.
 4. Revocation during rendering and provider acceptance; reinstatement while paused; transient rejection retries; and ambiguous outcomes that stay Unknown and are never automatically resent.

@@ -12,7 +12,7 @@ BEGIN
     CREATE TABLE [subscriptions].[SchemaVersion] ([Id] int NOT NULL CONSTRAINT [PK_SubscriptionSchemaVersion] PRIMARY KEY CHECK ([Id]=1), [Version] int NOT NULL);
     INSERT [subscriptions].[SchemaVersion] ([Id],[Version]) VALUES (1,0);
 END;
-IF (SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1) NOT IN (0,1)
+IF (SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1) NOT IN (0,1,2)
     THROW 51001, 'Unsupported subscription schema version. Use the matching application/migration.', 1;
 IF (SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1)=0
 BEGIN
@@ -49,6 +49,14 @@ BEGIN
         [Revoked] bit NOT NULL, [Reason] nvarchar(1000) NOT NULL,
         [Actor] sysname NOT NULL, [AtUtc] datetimeoffset(7) NOT NULL);
     UPDATE [subscriptions].[SchemaVersion] SET [Version]=1 WHERE [Id]=1;
+END;
+IF (SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1)=1
+BEGIN
+    ALTER TABLE [subscriptions].[Execution] ADD [DispatchClaimId] uniqueidentifier NULL, [DispatchExpiresUtc] datetimeoffset(7) NULL;
+    -- Compile after ALTER. Walk outstanding work in batch order, without looking up terminal history.
+    EXEC(N'CREATE INDEX [IX_SubscriptionWork] ON [subscriptions].[Execution]([AvailableUtc],[Id])
+        INCLUDE ([Status],[SubscriptionId],[DispatchExpiresUtc]) WHERE [Status] IN (''Pending'',''Running'') WITH (DROP_EXISTING=ON);');
+    UPDATE [subscriptions].[SchemaVersion] SET [Version]=2 WHERE [Id]=1;
 END;
 IF DATABASE_PRINCIPAL_ID(N'SsrsSubscriptionRuntime') IS NULL CREATE ROLE [SsrsSubscriptionRuntime] AUTHORIZATION [dbo];
 IF DATABASE_PRINCIPAL_ID(N'SsrsSubscriptionAdministrator') IS NULL CREATE ROLE [SsrsSubscriptionAdministrator] AUTHORIZATION [dbo];
@@ -91,7 +99,7 @@ BEGIN
         INSERT [subscriptions].[Owner]([TenantId],[UserObjectId],[Revoked],[UpdatedUtc]) VALUES(@TenantId,@UserObjectId,1,SYSUTCDATETIME());
     ELSE UPDATE [subscriptions].[Owner] SET [Revoked]=1,[UpdatedUtc]=SYSUTCDATETIME() WHERE [TenantId]=@TenantId AND [UserObjectId]=@UserObjectId;
     UPDATE [subscriptions].[Subscription] SET [Enabled]=0,[NextDueUtc]=NULL,[Revision]=[Revision]+1,[UpdatedUtc]=SYSUTCDATETIME() WHERE [TenantId]=@TenantId AND [UserObjectId]=@UserObjectId AND [Enabled]=1;
-    UPDATE e SET [Status]='Skipped',[Diagnostic]='owner-revoked',[FinishedUtc]=SYSUTCDATETIME()
+    UPDATE e SET [Status]='Skipped',[Diagnostic]='owner-revoked',[FinishedUtc]=SYSUTCDATETIME(),[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL
         FROM [subscriptions].[Execution] e INNER JOIN [subscriptions].[Subscription] s ON s.[Id]=e.[SubscriptionId]
         WHERE s.[TenantId]=@TenantId AND s.[UserObjectId]=@UserObjectId AND e.[Status]='Pending';
     INSERT [subscriptions].[OwnerAudit]([TenantId],[UserObjectId],[Revoked],[Reason],[Actor],[AtUtc]) VALUES(@TenantId,@UserObjectId,1,@Reason,ORIGINAL_LOGIN(),SYSUTCDATETIME());

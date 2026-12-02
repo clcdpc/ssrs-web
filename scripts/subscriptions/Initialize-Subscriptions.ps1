@@ -21,4 +21,4 @@ foreach ($migrationFile in $migrationFiles) {
     & sqlcmd @sqlArguments -i (Join-Path $PSScriptRoot $migrationFile)
     if ($LASTEXITCODE -ne 0) { throw "Subscription migration failed at $migrationFile. Do not enable the feature." }
 }
-Write-Output 'Application schema 1 and pinned Hangfire schema installed. Assign runtime/admin database roles and provision external configuration before enabling.'
+Write-Output 'Application schema 2 and pinned Hangfire schema installed. Assign runtime/admin database roles and provision external configuration before enabling.'

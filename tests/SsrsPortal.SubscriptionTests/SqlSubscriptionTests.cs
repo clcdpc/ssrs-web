@@ -55,6 +55,9 @@ public sealed class SqlSubscriptionTests
     [TestInitialize]
     public async Task Before()
     {
+        // Dispatch scans the whole fixture database, including work left by earlier cases.
+        await using var db = new SqlConnection(connectionString);
+        await db.ExecuteAsync("DELETE FROM [subscriptions].[Execution]; DELETE FROM [subscriptions].[Subscription];");
         options = SubscriptionTests.Options; options.ConnectionString = connectionString; store = new(options);
         owner = SubscriptionTests.Owner with { UserObjectId = Guid.NewGuid() };
         await store.TouchAsync(owner, default);
@@ -76,7 +79,7 @@ public sealed class SqlSubscriptionTests
     public async Task MigrationsIdempotentAndRuntimeCannotRevokeOrAlterOwner()
     {
         await using var db = new SqlConnection(connectionString); await db.OpenAsync();
-        Assert.AreEqual(1, await db.QuerySingleAsync<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
+        Assert.AreEqual(2, await db.QuerySingleAsync<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
         Assert.AreEqual(9, await db.QuerySingleAsync<int>("SELECT [Version] FROM [HangFire].[Schema];"));
         var permissions = (await db.QueryAsync<int>("""
             EXECUTE AS USER='SubscriptionRuntimeTest';
@@ -241,7 +244,9 @@ public sealed class SqlSubscriptionTests
         public override object ActivateJob(Type jobType) => jobType == typeof(SubscriptionWorker) ? worker : throw new InvalidOperationException("Unexpected test job.");
     }
     [TestMethod]
-    public async Task DurableHangfireQueueProcessesSubscriptionThroughRealSqlAndSyntheticDelivery()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DurableHangfireQueueProcessesSubscriptionThroughRealSqlAndSyntheticDelivery(bool legacy)
     {
         using var h = new Harness(); h.Clock.Advance(Now - h.Clock.GetUtcNow());
         var row = await Row(); var id = await Queue(row);
@@ -249,7 +254,20 @@ public sealed class SqlSubscriptionTests
         var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
         var storage = new SqlServerStorage(connectionString, new SqlServerStorageOptions { PrepareSchemaIfNecessary = false, QueuePollInterval = TimeSpan.FromSeconds(1) });
         var client = new BackgroundJobClient(storage);
-        var jobId = client.Enqueue<SubscriptionWorker>(job => job.ExecuteAsync(id, CancellationToken.None));
+        string jobId;
+        if (legacy) { jobId = client.Enqueue<SubscriptionWorker>(job => job.ExecuteAsync(id, CancellationToken.None)); }
+        else
+        {
+            await using var db = new SqlConnection(connectionString);
+            var previous = await db.ExecuteScalarAsync<long>("SELECT ISNULL(MAX(Id),0) FROM [HangFire].[Job];");
+            var dispatcher = new SubscriptionDispatcher(store, client, h.Clock, options, NullLogger<SubscriptionDispatcher>.Instance);
+            for (var cycle = 0; cycle < 10; cycle++)
+            {
+                await dispatcher.DispatchAsync(default);
+                h.Clock.Advance(TimeSpan.FromMinutes(1));
+            }
+            jobId = await db.QuerySingleAsync<string>("SELECT CONVERT(varchar(20),Id) FROM [HangFire].[Job] WHERE Id>@previous;", new { previous });
+        }
         // Enqueue while no processor is running, then start the real persistent queue.
         using var server = new BackgroundJobServer(new BackgroundJobServerOptions
         {
@@ -262,5 +280,92 @@ public sealed class SqlSubscriptionTests
         Assert.AreEqual(1, delivery.Sent.Count);
         Assert.AreEqual("Delivered", (await store.HistoryAsync(row.Id, owner, default)).Single().Status);
         await worker.ExecuteAsync(id, default); Assert.AreEqual(1, delivery.Sent.Count);
+    }
+
+    [TestMethod]
+    public async Task ConcurrentDispatchClaimsFillDistinctBatchesAndLeaveRoomForNewWork()
+    {
+        var row = await Row();
+        await using var db = new SqlConnection(connectionString);
+        await db.ExecuteAsync("""
+            ;WITH numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<205)
+            INSERT [subscriptions].[Execution] ([Id],[SubscriptionId],[Revision],[OccurrenceUtc],[Status],[AvailableUtc])
+            SELECT NEWID(),@id,1,DATEADD(minute,n,@now),'Pending',@now FROM numbers OPTION (MAXRECURSION 205);
+            """, new { row.Id, now = Now });
+        var batches = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => store.ClaimWorkAsync(Now, Now.AddHours(1), default)));
+        Assert.IsTrue(batches.All(batch => batch.Length <= 100));
+        var claims = batches.SelectMany(batch => batch).ToList();
+        // READPAST may defer rows locked by a competing batch until the next cycle.
+        while (claims.Count < 205)
+        {
+            var next = await store.ClaimWorkAsync(Now, Now.AddHours(1), default);
+            Assert.IsTrue(next.Length is > 0 and <= 100);
+            claims.AddRange(next);
+        }
+        Assert.AreEqual(205, claims.Count);
+        Assert.AreEqual(205, claims.Select(c => c.ExecutionId).Distinct().Count());
+        Assert.AreEqual(205, claims.Select(c => c.ClaimId).Distinct().Count());
+        var newer = await Queue(await Row());
+        Assert.AreEqual(newer, (await store.ClaimWorkAsync(Now.AddMinutes(1), Now.AddHours(1), default)).Single().ExecutionId);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary(bool crossedBoundary)
+    {
+        var row = await Row(); var id = await Queue(row);
+        var expires = Now.AddMinutes(30);
+        var abandoned = (await store.ClaimWorkAsync(Now, expires, default)).Single();
+        Assert.IsEmpty(await store.ClaimWorkAsync(expires.AddTicks(-1), expires.AddHours(1), default));
+        var replacement = (await store.ClaimWorkAsync(expires, expires.AddHours(1), default)).Single();
+        Assert.IsTrue(replacement.Replaced);
+        await store.ReleaseClaimAsync(id, abandoned.ClaimId, default);
+        Assert.IsNull(await store.AcquireAsync(id, expires, default, abandoned.ClaimId));
+        Assert.IsNull(await store.AcquireAsync(id, expires, default)); // A queued v1 job.
+        Assert.AreEqual(0, (await store.HistoryAsync(row.Id, owner, default)).Single().Attempts);
+        var later = expires.AddDays(1);
+        await using (var active = await store.AcquireAsync(id, expires, default, replacement.ClaimId))
+        {
+            Assert.IsNotNull(active);
+            if (crossedBoundary) { Assert.IsTrue(await active.BeginSendAsync(expires, default)); }
+            for (var cycle = 0; cycle < 3; cycle++)
+            { Assert.IsEmpty(await store.ClaimWorkAsync(later.AddMinutes(cycle), later.AddHours(1), default)); }
+        }
+        var recovery = (await store.ClaimWorkAsync(later, later.AddHours(1), default)).Single();
+        Assert.IsTrue(recovery.Recovering);
+        using var h = new Harness(); h.Clock.Advance(later - h.Clock.GetUtcNow());
+        var delivery = new SyntheticSubscriptionDelivery();
+        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => worker.ExecuteAsync(id, recovery.ClaimId, default)));
+        await worker.ExecuteAsync(id, replacement.ClaimId, default);
+        var outcome = (await store.HistoryAsync(row.Id, owner, default)).Single();
+        Assert.AreEqual(crossedBoundary ? "Unknown" : "Delivered", outcome.Status);
+        Assert.AreEqual(crossedBoundary ? 1 : 2, outcome.Attempts);
+        Assert.AreEqual(crossedBoundary ? 0 : 1, delivery.Sent.Count);
+        Assert.IsEmpty(await store.ClaimWorkAsync(later, later.AddHours(1), default));
+    }
+
+    [TestMethod]
+    [DataRow("edit")]
+    [DataRow("pause")]
+    [DataRow("delete")]
+    [DataRow("revoke")]
+    public async Task ManagementCancelsOutstandingDispatchWithoutAnAttempt(string change)
+    {
+        var row = await Row(); var id = await Queue(row);
+        var claim = (await store.ClaimWorkAsync(Now, Now.AddHours(1), default)).Single();
+        if (change == "revoke") { await Revoke(); }
+        else
+        {
+            row.Revision++; row.Enabled = change == "edit"; row.Deleted = change == "delete"; row.NextDueUtc = null;
+            await store.SaveAsync(row, row.Revision - 1, default);
+        }
+        Assert.IsNull(await store.AcquireAsync(id, Now, default, claim.ClaimId));
+        await using var db = new SqlConnection(connectionString);
+        Assert.AreEqual(1, await db.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*) FROM [subscriptions].[Execution] WHERE Id=@id AND Status='Skipped'
+              AND Attempts=0 AND DispatchClaimId IS NULL AND DispatchExpiresUtc IS NULL;
+            """, new { id }));
     }
 }

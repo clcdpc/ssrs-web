@@ -59,6 +59,34 @@ public sealed class SqlSubscriptionStartupTests
     }
 
     [TestMethod]
+    public async Task VersionOneUpgradePreservesPendingAndDeliveredHistory()
+    {
+        await Apply("001-Subscriptions.sql");
+        await using var db = new SqlConnection(connectionString);
+        // Recreate the v1 execution layout in this test's disposable database.
+        await db.ExecuteAsync("""
+            CREATE INDEX [IX_SubscriptionWork] ON [subscriptions].[Execution]([Status],[AvailableUtc])
+                INCLUDE ([SubscriptionId]) WITH (DROP_EXISTING=ON);
+            ALTER TABLE [subscriptions].[Execution] DROP COLUMN [DispatchClaimId],[DispatchExpiresUtc];
+            UPDATE [subscriptions].[SchemaVersion] SET [Version]=1;
+            DECLARE @tenant uniqueidentifier=NEWID(),@owner uniqueidentifier=NEWID(),@sub uniqueidentifier=NEWID(),@now datetimeoffset=SYSDATETIMEOFFSET();
+            INSERT [subscriptions].[Owner](TenantId,UserObjectId,UpdatedUtc) VALUES(@tenant,@owner,@now);
+            INSERT [subscriptions].[Subscription](Id,TenantId,UserObjectId,Revision,Enabled,Deleted,DefinitionJson,UpdatedUtc)
+                VALUES(@sub,@tenant,@owner,3,1,0,'{}',@now);
+            INSERT [subscriptions].[Execution](Id,SubscriptionId,Revision,OccurrenceUtc,Status,AvailableUtc,Attempts,ProviderMessageId)
+                VALUES(NEWID(),@sub,3,@now,'Pending',@now,0,NULL),(NEWID(),@sub,2,DATEADD(day,-1,@now),'Delivered',@now,1,'accepted');
+            """);
+        await Apply("001-Subscriptions.sql");
+        await Apply("001-Subscriptions.sql");
+        Assert.AreEqual(2, await db.ExecuteScalarAsync<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion];"));
+        Assert.AreEqual(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM [subscriptions].[Subscription] WHERE Revision=3 AND Enabled=1;"));
+        Assert.AreEqual(2, await db.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*) FROM [subscriptions].[Execution] WHERE DispatchClaimId IS NULL AND DispatchExpiresUtc IS NULL
+            AND ((Status='Pending' AND Revision=3 AND Attempts=0) OR (Status='Delivered' AND Revision=2 AND Attempts=1 AND ProviderMessageId='accepted'));
+            """));
+    }
+
+    [TestMethod]
     public async Task DevelopmentInitializesAndRepeatedStartupPreservesDataWithoutDdl()
     {
         await Apply("001-Subscriptions.sql");
@@ -100,7 +128,7 @@ public sealed class SqlSubscriptionStartupTests
         await using var app = SubscriptionStartupTests.Host(environment, connectionString);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.StartAsync());
         StringAssert.Contains(error.Message, "[subscriptions].[SchemaVersion]");
-        StringAssert.Contains(error.Message, "expected schema version 1");
+        StringAssert.Contains(error.Message, "expected schema version 2");
         StringAssert.Contains(error.Message, "observed missing");
         Assert.IsInstanceOfType<SqlException>(error.InnerException);
         Assert.IsFalse(app.Services.GetRequiredService<SubscriptionStartupTests.ReadinessProbe>().Started);
@@ -127,8 +155,8 @@ public sealed class SqlSubscriptionStartupTests
     }
 
     [TestMethod]
-    [DataRow("Development", "subscriptions", 2)]
-    [DataRow("Production", "subscriptions", 0)]
+    [DataRow("Development", "subscriptions", 3)]
+    [DataRow("Production", "subscriptions", 1)]
     [DataRow("Development", "HangFire", 8)]
     [DataRow("Development", "HangFire", 10)]
     [DataRow("Production", "HangFire", 8)]
@@ -143,7 +171,7 @@ public sealed class SqlSubscriptionStartupTests
         await using var app = SubscriptionStartupTests.Host(environment, connectionString);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.StartAsync());
         StringAssert.Contains(error.Message, $"[{schema}]");
-        StringAssert.Contains(error.Message, $"expected {(schema == "HangFire" ? 9 : 1)}, observed {observed}");
+        StringAssert.Contains(error.Message, $"expected {(schema == "HangFire" ? 9 : 2)}, observed {observed}");
         Assert.IsFalse(app.Services.GetRequiredService<SubscriptionStartupTests.ReadinessProbe>().Started);
         Assert.AreEqual(observed, await db.ExecuteScalarAsync<int>($"SELECT [Version] FROM [{schema}].[{table}];"));
     }
@@ -268,7 +296,7 @@ public sealed class SqlSubscriptionStartupTests
     public static void ReadyJob(string connectionString)
     {
         using var db = new SqlConnection(connectionString);
-        Assert.AreEqual(1, db.ExecuteScalar<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
+        Assert.AreEqual(2, db.ExecuteScalar<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
         Assert.AreEqual(9, db.ExecuteScalar<int>("SELECT [Version] FROM [HangFire].[Schema];"));
     }
 }

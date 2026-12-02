@@ -9,6 +9,7 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
     private readonly object sync = new();
     private readonly Dictionary<Guid, SubscriptionRow> rows = [];
     private readonly Dictionary<Guid, SubscriptionExecution> executions = [];
+    private readonly Dictionary<Guid, (Guid Id, DateTimeOffset Expires)> claims = [];
     private readonly HashSet<string> revoked = [];
     private readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new();
     private SemaphoreSlim Gate(string key) => gates.GetOrAdd(key, _ => new(1));
@@ -55,7 +56,7 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
                 { throw new SubscriptionValidationException("This subscription changed. Reload before saving."); }
                 rows[row.Id] = Copy(row);
                 foreach (var execution in executions.Values.Where(e => e.SubscriptionId == row.Id && e.Status == "Pending"))
-                { execution.Status = "Skipped"; execution.Diagnostic = "subscription-changed"; }
+                { execution.Status = "Skipped"; execution.Diagnostic = "subscription-changed"; claims.Remove(execution.Id); }
             }
         }
         finally { gate.Release(); }
@@ -80,9 +81,9 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
             if (!rows.TryGetValue(row.Id, out var current) || !current.Enabled || current.Deleted || current.Revision != row.Revision || current.NextDueUtc != row.NextDueUtc) { return; }
             current.NextDueUtc = next;
             foreach (var uncertain in executions.Values.Where(e => e.SubscriptionId == row.Id && e.Status == "Running" && e.SendStartedUtc != null))
-            { uncertain.Status = "Unknown"; uncertain.Diagnostic = "interrupted-after-send-boundary"; uncertain.FinishedUtc = now; }
+            { uncertain.Status = "Unknown"; uncertain.Diagnostic = "interrupted-after-send-boundary"; uncertain.FinishedUtc = now; claims.Remove(uncertain.Id); }
             foreach (var pending in executions.Values.Where(e => e.SubscriptionId == row.Id && e.Status is "Pending" or "Running" && e.SendStartedUtc == null && e.OccurrenceUtc < occurrence))
-            { pending.Status = "Skipped"; pending.Diagnostic = "newer-missed-occurrence"; pending.FinishedUtc = now; }
+            { pending.Status = "Skipped"; pending.Diagnostic = "newer-missed-occurrence"; pending.FinishedUtc = now; claims.Remove(pending.Id); }
             if (!executions.Values.Any(e => e.SubscriptionId == row.Id && e.OccurrenceUtc == occurrence))
             {
                 var execution = new SubscriptionExecution { Id = Guid.NewGuid(), SubscriptionId = row.Id, Revision = row.Revision, OccurrenceUtc = occurrence, AvailableUtc = now };
@@ -92,11 +93,30 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
         }
         finally { gate.Release(); }
     }
-    public Task<Guid[]> WorkAsync(DateTimeOffset now, CancellationToken ct)
+    public Task<DispatchClaim[]> ClaimWorkAsync(DateTimeOffset now, DateTimeOffset expires, CancellationToken ct)
     {
-        lock (sync) { return Task.FromResult(executions.Values.Where(e => e.Status is "Pending" or "Running" && e.AvailableUtc <= now).Take(100).Select(e => e.Id).ToArray()); }
+        lock (sync)
+        {
+            var due = executions.Values.Where(e => e.Status is "Pending" or "Running" && e.AvailableUtc <= now
+                && (!claims.TryGetValue(e.Id, out var claim) || claim.Expires <= now)
+                && Gate("subscription:" + e.SubscriptionId).CurrentCount != 0);
+            return Task.FromResult(due.OrderBy(e => e.AvailableUtc).ThenBy(e => e.Id).Take(100).Select(e =>
+            {
+                var claim = new DispatchClaim(e.Id, Guid.NewGuid(), claims.ContainsKey(e.Id), e.Status == "Running");
+                claims[e.Id] = (claim.ClaimId, expires);
+                return claim;
+            }).ToArray());
+        }
     }
-    public async Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct)
+    public Task ReleaseClaimAsync(Guid executionId, Guid claimId, CancellationToken ct)
+    {
+        lock (sync)
+        {
+            if (claims.TryGetValue(executionId, out var claim) && claim.Id == claimId) { claims.Remove(executionId); }
+        }
+        return Task.CompletedTask;
+    }
+    public async Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct, Guid? claimId = null)
     {
         Guid subscriptionId;
         lock (sync) { if (!executions.TryGetValue(executionId, out var found)) { return null; } subscriptionId = found.SubscriptionId; }
@@ -106,7 +126,9 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
         {
             var execution = executions[executionId];
             var row = rows[subscriptionId];
-            if (execution.Status is not ("Pending" or "Running") || execution.AvailableUtc > now) { gate.Release(); return null; }
+            Guid? currentClaim = claims.TryGetValue(executionId, out var claim) ? claim.Id : null;
+            if (claimId != currentClaim || execution.Status is not ("Pending" or "Running") || execution.AvailableUtc > now) { gate.Release(); return null; }
+            claims.Remove(executionId);
             if (execution.SendStartedUtc != null) { execution.Status = "Unknown"; execution.Diagnostic = "interrupted-after-send-boundary"; execution.FinishedUtc = now; gate.Release(); return null; }
             if (!row.Enabled || row.Deleted || row.Revision != execution.Revision || revoked.Contains(row.Owner.LockName) || execution.Attempts >= options.MaxAttempts)
             { execution.Status = execution.Attempts >= options.MaxAttempts ? "Failed" : "Skipped"; execution.FinishedUtc = now; gate.Release(); return null; }
@@ -122,7 +144,12 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
             lock (sync)
             {
                 revoked.Add(owner.LockName);
-                foreach (var row in rows.Values.Where(r => Own(r, owner))) { row.Enabled = false; row.NextDueUtc = null; row.Revision++; }
+                foreach (var row in rows.Values.Where(r => Own(r, owner)))
+                {
+                    row.Enabled = false; row.NextDueUtc = null; row.Revision++;
+                    foreach (var pending in executions.Values.Where(e => e.SubscriptionId == row.Id && e.Status == "Pending"))
+                    { pending.Status = "Skipped"; pending.Diagnostic = "owner-revoked"; claims.Remove(pending.Id); }
+                }
             }
         }
         finally { gate.Release(); }

@@ -59,7 +59,7 @@ public sealed class SqlSubscriptionStore(SubscriptionOptions options) : ISubscri
             var args = new { row.Id, row.TenantId, row.UserObjectId, row.Revision, row.Enabled, row.Deleted, row.DefinitionJson, row.NextDueUtc, expectedRevision, observedDueUtc, requireObservedDue };
             if (await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Subscription] SET [Revision]=@Revision,[Enabled]=@Enabled,[Deleted]=@Deleted,[DefinitionJson]=@DefinitionJson,[NextDueUtc]=@NextDueUtc,[UpdatedUtc]=SYSUTCDATETIME() WHERE [Id]=@Id AND [TenantId]=@TenantId AND [UserObjectId]=@UserObjectId AND [Deleted]=0 AND [Revision]=@expectedRevision AND (@requireObservedDue=0 OR [NextDueUtc]=@observedDueUtc OR [NextDueUtc] IS NULL AND @observedDueUtc IS NULL);", args, ct, tx)) != 1)
             { throw new SubscriptionValidationException("This subscription changed. Reload it before saving."); }
-            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]='Skipped',[Diagnostic]='subscription-changed',[FinishedUtc]=SYSUTCDATETIME() WHERE [SubscriptionId]=@Id AND [Status]='Pending';", row, ct, tx));
+            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]='Skipped',[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL,[Diagnostic]='subscription-changed',[FinishedUtc]=SYSUTCDATETIME() WHERE [SubscriptionId]=@Id AND [Status]='Pending';", row, ct, tx));
         }
         await tx.CommitAsync(ct);
     }
@@ -87,20 +87,36 @@ public sealed class SqlSubscriptionStore(SubscriptionOptions options) : ISubscri
         if (changed == 1)
         {
             await db.ExecuteAsync(Cmd("""
-                UPDATE [subscriptions].[Execution] SET [Status]='Unknown',[Diagnostic]='interrupted-after-send-boundary',[FinishedUtc]=@now WHERE [SubscriptionId]=@Id AND [Status]='Running' AND [SendStartedUtc] IS NOT NULL;
-                UPDATE [subscriptions].[Execution] SET [Status]='Skipped',[Diagnostic]='newer-missed-occurrence',[FinishedUtc]=@now WHERE [SubscriptionId]=@Id AND [Status] IN ('Pending','Running') AND [SendStartedUtc] IS NULL AND [OccurrenceUtc]<@occurrence;
+                UPDATE [subscriptions].[Execution] SET [Status]='Unknown',[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL,[Diagnostic]='interrupted-after-send-boundary',[FinishedUtc]=@now WHERE [SubscriptionId]=@Id AND [Status]='Running' AND [SendStartedUtc] IS NOT NULL;
+                UPDATE [subscriptions].[Execution] SET [Status]='Skipped',[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL,[Diagnostic]='newer-missed-occurrence',[FinishedUtc]=@now WHERE [SubscriptionId]=@Id AND [Status] IN ('Pending','Running') AND [SendStartedUtc] IS NULL AND [OccurrenceUtc]<@occurrence;
                 IF NOT EXISTS(SELECT 1 FROM [subscriptions].[Execution] WHERE [SubscriptionId]=@Id AND [OccurrenceUtc]=@occurrence)
                     INSERT [subscriptions].[Execution]([Id],[SubscriptionId],[Revision],[OccurrenceUtc],[Status],[AvailableUtc]) VALUES(@executionId,@Id,@Revision,@occurrence,'Pending',@now);
                 """, args, ct, tx));
         }
         await tx.CommitAsync(ct);
     }
-    public async Task<Guid[]> WorkAsync(DateTimeOffset now, CancellationToken ct)
+    public async Task<DispatchClaim[]> ClaimWorkAsync(DateTimeOffset now, DateTimeOffset expires, CancellationToken ct)
     {
         await using var db = await Open(ct);
-        return (await db.QueryAsync<Guid>(Cmd("SELECT TOP(100) [Id] FROM [subscriptions].[Execution] WHERE [Status] IN ('Pending','Running') AND [AvailableUtc]<=@now ORDER BY [AvailableUtc];", new { now }, ct))).ToArray();
+        return (await db.QueryAsync<DispatchClaim>(Cmd("""
+            ;WITH due AS (
+                SELECT TOP(100) * FROM [subscriptions].[Execution] WITH (UPDLOCK, READPAST, READCOMMITTEDLOCK)
+                WHERE [Status] IN ('Pending','Running') AND [AvailableUtc]<=@now
+                  AND ([DispatchExpiresUtc] IS NULL OR [DispatchExpiresUtc]<=@now)
+                  AND APPLOCK_TEST('public', N'ssrs-subscription:'+LOWER(CONVERT(nvarchar(36),[SubscriptionId])), 'Exclusive', 'Session')=1
+                ORDER BY [AvailableUtc],[Id])
+            UPDATE due SET [DispatchClaimId]=NEWID(),[DispatchExpiresUtc]=@expires
+            OUTPUT inserted.[Id] AS ExecutionId, inserted.[DispatchClaimId] AS ClaimId,
+                CAST(CASE WHEN deleted.[DispatchClaimId] IS NULL THEN 0 ELSE 1 END AS bit) AS Replaced,
+                CAST(CASE WHEN deleted.[Status]='Running' THEN 1 ELSE 0 END AS bit) AS Recovering;
+            """, new { now, expires }, ct))).ToArray();
     }
-    public async Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct)
+    public async Task ReleaseClaimAsync(Guid executionId, Guid claimId, CancellationToken ct)
+    {
+        await using var db = await Open(ct);
+        await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL WHERE [Id]=@executionId AND [DispatchClaimId]=@claimId;", new { executionId, claimId }, ct));
+    }
+    public async Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct, Guid? claimId = null)
     {
         var db = await Open(ct);
         try
@@ -111,15 +127,18 @@ public sealed class SqlSubscriptionStore(SubscriptionOptions options) : ISubscri
             var revoked = await db.QuerySingleAsync<bool>(Cmd("SELECT [Revoked] FROM [subscriptions].[Owner] WHERE [TenantId]=@TenantId AND [UserObjectId]=@UserObjectId;", identity, ct));
             await using var claim = await db.BeginTransactionAsync(ct);
             var row = await db.QuerySingleAsync<SubscriptionRow>(Cmd("SELECT * FROM [subscriptions].[Subscription] WITH (UPDLOCK) WHERE [Id]=@id;", new { id = execution.SubscriptionId }, ct, claim));
-            execution = await db.QuerySingleAsync<SubscriptionExecution>(Cmd("SELECT * FROM [subscriptions].[Execution] WITH (UPDLOCK) WHERE [Id]=@executionId;", new { executionId }, ct, claim));
-            if (execution.Status is not ("Pending" or "Running") || execution.AvailableUtc > now) { await claim.CommitAsync(ct); await db.DisposeAsync(); return null; }
+            execution = await db.QuerySingleOrDefaultAsync<SubscriptionExecution>(Cmd("""
+                SELECT * FROM [subscriptions].[Execution] WITH (UPDLOCK) WHERE [Id]=@executionId
+                  AND ([DispatchClaimId]=@claimId OR ([DispatchClaimId] IS NULL AND @claimId IS NULL));
+                """, new { executionId, claimId }, ct, claim));
+            if (execution == null || execution.Status is not ("Pending" or "Running") || execution.AvailableUtc > now) { await claim.CommitAsync(ct); await db.DisposeAsync(); return null; }
             var lease = new Lease(db, row, execution);
             if (execution.SendStartedUtc != null)
             { await claim.CommitAsync(ct); await lease.FinishAsync("Unknown", "interrupted-after-send-boundary", null, now, null, ct); await lease.DisposeAsync(); return null; }
             if (!row.Enabled || row.Deleted || row.Revision != execution.Revision || execution.Attempts >= options.MaxAttempts || revoked)
             { await claim.CommitAsync(ct); await lease.FinishAsync(execution.Attempts >= options.MaxAttempts ? "Failed" : "Skipped", "ineligible-or-attempt-limit", null, now, null, ct); await lease.DisposeAsync(); return null; }
             execution.Attempts++;
-            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]='Running',[StartedUtc]=@now,[Attempts]=[Attempts]+1 WHERE [Id]=@executionId;", new { now, executionId }, ct, claim));
+            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]='Running',[StartedUtc]=@now,[Attempts]=[Attempts]+1,[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL WHERE [Id]=@executionId;", new { now, executionId }, ct, claim));
             await claim.CommitAsync(ct);
             return lease;
         }
@@ -142,7 +161,7 @@ public sealed class SqlSubscriptionStore(SubscriptionOptions options) : ISubscri
         }
         public async Task FinishAsync(string status, string diagnostic, string? providerId, DateTimeOffset now, DateTimeOffset? retryAt, CancellationToken ct)
         {
-            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]=@status,[Diagnostic]=@diagnostic,[ProviderMessageId]=@providerId,[FinishedUtc]=@finished,[AvailableUtc]=@available,[SendStartedUtc]=CASE WHEN @status='Pending' THEN NULL ELSE [SendStartedUtc] END WHERE [Id]=@id;",
+            await db.ExecuteAsync(Cmd("UPDATE [subscriptions].[Execution] SET [Status]=@status,[DispatchClaimId]=NULL,[DispatchExpiresUtc]=NULL,[Diagnostic]=@diagnostic,[ProviderMessageId]=@providerId,[FinishedUtc]=@finished,[AvailableUtc]=@available,[SendStartedUtc]=CASE WHEN @status='Pending' THEN NULL ELSE [SendStartedUtc] END WHERE [Id]=@id;",
                 new { status, diagnostic, providerId, finished = retryAt == null ? (DateTimeOffset?)now : null, available = retryAt ?? now, id = execution.Id }, ct));
         }
         public ValueTask DisposeAsync() => db.DisposeAsync();
