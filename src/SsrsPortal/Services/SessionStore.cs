@@ -82,7 +82,7 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
     }
 
     public async Task<SessionLease> AcquireAsync(string token, string owner, CancellationToken ct,
-        ConcurrencyLimiter? executionSlots = null, bool waitForSession = true)
+        ConcurrencyLimiter? executionSlots = null, bool waitForSession = true, bool requestHasDeadline = false)
     {
         ReportSession s;
         lock (_sync)
@@ -98,7 +98,9 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
             s.Active++;
         }
         var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Stop.Token);
-        linked.CancelAfter(TimeSpan.FromSeconds(options.RequestSeconds));
+        // A second timer can fire before the middleware's deadline callback and
+        // make an HTTP timeout look like an explicit session cancellation.
+        if (!requestHasDeadline) { linked.CancelAfter(TimeSpan.FromSeconds(options.RequestSeconds)); }
         var entered = false;
         RateLimitLease? permit = null;
         try

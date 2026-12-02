@@ -14,7 +14,7 @@ internal sealed class SessionExecutionAttribute : Attribute, IAsyncResourceFilte
         var sessions = http.RequestServices.GetRequiredService<SessionStore>();
         var slots = http.RequestServices.GetRequiredService<ConcurrencyLimiter>();
         using var lease = await sessions.AcquireAsync((string)context.RouteData.Values["token"]!,
-            StaffAuthorization.Owner(http.User), http.RequestAborted, slots);
+            StaffAuthorization.Owner(http.User), http.RequestAborted, slots, requestHasDeadline: true);
         http.Features.Set(lease);
         try { await next(); }
         finally { http.Features.Set<SessionLease>(null); }
