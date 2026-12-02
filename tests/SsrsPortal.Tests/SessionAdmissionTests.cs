@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using SsrsPortal.Core;
 using SsrsPortal.Mock;
@@ -111,7 +114,8 @@ public sealed class SessionAdmissionTests
             Assert.Equal(0, session.Active);
             Assert.Equal(0, slots.GetStatistics()!.CurrentQueuedCount);
         }
-        using (var next = await h.Sessions.AcquireAsync(second.Token, "other", default, slots))
+        var remaining = revoke ? second : session;
+        using (var next = await h.Sessions.AcquireAsync(remaining.Token, remaining.Owner, default, slots, waitForSession: false))
         {
             Assert.Equal(0, slots.GetStatistics()!.CurrentAvailablePermits);
         }
@@ -169,6 +173,64 @@ public sealed class SessionAdmissionTests
         Assert.Equal((0, 0L), f.Services.GetRequiredService<SessionStore>().Snapshot());
         Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
         Assert.Equal(HttpStatusCode.OK, (await user.Http.GetAsync("/api/catalog")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("utf-8")]
+    [InlineData("utf-16")]
+    public async Task SessionCancelReleasesCapacityDuringJsonWrite(string charset)
+    {
+        using var writer = new BlockedInfoWriter();
+        await using var f = new PortalFactory(new() { ["Portal:MaxConcurrentSoap"] = "1" },
+            configureServices: services => services.Configure<MvcOptions>(o => o.Filters.Add(writer)));
+        using var user = await f.Login();
+        var run = await user.Run();
+        var store = f.Services.GetRequiredService<SessionStore>();
+        var slots = f.Services.GetRequiredService<ConcurrencyLimiter>();
+        user.Http.DefaultRequestHeaders.Accept.ParseAdd("text/json");
+        user.Http.DefaultRequestHeaders.AcceptCharset.ParseAdd(charset);
+        using var page = await user.Post($"/api/executions/{run.Token}/page/2", new { });
+        Assert.Equal("text/json", page.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(charset, page.Content.Headers.ContentType.CharSet);
+        Assert.Equal(2, (await page.Content.ReadFromJsonAsync<PageResult>())!.Page);
+
+        var retained = store.Snapshot().Bytes;
+        var response = user.Http.GetAsync($"/api/executions/{run.Token}/info");
+        try
+        {
+            await writer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, slots.GetStatistics()!.CurrentAvailablePermits);
+            Assert.Equal(retained + f.Services.GetRequiredService<PortalOptions>().WorkingSpaceBytes, store.Snapshot().Bytes);
+            using var cancel = await user.Post($"/api/executions/{run.Token}/cancel", new { });
+            Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
+            using var result = await response.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+            Assert.Equal((0, 0L), store.Snapshot());
+            Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
+        }
+        finally { writer.Release.TrySetResult(); }
+    }
+
+    private sealed class BlockedInfoWriter : MemoryStream, IAsyncResultFilter
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
+        {
+            if (context.RouteData.Values["action"] as string != "Info") { await next(); return; }
+            var response = context.HttpContext.Response;
+            var original = response.Body;
+            response.Body = this;
+            try { await next(); }
+            finally { response.Body = original; }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            return new(Release.Task.WaitAsync(cancellationToken));
+        }
     }
 
     private static ConcurrencyLimiter Slots(int count) => new(new ConcurrencyLimiterOptions

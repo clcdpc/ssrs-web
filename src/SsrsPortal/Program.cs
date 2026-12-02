@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.IdentityModel.Validators;
 using SsrsPortal.Configuration;
@@ -77,6 +78,11 @@ builder.Services.AddRazorPages(o =>
     o.Conventions.AddPageRoute("/Report", "/report/{**catalogPath}");
 });
 builder.Services.AddControllers(o => o.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()));
+builder.Services.PostConfigure<MvcOptions>(o =>
+{
+    var json = o.OutputFormatters.OfType<SystemTextJsonOutputFormatter>().Single();
+    o.OutputFormatters.Insert(o.OutputFormatters.IndexOf(json), new SessionJsonOutputFormatter(json));
+});
 builder.Services.Configure<ApiBehaviorOptions>(o => o.InvalidModelStateResponseFactory = c =>
     new BadRequestObjectResult(new { code = "values", message = PortalException.Description("values"), trace = c.HttpContext.TraceIdentifier }));
 builder.Services.AddAntiforgery(o =>
