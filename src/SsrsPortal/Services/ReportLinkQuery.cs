@@ -7,6 +7,9 @@ namespace SsrsPortal.Services;
 // Parse the raw query into an ordinal map, retaining each repeated selection.
 internal sealed record ReportLinkQuery(Dictionary<string, string?[]> Values, bool HasParameters, bool NoExecute, string[] Errors)
 {
+    internal const int MaxNameLength = 128;
+    internal const int MaxValueLength = 2048;
+
     internal static string WithoutLegacyControls(string query)
     {
         var pairs = (query.StartsWith('?') ? query[1..] : query).Split('&', StringSplitOptions.RemoveEmptyEntries).Where(pair =>
@@ -65,7 +68,7 @@ internal sealed record ReportLinkQuery(Dictionary<string, string?[]> Values, boo
                 hasParameters = true;
                 var isNull = key.EndsWith(":isnull", StringComparison.Ordinal);
                 var name = isNull ? key[..^7] : key;
-                if (name.Length is 0 or > 128 || name.Any(char.IsControl) || name.Contains(':') || split < 0)
+                if (name.Length is 0 or > MaxNameLength || name.Any(char.IsControl) || name.Contains(':') || split < 0)
                 {
                     errors.Add("The report link contains an unsupported input name or syntax.");
                     continue;
@@ -75,7 +78,7 @@ internal sealed record ReportLinkQuery(Dictionary<string, string?[]> Values, boo
                     if (values.Count >= options.MaxParameters) { throw new FormatException(); }
                     values.Add(name, selections = []);
                 }
-                if (value.Length > 2048 || value.Contains('\0') || selections.Count >= Math.Min(options.MaxOptions, 5000))
+                if (value.Length > MaxValueLength || value.Contains('\0') || selections.Count >= ParameterService.SelectionLimit(options))
                 {
                     invalid.Add(name);
                     errors.Add($"Input {name} exceeds the supported value or selection limit.");

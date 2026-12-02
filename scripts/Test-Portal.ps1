@@ -58,9 +58,9 @@ try {
         }
     }
     if ($env:PORTAL_BROWSER_SUITE -eq 'report-links') {
-        # Make the request target bind first. The full suite exercises the default query limit.
-        $testConfiguration.Portal.MaxReportLinkQueryBytes = 1800
-        $testConfiguration.Portal.MaxReportLinkUrlBytes = 1810
+        # Admit the 2,049-character default and make the request target bind first in the byte-limit check.
+        $testConfiguration.Portal.MaxReportLinkQueryBytes = 4096
+        $testConfiguration.Portal.MaxReportLinkUrlBytes = 4106
     }
     $testConfiguration | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $testConfigFile -Encoding utf8
     dotnet dev-certs https
