@@ -119,14 +119,16 @@ module.exports = async ({ page, context, lines }) => {
         assert.equal(mutations().filter(path => path.endsWith("/synchronize")).length, 1);
 
         const restored = await displayed();
+        const commits = posts.filter(path => path.endsWith("/commit")).length;
         await failImage(404);
         await page.reload();
         await imageFailed();
         assert.equal(await page.locator("#viewer").isHidden(), true);
         await reload.click();
-        await status("Report loaded.");
+        await status("Report output synchronized.");
         assert.equal(await displayed(), restored);
         assert.equal(runs(), 2);
+        assert.equal(posts.filter(path => path.endsWith("/commit")).length, commits);
 
         // Hold one real response while Cancel removes the staged frame and the pending session.
         let resume;

@@ -230,6 +230,7 @@
         const exports = ["pdf", "xlsx", "docx", "csv"].map(name => document.getElementById(name));
         const closeButton = document.getElementById("cancel-session");
         const synchronizeButton = document.getElementById("resynchronize");
+        const viewerUrl = state => "/api/executions/" + encodeURIComponent(state.token) + "/viewer?revision=" + state.revision;
         const signature = input => JSON.stringify(Object.keys(input).sort().map(key => [key, input[key]]));
         const dirty = () => { document.getElementById("dirty").hidden = !parametersExpanded() || !activeSession || displayedValues === signature(values); };
         const presentParameters = () => {
@@ -272,7 +273,7 @@
             cancel.setAttribute("aria-hidden", String(!executing));
             cancel.disabled = !executing || committing;
             synchronizeButton.hidden = !retryExecution && (!activeSession?.valid || !activeSession.needsSynchronization);
-            synchronizeButton.disabled = executing || paging || toggling || closing;
+            synchronizeButton.disabled = executing || paging || toggling || closing || (viewer.hidden && parameterBusy);
             viewer.setAttribute("aria-busy", String(paging || toggling));
             const currentFrame = document.getElementById("report-frame");
             for (const control of currentFrame?.contentDocument?.querySelectorAll("button[data-portal-toggle]") || []) {
@@ -1420,7 +1421,7 @@
                 if (revision !== executionRevision || signal.aborted) { await release(result.token); return; }
                 pendingToken = result.token;
                 announce("Loading report output…", false, false);
-                frame = await prepareFrame("/api/executions/" + encodeURIComponent(result.token) + "/viewer?revision=" + result.revision, outputRevision, signal, result.revision);
+                frame = await prepareFrame(viewerUrl(result), outputRevision, signal, result.revision);
                 if (revision !== executionRevision || signal.aborted) { frame.remove(); await release(result.token); return; }
                 // Once commit starts, finish adoption even if its HTTP reply is
                 // lost. Info confirms whether the idempotent promotion succeeded.
@@ -1505,7 +1506,7 @@
                     if (info.needsSynchronization) {
                         info = { ...info, ...await request("/api/executions/" + encodeURIComponent(info.token) + "/synchronize", {}, signal) };
                     }
-                    recoveryFrame = await prepareFrame("/api/executions/" + encodeURIComponent(info.token) + "/viewer?revision=" + info.revision, revision, signal, info.revision);
+                    recoveryFrame = await prepareFrame(viewerUrl(info), revision, signal, info.revision);
                     if (revision !== viewRevision || signal.aborted) { recoveryFrame.remove(); return; }
                     let confirmed = !info.pending;
                     if (info.pending) {
@@ -1523,8 +1524,15 @@
                     if (revision !== viewRevision || signal.aborted) { return; }
                     recoveryError = error;
                     if (error.code === "view-load") {
-                        retryExecution = { result: info, source: info.sourceToken, submitted: displayedValues };
-                        pendingSessions.add(info.token);
+                        if (info.pending) {
+                            retryExecution = { result: info, source: info.sourceToken, submitted: displayedValues };
+                            pendingSessions.add(info.token);
+                        } else {
+                            // A restored session can still be in use in another tab. Retry it as
+                            // an existing page so abandoning a failed read never cancels that session.
+                            activeSession = { ...info, valid: true, needsSynchronization: true,
+                                retryPage: { ...info, viewerUrl: viewerUrl(info) } };
+                        }
                         remember(info.token);
                     } else { remember(null); }
                 }
