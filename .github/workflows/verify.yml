@@ -148,6 +148,8 @@ jobs:
           for file in scripts/*.cjs tests/browser/*.cjs src/SsrsPortal/wwwroot/js/*.js; do
             node --check "$file"
           done
+      - name: Test browser workflow failure handling
+        run: node --test tests/browser/browser-workflow.test.cjs
       - name: Check PowerShell syntax
         shell: pwsh
         run: |
