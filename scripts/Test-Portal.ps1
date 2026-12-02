@@ -38,7 +38,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Browser infrastructure preflight failed; see $runDirectory/browser-preflight.log." }
     New-Item -ItemType Directory -Path $testConfigDirectory -Force | Out-Null
     $testConfigFile = Join-Path $testConfigDirectory 'application.json'
-    @{
+    $testConfiguration = @{
         AllowedHosts = 'localhost'
         Portal = @{
             UseMock = $true; TestAuth = $true; ReportServer = 'https://synthetic.invalid/ReportServer'
@@ -56,7 +56,13 @@ try {
             PortalBaseUrl = $env:PORTAL_BASE_URL
             From = 'reports@example.invalid'; PostmarkServerToken = 'synthetic-only'
         }
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $testConfigFile -Encoding utf8
+    }
+    if ($env:PORTAL_BROWSER_SUITE -eq 'report-links') {
+        # Make the request target bind first. The full suite exercises the default query limit.
+        $testConfiguration.Portal.MaxReportLinkQueryBytes = 1800
+        $testConfiguration.Portal.MaxReportLinkUrlBytes = 1810
+    }
+    $testConfiguration | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $testConfigFile -Encoding utf8
     dotnet dev-certs https
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic HTTPS setup failed: dotnet dev-certs https could not generate a development certificate.' }
     $taskAppDirectory = Join-Path $taskWorkspace 'src/SsrsPortal'

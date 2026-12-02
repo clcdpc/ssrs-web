@@ -9,7 +9,7 @@ namespace SsrsPortal.Configuration;
 internal sealed record ApplicationConfiguration(PortalOptions Portal, CatalogMonitorOptions Monitor, EntraOptions Entra,
     SubscriptionOptions Subscriptions, DeploymentOptions Deployment, PersistentKeyOptions Keys)
 {
-    internal static ApplicationConfiguration Read(IConfiguration configuration, bool development)
+    internal static ApplicationConfiguration Read(IConfigurationRoot configuration, bool development)
     {
         var portal = ExternalConfigurationLoader.Bind<PortalOptions>(configuration, "Portal");
         portal.Validate(development);
@@ -17,6 +17,10 @@ internal sealed record ApplicationConfiguration(PortalOptions Portal, CatalogMon
         monitor.Validate();
         var entra = ExternalConfigurationLoader.Bind<EntraOptions>(configuration, "Entra");
         entra.Validate(portal.TestAuth);
+        if (ConfigurationContract.HasKey(configuration, "Subscriptions:MaxLinkCharacters"))
+        {
+            throw new InvalidOperationException("Remove Subscriptions:MaxLinkCharacters. Configure Portal:MaxReportLinkQueryBytes and Portal:MaxReportLinkUrlBytes to match the commissioned site.");
+        }
         var subscriptions = ExternalConfigurationLoader.Bind<SubscriptionOptions>(configuration, "Subscriptions", false);
         subscriptions.Validate();
         FileLoggingOptions.Validate(configuration);

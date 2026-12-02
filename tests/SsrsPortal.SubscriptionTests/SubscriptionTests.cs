@@ -25,7 +25,7 @@ public sealed class SubscriptionTests
         ["Subscriptions:Enabled"] = "true", ["Subscriptions:ConnectionString"] = Options.ConnectionString,
         ["Subscriptions:PortalBaseUrl"] = Options.PortalBaseUrl, ["Subscriptions:From"] = Options.From, ["Subscriptions:PostmarkServerToken"] = "synthetic-only"
     });
-    internal static SubscriptionReportRunner Runner(Harness h, SubscriptionOptions? options = null) => new(h.Catalog, h.Parameters, h.Soap, options ?? Options);
+    internal static SubscriptionReportRunner Runner(Harness h, SubscriptionOptions? options = null) => new(h.Catalog, h.Parameters, h.Soap, options ?? Options, h.Options);
     internal static async Task<Guid> Queue(ISubscriptionStore store, SubscriptionOwner owner, SubscriptionView view, DateTimeOffset now)
     {
         var row = (await store.GetAsync(view.Id, owner, default))!;
@@ -97,12 +97,42 @@ public sealed class SubscriptionTests
         }
     }
     [TestMethod]
+    public async Task EncodedSubscriptionQueryAcceptsExactBytesAndRejectsOneMore()
+    {
+        using var h = new Harness();
+        var runner = Runner(h);
+        var definition = Definition("link") with { ReportPath = SyntheticSsrsHandler.CompactInputs,
+            Parameters = new() { ["expression"] = new(false, ["日本語 &+%"]) } };
+        var link = (await runner.ResolveAsync(definition, default)).Link!;
+        var query = new Uri(link).Query[1..];
+        StringAssert.Contains(query, "expression=%E6%97%A5%E6%9C%AC%E8%AA%9E%20%26%2B%25");
+        h.Options.MaxReportLinkQueryBytes = System.Text.Encoding.UTF8.GetByteCount(query);
+        Assert.AreEqual(link, (await runner.PrepareAsync(definition, default)).Link);
+        definition.Parameters["expression"] = new(false, ["日本語 &+%x"]);
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => runner.PrepareAsync(definition, default));
+    }
+    [TestMethod]
+    public async Task LongEscapedReportPathAloneCanExceedTheUrlLimit()
+    {
+        using var h = new Harness();
+        var path = "/Training/" + new string('日', 460);
+        h.Mock.CatalogItems = [new(path)];
+        var definition = Definition("link") with { ReportPath = path };
+        var runner = Runner(h);
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => runner.ResolveAsync(definition, default));
+        var target = "/report/Training/" + string.Concat(Enumerable.Repeat("%E6%97%A5", 460));
+        h.Options.MaxReportLinkUrlBytes = System.Text.Encoding.UTF8.GetByteCount(target);
+        Assert.AreEqual(Options.PortalBaseUrl + target, (await runner.ResolveAsync(definition, default)).Link);
+        h.Options.MaxReportLinkUrlBytes--;
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => runner.ResolveAsync(definition, default));
+    }
+    [TestMethod]
     public async Task OversizedLinkAndAttachmentRejectBeforeDelivery()
     {
         using var h = new Harness();
-        var options = Options; options.MaxLinkCharacters = 30;
-        await Assert.ThrowsAsync<SubscriptionValidationException>(() => Runner(h, options).PrepareAsync(Definition("link"), default));
-        options = Options; options.MaxAttachmentBytes = 1;
+        h.Options.MaxReportLinkQueryBytes = 30;
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => Runner(h).PrepareAsync(Definition("link"), default));
+        var options = Options; options.MaxAttachmentBytes = 1;
         await Assert.ThrowsAsync<SubscriptionValidationException>(() => Runner(h, options).PrepareAsync(Definition("attachment"), default));
     }
     [TestMethod]

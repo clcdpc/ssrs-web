@@ -1,3 +1,4 @@
+using System.Text;
 using SsrsPortal.Core;
 using SsrsPortal.Services;
 using SsrsPortal.Soap;
@@ -11,9 +12,9 @@ public interface ISubscriptionReportRunner
 }
 
 public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterService parameters, SsrsClient soap,
-    SubscriptionOptions options) : ISubscriptionReportRunner
+    SubscriptionOptions options, PortalOptions portal) : ISubscriptionReportRunner
 {
-    public async Task<(CatalogReport Report, ParameterForm Form, ParameterValue[] Effective)> ResolveAsync(SubscriptionDefinition definition, CancellationToken ct)
+    public async Task<(CatalogReport Report, string? Link, ParameterValue[] Effective)> ResolveAsync(SubscriptionDefinition definition, CancellationToken ct)
     {
         var report = await catalog.ResolvePathAsync(definition.ReportPath, ct);
         var explicitValues = definition.Parameters.Where(p => !p.Value.UseDefault)
@@ -21,6 +22,7 @@ public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterSe
         var resolved = await parameters.ResolveSubscriptionAsync(report, new(explicitValues, Initial: true), ct);
         if (definition.Parameters.Keys.Any(k => !resolved.Form.Fields.Any(f => f.Name == k)))
         { throw new SubscriptionValidationException("A subscription input is hidden or no longer available."); }
+        string? link = null;
         if (definition.Delivery != "attachment")
         {
             // DefaultValuesQueryBased describes queries only. A non-query default
@@ -28,11 +30,11 @@ public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterSe
             // metadata cannot establish that any hidden default is a literal.
             if (resolved.Metadata.Any(p => p.Hidden))
             { throw new SubscriptionValidationException("This report has internal inputs whose defaults cannot be reproduced safely in a link. Choose attachment only."); }
-            _ = Link(report, resolved.Form, resolved.ExecutionValues);
+            link = Link(report, resolved.Form);
         }
-        return (report, resolved.Form, resolved.ExecutionValues);
+        return (report, link, resolved.ExecutionValues);
     }
-    internal string Link(CatalogReport report, ParameterForm form, ParameterValue[] effective)
+    private string Link(CatalogReport report, ParameterForm form)
     {
         // Hidden execution semantics were rejected during resolution.
         var pairs = new List<string>();
@@ -46,10 +48,11 @@ public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterSe
                 pairs.Add(Uri.EscapeDataString(field.Name + (value == null ? ":isnull" : "")) + "=" + Uri.EscapeDataString(value ?? "true"));
             }
         }
-        var link = options.PortalBaseUrl.TrimEnd('/') + ReportUrl.For(report) + (pairs.Count == 0 ? "" : "?" + string.Join('&', pairs));
-        if (link.Length > options.MaxLinkCharacters || link.Length - options.PortalBaseUrl.Length > 224 * 1024)
+        var query = string.Join('&', pairs);
+        var target = ReportUrl.For(report) + (query.Length == 0 ? "" : "?" + query);
+        if (Encoding.UTF8.GetByteCount(query) > portal.MaxReportLinkQueryBytes || Encoding.UTF8.GetByteCount(target) > portal.MaxReportLinkUrlBytes)
         { throw new SubscriptionValidationException("The resolved report link exceeds the configured URL limit. Choose attachment only or fewer inputs."); }
-        return link;
+        return options.PortalBaseUrl.TrimEnd('/') + target;
     }
     public async Task<PreparedSubscriptionReport> PrepareAsync(SubscriptionDefinition definition, CancellationToken ct)
     {
@@ -69,6 +72,6 @@ public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterSe
             if (attachment.Bytes.Length > options.MaxAttachmentBytes) { throw new SubscriptionValidationException("The report attachment exceeds the configured email limit."); }
         }
         await catalog.ResolvePathAsync(definition.ReportPath, ct);
-        return new(resolved.Report.Name, definition.Delivery == "attachment" ? null : Link(resolved.Report, resolved.Form, resolved.Effective), attachment);
+        return new(resolved.Report.Name, resolved.Link, attachment);
     }
 }

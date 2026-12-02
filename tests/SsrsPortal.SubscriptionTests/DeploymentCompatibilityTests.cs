@@ -292,7 +292,9 @@ public sealed class DeploymentCompatibilityTests
         foreach (var fixture in new (string Section, string Json)[]
         {
             ("CatalogMonitor", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}"),
-            ("Subscriptions", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}")
+            ("Subscriptions", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}"),
+            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":16000}"),
+            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":null}")
         })
         {
             var root = Path.Combine(Path.GetTempPath(), "ssrs-invalid-optional-binder-" + Guid.NewGuid().ToString("N"));

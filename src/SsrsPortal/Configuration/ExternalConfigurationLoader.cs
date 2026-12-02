@@ -271,8 +271,7 @@ internal static class ExternalConfigurationLoader
         }
     }
 
-    internal static bool HasTestFileSetting(IConfigurationRoot configuration) => configuration.Providers.Any(provider =>
-        provider.TryGet(TestFileKey, out _) || provider.GetChildKeys([], TestFileKey).Any());
+    internal static bool HasTestFileSetting(IConfigurationRoot configuration) => ConfigurationContract.HasKey(configuration, TestFileKey);
 
     internal static T Bind<T>(IConfiguration configuration, string section, bool required = true) where T : new()
     {

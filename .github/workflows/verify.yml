@@ -185,6 +185,12 @@ jobs:
         env:
           PORTAL_BROWSER_EXECUTABLE: ''
           PORTAL_BROWSER_SUITE: ''
+      - name: Clipboard links at the combined URL byte limit
+        run: ./scripts/Test-Portal.ps1
+        shell: pwsh
+        env:
+          PORTAL_BROWSER_EXECUTABLE: ''
+          PORTAL_BROWSER_SUITE: report-links
       - run: git diff --check
       - name: Subscription UI, delivery doubles and accessibility
         run: ./scripts/Test-Portal.ps1

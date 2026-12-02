@@ -1,13 +1,15 @@
 @page
 @model ReportModel
 @inject SsrsPortal.Subscriptions.SubscriptionOptions Subscriptions
+@inject SsrsPortal.Core.PortalOptions Portal
 @{
     ViewData["Title"] = Model.Report.Name;
     ViewData["MainClass"] = "report-main";
     ViewData["Breadcrumbs"] = Model.Breadcrumbs;
     ViewData["ReportName"] = Model.Report.Name;
 }
-<div id="report" data-id="@Model.Report.Id" data-report-path="@Model.Report.Path" data-report-name="@Model.Report.Name" data-canonical-url="@Model.CanonicalUrl" data-link-query="@Model.LinkQuery" data-token="@Model.Token" data-session-message="@Model.SessionMessage" data-folder-url="@Url.Page("/Index", Model.FolderRoute)">
+<div id="report" data-id="@Model.Report.Id" data-report-path="@Model.Report.Path" data-report-name="@Model.Report.Name" data-canonical-url="@Model.CanonicalUrl" data-link-query="@Model.LinkQuery" data-token="@Model.Token" data-session-message="@Model.SessionMessage" data-folder-url="@Url.Page("/Index", Model.FolderRoute)"
+     data-max-link-query-bytes="@Portal.MaxReportLinkQueryBytes" data-max-link-url-bytes="@Portal.MaxReportLinkUrlBytes">
     <h1 class="visually-hidden">@Model.Report.Name</h1>
     <section aria-label="Report parameters" class="parameter-section">
         <form id="parameters" class="parameter-panel parameter-grid" aria-busy="true">

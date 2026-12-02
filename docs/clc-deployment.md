@@ -149,6 +149,7 @@ Keep the site and pool stopped with both automatic startup flags disabled throug
 3. Configure one or more HTTPS bindings with explicit portal DNS hostnames and ports. Use SNI for names sharing an address and port. Select a current, trusted hostname-matching certificate with a private key in the Local Computer store for every binding. Install the intermediates needed for local machine validation of the server-authentication chain. Configure DNS for each intended name to reach the managed site from the runner. The Windows hostname identifies the GitHub runner. IIS supplies the portal hostnames.
 4. Apply the mandatory site-specific ANCM shutdown policy in protected `applicationHost.config`. Set and lock `shutdownTimeLimit="60"` for the actual site. [ANCM policy XML and hosting settings](operations/README.md#host-setup)
 5. Enable IIS Anonymous Authentication so ASP.NET Core can serve readiness and handle Entra sign-in. Confirm the one-worker in-process hosting settings and keep routine stdout logging, detailed errors and request/body tracing disabled. The release supplies the in-process `web.config`.
+6. Inspect the effective site-level IIS request limits and align the portal's report link byte limits. After deployment, verify boundary-sized clipboard and subscription links through the public HTTPS endpoint. [Report link hosting and live checks](operations/README.md#report-link-hosting)
 
 ### Prepare storage and permissions
 

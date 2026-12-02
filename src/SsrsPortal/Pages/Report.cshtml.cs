@@ -11,7 +11,7 @@ public sealed class ReportModel(CatalogService catalog, SessionStore sessions) :
     public BreadcrumbNavigation Breadcrumbs { get; private set; } = new([]);
     public string? Token { get; private set; }
     public string? SessionMessage { get; private set; }
-    public string CanonicalUrl => ReportUrl.For(Report);
+    public string CanonicalUrl => Request.PathBase.ToUriComponent() + ReportUrl.For(Report);
     public string LinkQuery { get; private set; } = "";
     public Dictionary<string, string> FolderRoute => ContainingFolderRoute(Report.ParentId);
     internal static Dictionary<string, string> ContainingFolderRoute(string? parentId) =>
@@ -19,13 +19,14 @@ public sealed class ReportModel(CatalogService catalog, SessionStore sessions) :
     public async Task<IActionResult> OnGetAsync(string? id, string? token, CancellationToken ct)
     {
         var rawTarget = Request.HttpContext.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        var pathBase = Request.PathBase.ToUriComponent();
         var rawPath = string.IsNullOrEmpty(rawTarget)
-            ? string.Join('/', Request.Path.Value!.Split('/').Select(Uri.EscapeDataString))
+            ? pathBase + string.Join('/', Request.Path.Value!.Split('/').Select(Uri.EscapeDataString))
             : rawTarget.Split('?')[0];
-        var canonical = rawPath.StartsWith("/report/", StringComparison.OrdinalIgnoreCase);
+        var canonical = rawPath.StartsWith(pathBase + "/report/", StringComparison.OrdinalIgnoreCase);
         if (canonical)
         {
-            var resolved = await catalog.ResolvePathAsync(ReportUrl.ParsePath(rawPath), ct);
+            var resolved = await catalog.ResolvePathAsync(ReportUrl.ParsePath(rawPath[pathBase.Length..]), ct);
             (Report, Breadcrumbs) = await catalog.WorkspaceAsync(resolved.Id, ct);
             LinkQuery = Request.QueryString.Value ?? "";
             if (rawPath != CanonicalUrl) { return Redirect(CanonicalUrl + LinkQuery); }

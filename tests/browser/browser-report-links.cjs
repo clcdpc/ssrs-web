@@ -110,16 +110,39 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
             assert.equal(freshRuns, 1); await fresh.locator("#cancel-session").click();
         } finally { await freshContext.close(); }
 
-        // Repeated values can exceed Kestrel's ordinary 8 KiB request-line default.
-        // Exercise a real copied link, navigation and server resolution at that size.
+        await open("Default Showcase", "?portal:noExecute=true");
+        const entries = page.getByLabel("Multiple entries", { exact: true });
+        const seed = "日本語 + & %\nsecond";
+        await entries.fill(seed);
+        const baseline = await copy();
+        const queryBytes = Buffer.byteLength(baseline.search.slice(1));
+        const targetBytes = Buffer.byteLength(baseline.pathname + baseline.search);
+        const [queryLimit, urlLimit] = process.env.PORTAL_BROWSER_SUITE === "report-links" ? [1800, 1810] : [2048, 4096];
+        const room = Math.min(queryLimit - queryBytes, urlLimit - targetBytes);
+        const atLimit = seed + "x".repeat(room);
+        await entries.fill(atLimit);
+        const accepted = await copy();
+        assert.deepEqual(accepted.searchParams.getAll("lines"), atLimit.split("\n"));
+        assert.equal(Buffer.byteLength(accepted.search.slice(1)), queryBytes + room);
+        if (process.env.PORTAL_BROWSER_SUITE === "report-links") {
+            assert.equal(Buffer.byteLength(accepted.pathname + accepted.search), urlLimit);
+            assert.ok(queryBytes + room + 1 <= queryLimit, "The extra byte must exceed only the combined URL limit.");
+        }
+        await entries.fill(atLimit + "x");
+        await page.locator("#copy-report-link").click();
+        await page.getByText("This report link is too long. Use fewer or shorter inputs, or select View report.", { exact: true }).waitFor();
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), accepted.href);
+        assert.equal(await entries.inputValue(), atLimit + "x");
+        const runRequest = page.waitForRequest(request => request.url().endsWith("/run"));
+        await page.locator("#run").click(); await ready();
+        assert.deepEqual((await runRequest).postDataJSON().values.lines, (atLimit + "x").split("\n"));
+        await close();
+
+        // Previously issued large links still initialize when the host admits the request.
         const large = new URL(url("Default Showcase"), baseURL);
         for (let i = 0; i < 4000; i++) { large.searchParams.append("lines", "Synthetic entry " + i); }
         large.searchParams.set("portal:noExecute", "true");
         await page.goto(large.href); await inputsReady();
-        const largeCopied = await copy();
-        assert.ok(largeCopied.search.length > 8192);
-        assert.equal(largeCopied.searchParams.getAll("lines").length, 4000);
-        await page.goto(largeCopied.href); await inputsReady();
         assert.equal((await page.getByLabel("Multiple entries", { exact: true }).inputValue()).split("\n").length, 4000);
 
         const fail = route => route.fulfill({ status: 502, contentType: "application/json", json: { code: "timeout", message: "Synthetic execution failed." } });

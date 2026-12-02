@@ -1,8 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using AngleSharp.Html.Parser;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.DependencyInjection;
 using SsrsPortal.Core;
+using SsrsPortal.Pages;
 using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
@@ -44,6 +48,19 @@ public sealed class ReportUrlTests
             Assert.Equal(url, Assert.Single(search.QuerySelectorAll("a.catalog-row")).GetAttribute("href"));
             Assert.DoesNotContain(factory.Mock.Observations, o => o.Operation is "GetItemParameters" or "LoadReport");
         }
+    }
+
+    [Fact]
+    public async Task ClipboardCanonicalUrlIncludesTheEncodedApplicationPathBase()
+    {
+        using var h = new Harness();
+        var context = new DefaultHttpContext();
+        context.Request.PathBase = "/Staff Reports";
+        const string target = "/Staff%20Reports/report/Training/Reports/Default%20Showcase";
+        context.Features.Get<IHttpRequestFeature>()!.RawTarget = target;
+        var page = new ReportModel(h.Catalog, h.Sessions) { PageContext = new PageContext { HttpContext = context } };
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(await page.OnGetAsync(null, null, default));
+        Assert.Equal(target, page.CanonicalUrl);
     }
 
     [Fact]

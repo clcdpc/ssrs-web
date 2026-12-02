@@ -1,5 +1,6 @@
 using System.Text;
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SsrsPortal.Mock;
 using SsrsPortal.Subscriptions;
@@ -44,6 +45,40 @@ public sealed class ParameterResolutionTests
         handler.Date = "11/3/2026 12:00:00 AM";
         var fourth = await runner.PrepareAsync(explicitDate, default);
         StringAssert.Contains(third.Link!, "beginDate=2026-10-15"); Assert.AreEqual(third.Link, fourth.Link);
+    }
+    [TestMethod]
+    [DataRow("link")]
+    [DataRow("both")]
+    public async Task LargerDefaultAfterSaveFailsBeforeDelivery(string mode)
+    {
+        DefaultsHandler? handler = null;
+        using var h = new Harness(wrapHandler: inner => handler = new(inner));
+        var options = SubscriptionTests.Options;
+        var runner = SubscriptionTests.Runner(h, options);
+        var definition = SubscriptionTests.Definition(mode);
+        var owner = SubscriptionTests.Owner;
+        var store = new SyntheticSubscriptionStore(options);
+        var service = new SubscriptionService(store, runner, options, h.Clock, h.Catalog, h.Parameters);
+        var initial = await runner.ResolveAsync(definition, default);
+        h.Options.MaxReportLinkQueryBytes = Encoding.UTF8.GetByteCount(new Uri(initial.Link!).Query[1..]);
+        var saved = await service.CreateAsync(owner, definition, default);
+        var id = await SubscriptionTests.Queue(store, owner, saved, h.Clock.GetUtcNow());
+
+        handler!.Date = "2026-11-01T00:00:00.1";
+        var edit = await Assert.ThrowsAsync<SubscriptionValidationException>(() =>
+            service.UpdateAsync(saved.Id, owner, new(definition, saved.Revision), default));
+        StringAssert.Contains(edit.Message, "attachment only or fewer inputs");
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => service.CreateAsync(owner, definition, default));
+        var delivery = new SyntheticSubscriptionDelivery();
+        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        await worker.ExecuteAsync(id, default);
+        var failed = (await store.HistoryAsync(saved.Id, owner, default)).Single();
+        Assert.AreEqual("validation", failed.Diagnostic);
+        Assert.IsNull(failed.SendStartedUtc);
+        Assert.AreEqual(0, delivery.Sent.Count);
+        var attachment = await runner.PrepareAsync(definition with { Delivery = "attachment" }, default);
+        Assert.IsNotNull(attachment.Attachment);
+        Assert.IsNull(attachment.Link);
     }
     [TestMethod]
     public async Task NonQueryDependencyFreeHiddenExpressionStillDisablesLinks()

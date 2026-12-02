@@ -23,7 +23,9 @@
     "ReportAccessPolicy": "GlobalBlocklist",
     "AllowedRoots": [ "/REPLACE_ME" ],
     "ExcludedPrefixes": [],
-    "CatalogSeconds": 600
+    "CatalogSeconds": 600,
+    "MaxReportLinkQueryBytes": 2048,
+    "MaxReportLinkUrlBytes": 4096
   },
   "Entra": {
     "ClientId": "REPLACE_ME",
@@ -49,7 +51,6 @@
     "MaxRecipients": 20,
     "MaxSubscriptionsPerOwner": 100,
     "MaxAttachmentBytes": 6291456,
-    "MaxLinkCharacters": 16000,
     "MaxAttempts": 3
   },
   "Logging": {

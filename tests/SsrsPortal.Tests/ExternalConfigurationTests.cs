@@ -222,6 +222,27 @@ public sealed class ExternalConfigurationTests
         Assert.False(monitor.Enabled); Assert.Equal(30, monitor.IntervalSeconds); Assert.Equal(5, monitor.CommandTimeoutSeconds);
     }
 
+    [Theory]
+    [InlineData(16000)]
+    [InlineData(null)]
+    public void LegacySubscriptionLinkLimitRequiresExplicitMigration(int? limit)
+    {
+        using var factory = new PortalFactory();
+        factory.ConfigurationFile.Document["Subscriptions"] = new JsonObject { ["Enabled"] = false, ["MaxLinkCharacters"] = JsonValue.Create(limit) };
+        factory.ConfigurationFile.Save();
+        Assert.Contains("Remove Subscriptions:MaxLinkCharacters", Assert.Throws<InvalidOperationException>(() => factory.Browser()).Message);
+    }
+
+    [Theory]
+    [InlineData("0", "4096")]
+    [InlineData("2048", "2047")]
+    [InlineData("2048", "229377")]
+    public void InvalidReportLinkLimitsRejectStartup(string query, string url)
+    {
+        using var factory = new PortalFactory(new() { ["Portal:MaxReportLinkQueryBytes"] = query, ["Portal:MaxReportLinkUrlBytes"] = url });
+        Assert.Contains("MaxReportLinkQueryBytes", Assert.Throws<InvalidOperationException>(() => factory.Browser()).Message);
+    }
+
     [Fact]
     public async Task DisabledMonitorAndSubscriptionsKeepNullOptionalStringSemantics()
     {
