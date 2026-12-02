@@ -16,20 +16,38 @@ module.exports = async ({ page, context, lines }) => {
     const reload = page.getByRole("button", { name: "Reload report output", exact: true });
     const displayed = () => page.locator("#report-frame").getAttribute("src");
     const status = message => page.waitForFunction(text => document.querySelector("#status").textContent === text, message);
+    const streamPath = "**/executions/*/streams/*";
+    let nextStream;
+    const stageStream = async respond => {
+        const active = await (await page.locator("#report-frame").elementHandle()).contentFrame();
+        nextStream = { active, respond };
+    };
+    // Keep interception installed across revisions. Only the next staged frame
+    // consumes a fault or gate, even if the displayed document requests an image.
+    const interceptStream = route => {
+        if (!nextStream || route.request().frame() === nextStream.active) { return route.continue(); }
+        const { respond } = nextStream;
+        nextStream = null;
+        return respond(route);
+    };
+    const failImage = (status, body = "") => stageStream(route => route.fulfill({ status, contentType: "image/png", body }));
     const imageFailed = async () => {
-        await page.getByRole("alert").filter({ hasText: "A report image could not be displayed." }).waitFor();
+        await page.waitForFunction(() => !document.querySelector(".frame-staging") &&
+            document.querySelector("#parameters").getAttribute("aria-busy") === "false" &&
+            document.querySelector("#viewer").getAttribute("aria-busy") === "false");
+        const feedback = await page.locator("#status").textContent();
+        assert.match(feedback, /A report image could not be displayed\./);
+        assert.equal(nextStream, null, "The staged frame must request the injected image response.");
         assert.equal(await page.getByRole("alert").getAttribute("aria-live"), "assertive");
         assert.equal(await reload.isEnabled(), true);
         assert.equal(await page.locator(".frame-staging").count(), 0);
     };
-    const streamPath = "**/executions/*/streams/*";
-    const failImage = (status, body = "") => page.route(streamPath, route =>
-        route.fulfill({ status, contentType: "image/png", body }), { times: 1 });
     const record = response => {
         if (response.url().includes("/streams/")) { responses.set(response.url(), response); }
     };
     page.on("response", record);
     page.on("request", trackPost);
+    await page.route(streamPath, interceptStream);
     try {
         await failImage(502);
         await run.click();
@@ -100,7 +118,11 @@ module.exports = async ({ page, context, lines }) => {
         assert.match(await page.locator("#page-label").textContent(), /^Page 2/);
         const pageTwo = await displayed();
         await failImage(502);
-        await group.click();
+        const [toggleResponse] = await Promise.all([
+            page.waitForResponse(response => response.url().includes("/toggle/")),
+            group.press("Enter")
+        ]);
+        assert.equal(toggleResponse.status(), 200);
         await stale(pageTwo);
         await retryPublishedPage();
         assert.equal(await group.getAttribute("aria-expanded"), "true");
@@ -108,7 +130,7 @@ module.exports = async ({ page, context, lines }) => {
 
         // A lost mutation reply needs one synchronize. If its charts fail, retry that published revision.
         await page.route("**/toggle/*", async route => { await route.fetch(); await route.abort(); }, { times: 1 });
-        await group.click();
+        await group.press("Enter");
         await reload.waitFor();
         await failImage(502);
         await reload.click();
@@ -131,27 +153,28 @@ module.exports = async ({ page, context, lines }) => {
         assert.equal(posts.filter(path => path.endsWith("/commit")).length, commits);
 
         // Hold one real response while Cancel removes the staged frame and the pending session.
-        let resume;
-        const held = new Promise(resolve => { resume = resolve; });
-        const requested = page.waitForRequest(request => request.url().includes("/streams/"));
-        await page.route(streamPath, async route => { await held; await route.continue().catch(() => {}); }, { times: 1 });
+        const held = Promise.withResolvers();
+        const requested = Promise.withResolvers();
+        await stageStream(async route => {
+            requested.resolve(); await held.promise; await route.continue().catch(() => {});
+        });
         try {
             await run.click();
-            await requested;
+            await requested.promise;
             const pendingUrl = await page.locator(".frame-staging").getAttribute("src");
             await page.getByRole("button", { name: "Cancel request" }).click();
             await status("Request cancelled. Select View report to try again.");
             assert.equal(await displayed(), restored);
             assert.equal((await context.request.get(pendingUrl)).status(), 404);
             assert.equal(await page.locator(".frame-staging").count(), 0);
-        } finally { resume(); }
+        } finally { held.resolve(); }
 
         // Let the old frame's decoder resolve only after a newer run has been displayed.
         const decoding = Promise.withResolvers();
         const releaseStream = Promise.withResolvers();
-        await page.route(streamPath, async route => {
+        await stageStream(async route => {
             decoding.resolve(); await releaseStream.promise; await route.continue();
-        }, { times: 1 });
+        });
         await page.locator("#first").click();
         await decoding.promise;
         await page.locator(".frame-staging").evaluate(frame => {
@@ -180,5 +203,6 @@ module.exports = async ({ page, context, lines }) => {
     } finally {
         page.off("response", record);
         page.off("request", trackPost);
+        await page.unroute(streamPath, interceptStream);
     }
 };
