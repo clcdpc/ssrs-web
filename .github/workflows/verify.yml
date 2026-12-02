@@ -156,6 +156,9 @@ jobs:
             $null = [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$syntaxErrors)
             if ($syntaxErrors) { throw ($syntaxErrors | Out-String) }
           }
+      - name: Test required SQL case discovery
+        shell: pwsh
+        run: ./tests/SsrsPortal.SubscriptionTests/Test-SqlDiscoveryGate.ps1
       - name: Test commit-bound administrative archives
         run: python tests/release/test_setup_archive.py
       - run: dotnet restore SsrsPortal.slnx --locked-mode
