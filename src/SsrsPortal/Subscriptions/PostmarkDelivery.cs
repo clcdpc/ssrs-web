@@ -15,7 +15,7 @@ public sealed class PostmarkDelivery(HttpClient http, SubscriptionOptions option
     public async Task<DeliveryResult> SendAsync(Guid executionId, SubscriptionDefinition definition, PreparedSubscriptionReport report, CancellationToken ct)
     {
         var text = $"{report.Name}\nSubscription: {definition.Name}\n" +
-            (report.Link == null ? "" : $"\nOpen report: {report.Link}\nSign in with an authorized portal account. This link runs fresh data with this execution's inputs.\n") +
+            (report.Link == null ? "" : $"\nOpen report: <{report.Link}>\nSign in with an authorized portal account. This link runs fresh data with this execution's inputs.\n") +
             (report.Attachment == null ? "" : "\nThe attached report can be opened without portal authentication.\n");
         var payload = new
         {
