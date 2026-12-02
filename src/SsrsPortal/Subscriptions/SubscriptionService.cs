@@ -9,6 +9,13 @@ public sealed class SubscriptionService(ISubscriptionStore store, SubscriptionRe
     public async Task<SubscriptionRow> GetAsync(Guid id, SubscriptionOwner owner, CancellationToken ct) =>
         await store.GetAsync(id, owner, ct) ?? throw new PortalException("notfound", 404);
 
+    public async Task<SubscriptionView> GetForEditAsync(Guid id, SubscriptionOwner owner, CancellationToken ct)
+    {
+        var view = (await GetAsync(id, owner, ct)).View;
+        var report = await catalog.ResolvePathAsync(view.Definition.ReportPath, ct);
+        return view with { ReportId = report.Id };
+    }
+
     public async Task<SubscriptionDefinition> ValidateAsync(SubscriptionDefinition definition, CancellationToken ct)
     {
         if (definition == null || string.IsNullOrWhiteSpace(definition.Name) || definition.Name.Length > 150 || definition.Name.Any(char.IsControl) ||
@@ -58,9 +65,14 @@ public sealed class SubscriptionService(ISubscriptionStore store, SubscriptionRe
     {
         var row = await GetAsync(id, owner, ct);
         if (input.Revision != row.Revision) { throw new SubscriptionValidationException("This subscription changed. Reload before saving."); }
+        var current = row.Definition;
+        if (input.Definition is null || !string.Equals(current.ReportPath, input.Definition.ReportPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SubscriptionValidationException("This subscription belongs to a different report.");
+        }
         var observedDueUtc = row.NextDueUtc;
         var definition = await ValidateAsync(input.Definition, ct);
-        var scheduleChanged = !row.Definition.Schedule.SameRecurrence(definition.Schedule);
+        var scheduleChanged = !current.Schedule.SameRecurrence(definition.Schedule);
         row.DefinitionJson = SubscriptionJson.Write(definition);
         if (scheduleChanged && row.Enabled) { row.NextDueUtc = InitialDue(definition.Schedule); }
         row.Revision++;

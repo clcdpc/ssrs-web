@@ -299,6 +299,59 @@ public sealed class SubscriptionTests
         request.Headers.Add("RequestVerificationToken", csrf.GetProperty("token").GetString());
         return await client.Http.SendAsync(request);
     }
+
+    [TestMethod]
+    public async Task EditResolvesTheOwnedSavedPathAndOnlySavesChangesForThatReport()
+    {
+        using var factory = Factory();
+        const string oldPath = "/training/Daily", currentPath = "/Training/Daily", otherPath = "/Training/Monthly";
+        factory.Mock.CatalogItems = [new(oldPath), new(otherPath)];
+        using var user = await factory.Login();
+        using var create = await user.Post("/api/subscriptions", new SubscriptionWrite(Definition() with { ReportPath = oldPath }));
+        var created = (await create.Content.ReadFromJsonAsync<SubscriptionView>())!;
+        var endpoint = $"/api/subscriptions/{created.Id}";
+        var oldId = await user.Id("Daily");
+        factory.Mock.CatalogItems = [new(currentPath), new(otherPath)];
+        factory.Clock.Advance(TimeSpan.FromSeconds(factory.Services.GetRequiredService<PortalOptions>().CatalogSeconds + 1));
+
+        var edit = (await user.Http.GetFromJsonAsync<SubscriptionView>(endpoint))!;
+        Assert.AreEqual(oldPath, edit.Definition.ReportPath);
+        Assert.AreEqual(await user.Id("Daily"), edit.ReportId);
+        Assert.AreNotEqual(oldId, edit.ReportId);
+        using var different = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition with { ReportPath = otherPath }, edit.Revision));
+        Assert.AreEqual(HttpStatusCode.BadRequest, different.StatusCode);
+        using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition, edit.Revision));
+        Assert.AreEqual(HttpStatusCode.OK, save.StatusCode);
+        var stored = (await user.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Single();
+        Assert.AreEqual(currentPath, stored.Definition.ReportPath);
+        Assert.AreEqual(edit.Revision + 1, stored.Revision);
+    }
+
+    [TestMethod]
+    [DataRow("missing")]
+    [DataRow("hidden")]
+    [DataRow("excluded")]
+    public async Task InaccessibleSavedReportCannotBeOpenedOrSaved(string change)
+    {
+        using var factory = Factory();
+        const string path = "/Training/Daily";
+        factory.Mock.CatalogItems = [new(path)];
+        using var user = await factory.Login();
+        using var create = await user.Post("/api/subscriptions", new SubscriptionWrite(Definition() with { ReportPath = path }));
+        var view = (await create.Content.ReadFromJsonAsync<SubscriptionView>())!;
+        var options = factory.Services.GetRequiredService<PortalOptions>();
+        if (change == "excluded") { options.ExcludedPrefixes = [path]; }
+        else { factory.Mock.CatalogItems = change == "missing" ? [] : [new(path, Hidden: true)]; }
+        factory.Clock.Advance(TimeSpan.FromSeconds(options.CatalogSeconds + 1));
+
+        var endpoint = $"/api/subscriptions/{view.Id}";
+        using var details = await user.Http.GetAsync(endpoint);
+        Assert.AreEqual(HttpStatusCode.NotFound, details.StatusCode);
+        using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(view.Definition, view.Revision));
+        Assert.AreEqual(HttpStatusCode.NotFound, save.StatusCode);
+        Assert.AreEqual(view.Revision, (await user.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Single().Revision);
+    }
+
     [TestMethod]
     public async Task ExpiredCreateResumeAndPreviewRejectWhileEligibleMissedOnceRemainsValid()
     {

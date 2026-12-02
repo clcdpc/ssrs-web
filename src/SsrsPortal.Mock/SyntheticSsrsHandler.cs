@@ -328,7 +328,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
                  ("lost", "Lost toggle reply"), ("missing", "Toggle not found"), ("unknown", "Unknown page count"), ("reportviewer", "ReportViewer capture"),
                  ("native-layout", "Native report layout"), ("charts", "Chart gallery")]);
         }
-        else if (path == OneInput)
+        else if (path.Equals(OneInput, StringComparison.OrdinalIgnoreCase))
         {
             Add("OrganizationID", "Integer", "OrganizationID", defaults: ["21"]);
         }

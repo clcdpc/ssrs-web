@@ -216,7 +216,7 @@ public sealed class GlobalBlocklistTests
     [InlineData("")]
     public async Task UnknownCatalogHiddenStateCannotBeInterpretedAsVisible(string value)
     {
-        using var h = new Harness(wrapHandler: inner => new UnknownHiddenHandler(inner, value));
+        using var h = new Harness(wrapHandler: inner => new ListedHiddenHandler(inner, value));
         Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
         Assert.Equal(0, h.Mock.Calls.GetValueOrDefault("GetItemDefinition|" + SyntheticSsrsHandler.Holds));
     }
@@ -248,7 +248,7 @@ public sealed class GlobalBlocklistTests
         Assert.Equal((0, 0L), h.Sessions.Snapshot());
     }
 
-    private sealed class UnknownHiddenHandler(HttpMessageHandler inner, string value) : DelegatingHandler(inner)
+    private sealed class ListedHiddenHandler(HttpMessageHandler inner, string value, string? path = null) : DelegatingHandler(inner)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -256,8 +256,13 @@ public sealed class GlobalBlocklistTests
             if (request.Headers.GetValues("SOAPAction").Single().EndsWith("/ListChildren\"", StringComparison.Ordinal))
             {
                 var xml = XDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-                xml.Descendants(SyntheticSsrsHandler.Management + "Hidden").First().Value = value;
-                response.Content.Dispose(); response.Content = new StringContent(xml.ToString(), Encoding.UTF8, "text/xml");
+                var ns = SyntheticSsrsHandler.Management;
+                var item = xml.Descendants(ns + "CatalogItem").FirstOrDefault(i => path == null || (string?)i.Element(ns + "Path") == path);
+                if (item != null)
+                {
+                    item.Element(ns + "Hidden")!.Value = value;
+                    response.Content.Dispose(); response.Content = new StringContent(xml.ToString(), Encoding.UTF8, "text/xml");
+                }
             }
             return response;
         }
@@ -285,6 +290,61 @@ public sealed class GlobalBlocklistTests
         Assert.Equal("/TRAINING/rePORTs/Holds Ratio", workspace.Report.Path);
         Assert.Equal(folder.Id, workspace.Report.ParentId);
         Assert.Equal(new[] { "training", "Reports", "Holds Ratio" }, workspace.Breadcrumbs.Items.Select(i => i.Name));
+    }
+
+    [Theory]
+    [InlineData(false, "/Training/Archive/Books")]
+    [InlineData(true, "/Training/Archive/Books")]
+    [InlineData(false, "/training/ARCHIVE/Books/Volumes")]
+    [InlineData(true, "/training/ARCHIVE/Books/Volumes")]
+    public async Task HiddenAncestorOfOverlappingRootLeavesSiblingReportAccessible(bool innerFirst, string nestedRoot)
+    {
+        const string index = "/Training/Archive/Books/Volumes/Index";
+        await using var factory = new PortalFactory(new()
+        {
+            ["Portal:AllowedRoots:0"] = innerFirst ? nestedRoot : "/Training",
+            ["Portal:AllowedRoots:1"] = innerFirst ? "/Training" : nestedRoot
+        });
+        factory.Mock.CatalogItems = [new("/Training/Daily"), new("/Training/Archive", "Folder"),
+            new("/Training/Archive/Books", "Folder"), new("/Training/Archive/Books/Volumes", "Folder"), new(index)];
+        using var user = await factory.Login();
+        var oldId = await user.Id("Index");
+        factory.Mock.CatalogItems = factory.Mock.CatalogItems.Select(i => i.Path == "/Training/Archive" ? i with { Hidden = true } : i).ToArray();
+        factory.Clock.Advance(TimeSpan.FromSeconds(factory.Services.GetRequiredService<PortalOptions>().CatalogSeconds + 1));
+
+        var catalog = (await user.Http.GetFromJsonAsync<CatalogEntry[]>("/api/catalog"))!;
+        Assert.Equal(2, catalog.Length);
+        var root = Assert.Single(catalog, e => e.Name == "Training");
+        var daily = Assert.Single(catalog, e => e.Name == "Daily");
+        Assert.Equal(root.Id, daily.ParentId);
+        Assert.Equal(HttpStatusCode.OK, (await user.Http.GetAsync(daily.ReportUrl)).StatusCode);
+        Assert.NotEmpty((await user.Run("Daily", new ParameterInput(new()))).Token);
+        Assert.Equal(HttpStatusCode.NotFound, (await user.Http.GetAsync("/report" + index)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await user.Post($"/api/reports/{oldId}/run", new ParameterInput(new()))).StatusCode);
+        Assert.Equal(0, factory.Mock.Calls.GetValueOrDefault("LoadReport|" + index));
+    }
+
+    [Fact]
+    public async Task HiddenHomeRootAlsoHidesOverlappingRoots()
+    {
+        using var h = new Harness();
+        h.Options.AllowedRoots = ["/Training", "/"];
+        h.Mock.CatalogItems = [new("/", "Folder", Hidden: true), new("/Training/Daily")];
+        Assert.Empty(await h.Catalog.BrowseAsync(default));
+        Assert.Equal(0, CatalogCacheTests.Count(h, "ListChildren"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContradictoryHiddenMetadataForTheSameAncestorFailsClosed(bool innerFirst)
+    {
+        // GetProperties says Archive is visible, but its ListChildren item says it is hidden.
+        using var h = new Harness(wrapHandler: inner => new ListedHiddenHandler(inner, "true", "/Training/Archive"));
+        const string nestedRoot = "/Training/Archive/Books";
+        h.Options.AllowedRoots = innerFirst ? [nestedRoot, "/Training"] : ["/Training", nestedRoot];
+        h.Mock.CatalogItems = [new("/Training/Archive", "Folder"), new(nestedRoot, "Folder"), new(nestedRoot + "/Index")];
+        Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
     }
 
     [Theory]

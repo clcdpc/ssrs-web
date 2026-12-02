@@ -27,7 +27,7 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
         return await Store.ListAsync(owner, ct);
     }
     [HttpGet("{id:guid}")]
-    public async Task<SubscriptionView> Get(Guid id, CancellationToken ct) => (await Service.GetAsync(id, await Owner(ct), ct)).View;
+    public async Task<SubscriptionView> Get(Guid id, CancellationToken ct) => await Service.GetForEditAsync(id, await Owner(ct), ct);
     [HttpPost]
     public async Task<SubscriptionView> Create(SubscriptionWrite input, CancellationToken ct) => await Service.CreateAsync(await Owner(ct), input.Definition, ct);
     [HttpPut("{id:guid}")]
