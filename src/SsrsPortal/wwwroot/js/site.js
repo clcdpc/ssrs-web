@@ -325,7 +325,7 @@
                 if (error) { frame.remove(); reject(error); } else { resolve(frame); }
             };
             const aborted = () => finish(new DOMException("Cancelled", "AbortError"));
-            const loadFailed = message => {
+            const loadFailed = (message = "The report output could not be loaded.") => {
                 const error = new Error(message + " Select Reload report output to try again.");
                 error.code = "view-load";
                 finish(error);
@@ -337,9 +337,10 @@
                     if (!doc?.querySelector('meta[name="ssrs-portal-report"][content="ready"]')) {
                         let problem;
                         try { problem = JSON.parse(doc?.body.textContent); } catch { /* Use the safe fallback. */ }
-                        const error = new Error(problem?.message ? problem.message + (problem.trace ? " Reference: " + problem.trace : "") : "The report output could not be loaded. Select View report to try again.");
-                        error.code = problem?.code;
-                        error.diagnostics = problem?.diagnostics;
+                        if (typeof problem?.code !== "string" || !problem.code) { loadFailed(); return; }
+                        const error = new Error((problem.message || "The report output could not be loaded.") + (problem.trace ? " Reference: " + problem.trace : ""));
+                        error.code = problem.code;
+                        error.diagnostics = problem.diagnostics;
                         finish(error);
                     } else if (expectedRevision !== undefined && doc.querySelector('meta[name="ssrs-portal-revision"]')?.content !== String(expectedRevision)) {
                         const error = new Error("This report view changed while it was loading. Reload report output to synchronize it.");
@@ -359,9 +360,9 @@
                         if (images.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0)) { finish(); }
                         else { loadFailed("A report image could not be displayed."); }
                     }
-                } catch { finish(new Error("The report output could not be loaded. Select View report to try again.")); }
+                } catch { loadFailed(); }
             };
-            frame.onerror = () => loadFailed("The report output could not be loaded.");
+            frame.onerror = () => loadFailed();
             signal.addEventListener("abort", aborted, { once: true });
             timer = setTimeout(() => loadFailed("Loading report output timed out."), 125000);
             if (signal.aborted) { aborted(); return; }

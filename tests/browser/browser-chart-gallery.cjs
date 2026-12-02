@@ -17,6 +17,10 @@ module.exports = async ({ page, context, lines }) => {
     const displayed = () => page.locator("#report-frame").getAttribute("src");
     const status = message => page.waitForFunction(text => document.querySelector("#status").textContent === text, message);
     const streamPath = "**/executions/*/streams/*";
+    const viewerPath = "**/executions/*/viewer?revision=*";
+    const failViewerDocument = () => page.route(viewerPath, route => route.fulfill({
+        status: 502, contentType: "text/html", body: "<h1>Temporary gateway failure</h1>"
+    }), { times: 1 });
     let nextStream;
     const stageStream = async respond => {
         const active = await (await page.locator("#report-frame").elementHandle()).contentFrame();
@@ -31,17 +35,21 @@ module.exports = async ({ page, context, lines }) => {
         return respond(route);
     };
     const failImage = (status, body = "") => stageStream(route => route.fulfill({ status, contentType: "image/png", body }));
-    const imageFailed = async () => {
+    const outputFailed = async message => {
         await page.waitForFunction(() => !document.querySelector(".frame-staging") &&
             document.querySelector("#parameters").getAttribute("aria-busy") === "false" &&
             document.querySelector("#viewer").getAttribute("aria-busy") === "false");
         const feedback = await page.locator("#status").textContent();
-        assert.match(feedback, /A report image could not be displayed\./);
-        assert.equal(nextStream, null, "The staged frame must request the injected image response.");
+        assert.match(feedback, message);
         assert.equal(await page.getByRole("alert").getAttribute("aria-live"), "assertive");
         assert.equal(await reload.isEnabled(), true);
         assert.equal(await page.locator(".frame-staging").count(), 0);
     };
+    const imageFailed = async () => {
+        await outputFailed(/A report image could not be displayed\./);
+        assert.equal(nextStream, null, "The staged frame must request the injected image response.");
+    };
+    const viewerDocumentFailed = () => outputFailed(/The report output could not be loaded\. Select Reload report output to try again\./);
     const record = response => {
         if (response.url().includes("/streams/")) { responses.set(response.url(), response); }
     };
@@ -49,8 +57,16 @@ module.exports = async ({ page, context, lines }) => {
     page.on("request", trackPost);
     await page.route(streamPath, interceptStream);
     try {
+        await failViewerDocument();
+        const [failedView] = await Promise.all([
+            page.waitForResponse(response => response.url().includes("/viewer?revision=") && response.status() === 502),
+            run.click()
+        ]);
+        await viewerDocumentFailed();
+        assert.equal(await displayed(), null);
+
         await failImage(502);
-        await run.click();
+        await reload.click();
         console.log("WAIT_FOR_CHARTS");
         assert.equal((await lines.next()).value, "CHARTS_QUEUED");
         const catalog = await context.request.get("/api/catalog");
@@ -69,6 +85,7 @@ module.exports = async ({ page, context, lines }) => {
         await reload.click();
         await status("Report loaded.");
         assert.equal(runs(), 1);
+        assert.equal(new URL(await displayed(), page.url()).href, failedView.url());
         const charts = page.frameLocator("#report-frame").locator("img");
         await charts.nth(15).waitFor({ state: "attached" });
         const urls = await charts.evaluateAll(async images => {
@@ -128,13 +145,13 @@ module.exports = async ({ page, context, lines }) => {
         assert.equal(await group.getAttribute("aria-expanded"), "true");
         assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 1);
 
-        // A lost mutation reply needs one synchronize. If its charts fail, retry that published revision.
+        // A lost mutation reply needs one synchronize. If its viewer fails, retry that published revision.
         await page.route("**/toggle/*", async route => { await route.fetch(); await route.abort(); }, { times: 1 });
         await group.press("Enter");
         await reload.waitFor();
-        await failImage(502);
+        await failViewerDocument();
         await reload.click();
-        await imageFailed();
+        await viewerDocumentFailed();
         await retryPublishedPage();
         assert.equal(await group.getAttribute("aria-expanded"), "false");
         assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 2);

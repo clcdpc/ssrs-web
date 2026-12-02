@@ -163,17 +163,19 @@ public sealed class WorkspaceTests
     }
 
     [Theory]
-    [InlineData("LoadReport")]
-    [InlineData("SetExecutionParameters")]
-    [InlineData("Render")]
-    [InlineData("GetExecutionInfo")]
-    public async Task FailedReplacementReleasesReservationAndPreservesPreviousReportAndExports(string operation)
+    [InlineData("LoadReport", MockFailure.Fault, "service")]
+    [InlineData("SetExecutionParameters", MockFailure.Fault, "service")]
+    [InlineData("Render", MockFailure.Fault, "service")]
+    [InlineData("GetExecutionInfo", MockFailure.Fault, "service")]
+    [InlineData("Render", MockFailure.MissingChartStream, "resource")]
+    public async Task FailedReplacementReleasesReservationAndPreservesPreviousReportAndExports(string operation, MockFailure failure, string code)
     {
         using var h = new Harness(o => o.MaxSessionsPerUser = 1); var report = await h.Report();
         var active = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
         var before = h.Sessions.Snapshot();
-        h.Mock.FailOperation = operation; h.Mock.Failure = MockFailure.Fault;
-        await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("owner", report.Id, Harness.Inputs("2") with { ReplaceToken = active.Token }, default));
+        h.Mock.FailOperation = operation; h.Mock.Failure = failure;
+        var error = await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("owner", report.Id, Harness.Inputs("2") with { ReplaceToken = active.Token }, default));
+        Assert.Equal(code, error.Code);
         Assert.Equal(before, h.Sessions.Snapshot());
         h.Mock.Failure = MockFailure.None;
         using (var lease = await h.Sessions.AcquireAsync(active.Token, "owner", default))
@@ -191,12 +193,13 @@ public sealed class WorkspaceTests
     {
         using var h = new Harness(); var report = await h.Report();
         var active = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
+        var before = h.Sessions.Snapshot();
         var next = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs() with { ReplaceToken = active.Token }, default);
         Assert.Equal("capacity", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, active.Token)).Code);
         Assert.Equal("session", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, next.Token)).Code);
         Assert.Equal("session", Assert.Throws<PortalException>(() => h.Sessions.Reserve("other", report, active.Token)).Code);
         h.Sessions.CancelReplacement(active.Token, "other"); Assert.Equal(2, h.Sessions.Snapshot().Count);
-        h.Sessions.CancelReplacement(active.Token, "owner"); Assert.Equal(1, h.Sessions.Snapshot().Count);
+        h.Sessions.CancelReplacement(active.Token, "owner"); Assert.Equal(before, h.Sessions.Snapshot());
         h.Options.MaxAggregateSessionBytes = h.Sessions.Snapshot().Bytes;
         Assert.Equal("capacity", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, active.Token)).Code);
         h.Sessions.Cancel(active.Token, "owner"); Assert.Equal((0, 0L), h.Sessions.Snapshot());

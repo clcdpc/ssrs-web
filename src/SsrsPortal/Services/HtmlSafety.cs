@@ -127,9 +127,9 @@ public sealed partial class HtmlSafety(PortalOptions options, ILogger<HtmlSafety
                     element.SetAttribute("title", "Report navigation and interactive actions are unavailable in this viewer.");
                 }
             }
-            if (element.LocalName == "img")
+            if (element.LocalName == "img" && doc.Body!.Contains(element))
             {
-                var rewritten = Map(src, executionId, session, streams);
+                var rewritten = Map(src, executionId, session, streams, requiredImage: true);
                 if (rewritten == null)
                 {
                     element.Remove();
@@ -211,7 +211,7 @@ public sealed partial class HtmlSafety(PortalOptions options, ILogger<HtmlSafety
         return style.Length == 0 ? "" : " style=\"" + WebUtility.HtmlEncode(style) + "\"";
     }
 
-    private string? Map(string? reference, string id, string session, Dictionary<string, string> streams)
+    private string? Map(string? reference, string id, string session, Dictionary<string, string> streams, bool requiredImage = false)
     {
         if (reference == null || reference.Length > 2048 || reference.Any(char.IsControl) || reference.Contains('\\'))
         {
@@ -227,6 +227,7 @@ public sealed partial class HtmlSafety(PortalOptions options, ILogger<HtmlSafety
         var query = QueryHelpers.ParseQuery(uri.Query);
         // SSRS HTML renderer: ?/ReportPath&rs:SessionID=...&rs:Format=HTML5&rs:ImageID=...
         if (!query.TryGetValue("rs:ImageID", out var image) || image.Count != 1 ||
+            image[0] is not { Length: >= 1 and <= 256 } streamId || streamId.Any(char.IsControl) ||
             !query.TryGetValue("rs:SessionID", out var execution) || execution.Count != 1 || execution[0] != id ||
             !query.TryGetValue("rs:Format", out var format) || format.Count != 1 || format[0] != "HTML5")
         {
@@ -239,7 +240,11 @@ public sealed partial class HtmlSafety(PortalOptions options, ILogger<HtmlSafety
                 return null;
             }
         }
-        var token = streams.FirstOrDefault(p => p.Value == image[0]).Key;
+        var token = streams.FirstOrDefault(p => p.Value == streamId).Key;
+        if (token == null && requiredImage)
+        {
+            throw new PortalException("resource", message: "The SSRS render omitted a stream ID for a report image.");
+        }
         return token == null ? null : "/api/executions/" + session + "/streams/" + token;
     }
 
