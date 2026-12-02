@@ -18,29 +18,38 @@ function browserStep(name) {
     return step;
 }
 
+function setting(block, indent, key) {
+    return block.match(new RegExp(`^ {${indent}}(?:${key}|'${key}'|"${key}")[ \\t]*:[ \\t]*(.*)$`, "m"))?.[1].trim();
+}
+
 const full = "Complete synthetic browser and accessibility suite";
+const reportLinks = "Clipboard links at the combined URL byte limit";
+const subscriptions = "Subscription UI, delivery doubles and accessibility";
 const coldStart = "Cold-start branding and catalog root breadcrumbs through real HTTPS and Razor";
-const later = [
-    "Clipboard links at the combined URL byte limit",
-    "Subscription UI, delivery doubles and accessibility",
-    coldStart
-];
+const later = [reportLinks, subscriptions, coldStart];
 
 test("independent browser suites can run after an earlier failure", () => {
     const setup = browserStep("Install locked Playwright Chromium and native dependencies");
-    assert.match(setup, /^        id: chromium$/m);
+    assert.equal(setting(setup, 8, "id"), "chromium");
     const orderedSteps = [setup, browserStep(full), ...later.map(browserStep)].map(step => steps.indexOf(step));
     assert.deepEqual(orderedSteps, [...orderedSteps].sort((a, b) => a - b));
     for (const name of later) {
-        assert.equal(browserStep(name).match(/^        if: (.+)$/m)?.[1],
+        assert.equal(setting(browserStep(name), 8, "if"),
             "${{ !cancelled() && steps.chromium.outcome == 'success' }}", name);
     }
 });
 
 test("a required browser failure still fails the job", () => {
-    assert.equal(jobSettings.match(/^    continue-on-error: (.+)$/m)?.[1] ?? "false", "false", "mock job");
+    assert.equal(setting(jobSettings, 4, "continue-on-error") ?? "false", "false", "mock job");
     for (const name of [full, ...later]) {
-        assert.equal(browserStep(name).match(/^        continue-on-error: (.+)$/m)?.[1] ?? "false", "false", name);
+        assert.equal(setting(browserStep(name), 8, "continue-on-error") ?? "false", "false", name);
+    }
+});
+
+test("browser steps select the expected suites", () => {
+    for (const [name, expected] of [[full, ""], [reportLinks, "report-links"], [subscriptions, "subscriptions"]]) {
+        const selector = setting(browserStep(name), 10, "PORTAL_BROWSER_SUITE");
+        assert.equal(selector?.replace(/^(['"])(.*)\1$/, "$2"), expected, name);
     }
 });
 
