@@ -49,8 +49,15 @@ To reproduce the Windows contract checks, check out the exact revision in the co
 ```powershell
 . (Join-Path $toolkit 'tools/HostedScratch.ps1')
 $scratch = New-ClcHostedScratchDirectory
-./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit
-pwsh -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -OutputDirectory (Join-Path $scratch 'qualification')
+try {
+    ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit
+    pwsh -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -OutputDirectory (Join-Path $scratch 'qualification')
+    if ($LASTEXITCODE -ne 0) { throw "Package qualification exited with code $LASTEXITCODE." }
+    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+} catch {
+    Write-Warning "Qualification scratch directory: $scratch"
+    throw
+}
 ```
 
 ## Tagged releases

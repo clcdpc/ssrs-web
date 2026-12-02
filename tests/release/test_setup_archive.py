@@ -77,6 +77,20 @@ class SetupArchiveTest(unittest.TestCase):
         self.run_script("Test-SubscriptionPublish.ps1",
                         ["-PublishDirectory", self.publish, "-AdministrationArchive", self.archive, "-ExpectedSourceCommit", commit], error)
 
+    def test_administrative_exclusions_are_relative_to_the_publish_directory(self):
+        self.generate(self.commit)
+        self.publish = self.root / "Operations" / "Database" / "publish"
+        self.publish.mkdir(parents=True)
+        (self.publish / "ordinary.txt").write_text("application content")
+        self.verify(self.commit)
+        for path in ("Operations/ordinary.txt", "nested/Database/ordinary.txt", "script.ps1", "nested/script.sql"):
+            with self.subTest(path=path):
+                file = self.publish / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("administrative content")
+                self.verify(self.commit, "AdministrationInApplication")
+                file.unlink()
+
     def test_historical_and_dirty_checkouts_rebuild_identical_bytes(self):
         self.generate(self.commit)
         self.verify(self.commit)

@@ -6,8 +6,10 @@ param(
     [Parameter(Mandatory)][string] $ExpectedSourceCommit
 )
 . "$PSScriptRoot/Release.Common.ps1"
-foreach ($file in Get-ChildItem -LiteralPath $PublishDirectory -Recurse -File) {
-    if ($file.Extension -imatch '^\.(ps1|sql)$' -or $file.FullName -imatch '[/\\](Database|Operations)[/\\]') { Stop-Release 'Release.AdministrationInApplication' }
+$publishRoot = (Resolve-Path -LiteralPath $PublishDirectory).ProviderPath
+foreach ($file in Get-ChildItem -LiteralPath $publishRoot -Recurse -File) {
+    $relative = [IO.Path]::GetRelativePath($publishRoot, $file.FullName).Replace('\', '/')
+    if ($file.Extension -imatch '^\.(ps1|sql)$' -or $relative -imatch '(^|/)(Database|Operations)/') { Stop-Release 'Release.AdministrationInApplication' }
 }
 $commit = Resolve-SetupCommit $ExpectedSourceCommit
 $payload = Get-SetupPayload $commit
