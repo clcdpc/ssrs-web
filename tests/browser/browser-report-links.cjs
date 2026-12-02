@@ -124,6 +124,10 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
         const accepted = await copy();
         assert.deepEqual(accepted.searchParams.getAll("lines"), atLimit.split("\n"));
         assert.equal(Buffer.byteLength(accepted.search.slice(1)), queryBytes + room);
+        if (process.env.PORTAL_BROWSER_SUITE === "report-links") {
+            assert.equal(Buffer.byteLength(accepted.pathname + accepted.search), urlLimit);
+            assert.ok(queryBytes + room + 1 <= queryLimit, "The extra byte must exceed only the combined URL limit.");
+        }
         await entries.fill(atLimit + "x");
         await page.locator("#copy-report-link").click();
         await page.getByText("This report link is too long. Use fewer or shorter inputs, or select View report.", { exact: true }).waitFor();

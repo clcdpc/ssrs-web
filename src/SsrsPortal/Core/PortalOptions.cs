@@ -108,12 +108,15 @@ public static class PathPolicy
 
 public static class ConfigurationContract
 {
+    // Providers retain explicitly null keys and empty sections.
+    internal static bool HasKey(IConfigurationRoot configuration, string key) =>
+        configuration.Providers.Any(p => p.TryGet(key, out _) || p.GetChildKeys([], key).Any());
+
     public static void RejectLegacy(IConfiguration configuration)
     {
         foreach (var key in new[] { "Portal:ApprovedReports", "Entra:TenantId", "Entra:GroupId" })
         {
-            // Inspect providers as well as merged values, including obsolete empty JSON arrays.
-            if (((IConfigurationRoot)configuration).Providers.Any(p => p.TryGet(key, out _) || p.GetChildKeys([], key).Any()))
+            if (HasKey((IConfigurationRoot)configuration, key))
             {
                 throw new InvalidOperationException($"Obsolete configuration {key} must be removed. Configure allowed tenants, ReportViewer and the explicit GlobalBlocklist policy.");
             }

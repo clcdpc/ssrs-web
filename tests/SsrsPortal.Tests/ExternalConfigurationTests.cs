@@ -222,10 +222,14 @@ public sealed class ExternalConfigurationTests
         Assert.False(monitor.Enabled); Assert.Equal(30, monitor.IntervalSeconds); Assert.Equal(5, monitor.CommandTimeoutSeconds);
     }
 
-    [Fact]
-    public void LegacySubscriptionLinkLimitRequiresExplicitMigration()
+    [Theory]
+    [InlineData(16000)]
+    [InlineData(null)]
+    public void LegacySubscriptionLinkLimitRequiresExplicitMigration(int? limit)
     {
-        using var factory = new PortalFactory(new() { ["Subscriptions:MaxLinkCharacters"] = "16000" });
+        using var factory = new PortalFactory();
+        factory.ConfigurationFile.Document["Subscriptions"] = new JsonObject { ["Enabled"] = false, ["MaxLinkCharacters"] = JsonValue.Create(limit) };
+        factory.ConfigurationFile.Save();
         Assert.Contains("Remove Subscriptions:MaxLinkCharacters", Assert.Throws<InvalidOperationException>(() => factory.Browser()).Message);
     }
 
