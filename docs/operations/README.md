@@ -141,7 +141,7 @@ Required values have no operational default. Sizes below are bytes, with MiB equ
 | `Portal:RequestSeconds` | `30`; 1–120 seconds for the request deadline; SOAP operations also use this default timeout |
 | `Portal:MaxSoapBytes` | `25,165,824` (24 MiB); 1,024–67,108,864 (64 MiB) for SOAP request/response XML |
 | `Portal:MaxOutputBytes` | `16,777,216` (16 MiB); 128–33,554,432 (32 MiB) for decoded report output |
-| `Portal:MaxConcurrentSoap` | `8`; 1–32; caps concurrent SOAP calls and API admissions |
+| `Portal:MaxConcurrentSoap` | Defaults to 8, range 1–32. Caps concurrent SOAP calls and API execution. Existing-session requests wait at their session gate first (up to `MaxStreams` waiters per session), then at most this many gate holders can queue for API execution. Other API work returns 429 when full. Session cancellation bypasses admission. |
 | `Portal:MaxMetadataItems` | `6,000`; 1–10,000 combined catalog items |
 | `Portal:MaxOptions` | `5,000`; 1–10,000 choices per parameter; selected values are also capped at 5,000 |
 | `Portal:MaxParameters` | `100`; 1–200 parameters per report |
@@ -154,7 +154,7 @@ Required values have no operational default. Sizes below are bytes, with MiB equ
 | `Portal:SessionMinutes` | `15`; 1–60 idle minutes; expiry is checked on requests and by a 30-second reaper |
 | `Portal:CatalogSeconds` | `600`; 1–3,600 seconds for catalog cache lifetime before refresh when needed |
 | `Portal:MaxSessionBytes` | `33,554,432` (32 MiB); 4,096–67,108,864 (64 MiB) per session, including cached HTML, input state, streams/actions and fixed allowance |
-| `Portal:MaxAggregateSessionBytes` | `134,217,728` (128 MiB); at least `MaxSessionBytes`, at most 536,870,912 (512 MiB); includes session content and active-operation scratch reservations (`MaxSoapBytes` + 2 × `MaxOutputBytes`) |
+| `Portal:MaxAggregateSessionBytes` | Defaults to 128 MiB, maximum 512 MiB. The minimum is `MaxSessionBytes + MaxSoapBytes + 2 × MaxOutputBytes` (88 MiB with defaults). Simultaneous operations and pending replacements share the aggregate budget. |
 | `CatalogMonitor:Enabled` | `false`; optional SQL change detection |
 | `CatalogMonitor:IntervalSeconds` | `30`; 5–3,600 seconds |
 | `CatalogMonitor:ConnectionString` | Required when enabled; SQL Server/database, Windows integrated authentication and validated TLS; see [SQL catalog monitor](catalog-monitor.md) |

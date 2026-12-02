@@ -326,7 +326,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             Add("behavior", "String", "Behavior", defaults: ["normal"], choices:
                 [("normal", "Normal"), ("slow", "Slow toggle"), ("render-failure", "Render fails once after toggle"),
                  ("lost", "Lost toggle reply"), ("missing", "Toggle not found"), ("unknown", "Unknown page count"), ("reportviewer", "ReportViewer capture"),
-                 ("native-layout", "Native report layout")]);
+                 ("native-layout", "Native report layout"), ("charts", "Chart gallery")]);
         }
         else if (path == OneInput)
         {
@@ -566,6 +566,12 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
                 html = reader.ReadToEnd();
             }
             streamNames = ["chart-" + e.RenderVersion, "style-" + e.RenderVersion];
+            if (e.Values.GetValueOrDefault("behavior")?.FirstOrDefault() == "charts")
+            {
+                streamNames = ChartNames(e);
+                html = $"<h2>Page {section}</h2>" + string.Concat(streamNames.Select(name =>
+                    $"<img alt='{name}' src='https://synthetic.invalid/ReportServer?{Uri.EscapeDataString(Expandable)}&amp;rs:SessionID={id}&amp;rs:Format=HTML5&amp;rs:ImageID={name}'/>"));
+            }
             ownerMark += " Visibility: " + string.Join(';', e.Expanded.Order(StringComparer.Ordinal));
         }
         (byte[] Bytes, string Mime, string Extension) payload = format switch
@@ -717,6 +723,9 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
         Write("trailer<</Size " + (objects.Count + 1) + "/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF");
         return ms.ToArray();
     }
+    private static string[] ChartNames(MockExecution e) =>
+        Enumerable.Range(1, 16).Select(i => $"chart-{i}-{e.RenderVersion}").ToArray();
+
     private XElement Stream(XElement request, string id, MockFailure failure)
     {
         Shape(request, "Format", "StreamID", "DeviceInfo");
@@ -726,13 +735,18 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
         }
         var stream = Read(request, "StreamID");
         var e = _executions[id];
-        if (e.Path == Expandable)
+        if (e.Path == Expandable && e.Values.GetValueOrDefault("behavior")?.FirstOrDefault() == "charts")
+        {
+            if (!ChartNames(e).Contains(stream)) { throw new InvalidOperationException(); }
+            stream = "chart";
+        }
+        else if (e.Path == Expandable)
         {
             if (stream != "style-" + e.RenderVersion && stream != "chart-" + e.RenderVersion) { throw new InvalidOperationException(); }
             stream = stream.Split('-')[0];
         }
         var bytes = stream == "style" ? Encoding.UTF8.GetBytes(".report{background-color:#f5f8ff}body{font-family:Arial} .bad{background:url(https://untrusted.invalid);behavior:evil}") :
-            stream == "chart" ? Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY1sAAAAASUVORK5CYII=") : throw new InvalidOperationException();
+            stream == "chart" ? Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=") : throw new InvalidOperationException();
         return new XElement("result", E(Execution, "Result", failure == MockFailure.Empty ? "" : Convert.ToBase64String(bytes)), E(Execution, "Encoding", "utf-8"),
             E(Execution, "MimeType", failure == MockFailure.WrongMime ? "image/svg+xml" : stream == "style" ? "text/css" : "image/png"));
     }

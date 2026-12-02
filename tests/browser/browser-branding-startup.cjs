@@ -88,5 +88,10 @@ const { checkHeader, checkLogo, waitForHeader } = require("./branding-visual-ass
         const result = { startup: mode, firstPageMilliseconds: elapsed, coldLogo: !!logo, snapshotPinned: valid, headerHeight: header.height, delayedHeaderResources: blockedResources, axeScans: valid ? 5 : 2, result: "PASS" };
         await fs.writeFile("artifacts/browser/branding-startup-" + mode + ".json", JSON.stringify(result, null, 2));
         console.log(JSON.stringify(result));
+        if (valid) {
+            console.log("START_CHARTS");
+            assert.equal((await lines.next()).value, "CHARTS_READY");
+            await require("./browser-chart-gallery.cjs")({ page, context, lines });
+        }
     } finally { input.close(); await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

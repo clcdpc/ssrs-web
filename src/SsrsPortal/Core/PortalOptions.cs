@@ -26,6 +26,7 @@ public sealed class PortalOptions
     public long MaxSessionBytes { get; set; } = 32 * 1024 * 1024;
     public long MaxAggregateSessionBytes { get; set; } = 128 * 1024 * 1024;
     public int MaxConcurrentSoap { get; set; } = 8;
+    internal long WorkingSpaceBytes => MaxSoapBytes + 2L * MaxOutputBytes;
 
     public Uri Validate(bool development)
     {
@@ -51,10 +52,15 @@ public sealed class PortalOptions
             MaxOptions is < 1 or > 10000 || MaxParameters is < 1 or > 200 || MaxStreams is < 1 or > 200 || MaxToggleActions is < 1 or > 2000 ||
             MaxSessions is < 1 or > 500 || MaxSessionsPerUser is < 1 or > 10 || SessionMinutes is < 1 or > 60 ||
             CatalogSeconds is < 1 or > 3600 || MaxSessionBytes < 4096 || MaxSessionBytes > 64 * 1024 * 1024 ||
-            MaxAggregateSessionBytes < MaxSessionBytes || MaxAggregateSessionBytes > 512 * 1024 * 1024 ||
+            MaxAggregateSessionBytes > 512 * 1024 * 1024 ||
             MaxConcurrentSoap is < 1 or > 32)
         {
             throw new InvalidOperationException("Portal bounds are outside permitted ranges.");
+        }
+        var minimum = MaxSessionBytes + WorkingSpaceBytes;
+        if (MaxAggregateSessionBytes < minimum)
+        {
+            throw new InvalidOperationException($"Portal:MaxAggregateSessionBytes must be at least {minimum} bytes to retain one session and reserve its working space.");
         }
         if (ReportAccessPolicy != "GlobalBlocklist" || AllowedRoots is not { Length: > 0 } || ExcludedPrefixes is null ||
             AllowedRoots.Concat(ExcludedPrefixes).Any(p => !PathPolicy.Canonical(p)))

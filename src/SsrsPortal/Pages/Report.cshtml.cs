@@ -45,7 +45,7 @@ public sealed class ReportModel(CatalogService catalog, SessionStore sessions) :
         {
             try
             {
-                using var lease = await sessions.AcquireAsync(token, StaffAuthorization.Owner(User), ct);
+                using var lease = await sessions.AcquireAsync(token, StaffAuthorization.Owner(User), ct, requestHasDeadline: true);
                 if (lease.Session.Report.Id != Report.Id || lease.Session.Html.Length == 0)
                 {
                     throw new PortalException("session", 404);

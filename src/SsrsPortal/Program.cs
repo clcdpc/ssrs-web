@@ -1,13 +1,16 @@
 using System.Net;
+using System.Threading.RateLimiting;
 using Clc.Deployment.AspNetCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.IdentityModel.Validators;
 using SsrsPortal.Configuration;
+using SsrsPortal.Controllers;
 using SsrsPortal.Core;
 using SsrsPortal.Logging;
 #if !CLC_RELEASE
@@ -75,6 +78,11 @@ builder.Services.AddRazorPages(o =>
     o.Conventions.AddPageRoute("/Report", "/report/{**catalogPath}");
 });
 builder.Services.AddControllers(o => o.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()));
+builder.Services.PostConfigure<MvcOptions>(o =>
+{
+    var json = o.OutputFormatters.OfType<SystemTextJsonOutputFormatter>().Single();
+    o.OutputFormatters.Insert(o.OutputFormatters.IndexOf(json), new SessionJsonOutputFormatter(json));
+});
 builder.Services.Configure<ApiBehaviorOptions>(o => o.InvalidModelStateResponseFactory = c =>
     new BadRequestObjectResult(new { code = "values", message = PortalException.Description("values"), trace = c.HttpContext.TraceIdentifier }));
 builder.Services.AddAntiforgery(o =>
@@ -230,6 +238,11 @@ builder.Services.AddSingleton<SsrsBrandingService>();
 builder.Services.AddHostedService(s => s.GetRequiredService<SsrsBrandingService>());
 builder.Services.AddSingleton<ParameterService>();
 builder.Services.AddSingleton<SessionStore>();
+builder.Services.AddSingleton(_ => new ConcurrencyLimiter(new ConcurrencyLimiterOptions
+{
+    PermitLimit = portal.MaxConcurrentSoap, QueueLimit = portal.MaxConcurrentSoap,
+    QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+}));
 builder.Services.AddSingleton<HtmlSafety>();
 builder.Services.AddSingleton<ExecutionService>();
 builder.Services.AddHostedService<SessionReaper>();
@@ -246,8 +259,7 @@ if (!app.Environment.IsDevelopment())
     PersistentKeys.VerifyUsable(app.Services, settings.Keys.KeyRingPath, app.Environment.ContentRootPath);
     readiness.MarkReady();
 }
-var requests = new SemaphoreSlim(portal.MaxConcurrentSoap);
-app.Lifetime.ApplicationStopped.Register(requests.Dispose);
+var requests = app.Services.GetRequiredService<ConcurrencyLimiter>();
 // Keep the actual connection peer as well as the forwarded address. A remote
 // client arriving through a local reverse proxy must never gain raw diagnostics.
 app.Use(async (context, next) =>
@@ -273,7 +285,7 @@ app.Use(async (context, next) =>
     deadline.CancelAfter(TimeSpan.FromSeconds(portal.RequestSeconds));
     var originalAbort = context.RequestAborted;
     context.RequestAborted = deadline.Token;
-    var admitted = false;
+    RateLimitLease? admission = null;
     var action = context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor>();
     var viewer = action?.ControllerTypeInfo.AsType() == typeof(SsrsPortal.Controllers.ReportsController) &&
         action.MethodInfo.Name == nameof(SsrsPortal.Controllers.ReportsController.Viewer);
@@ -288,10 +300,14 @@ app.Use(async (context, next) =>
         : "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     try
     {
-        if (context.Request.Path.StartsWithSegments("/api") && !context.Request.Path.Value!.EndsWith("/cancel", StringComparison.Ordinal))
+        var cancel = action?.ControllerTypeInfo.AsType() == typeof(ReportsController) &&
+            action.MethodInfo.Name is nameof(ReportsController.Cancel) or nameof(ReportsController.CancelReplacement);
+        if (context.Request.Path.StartsWithSegments("/api") && !cancel &&
+            context.GetEndpoint()?.Metadata.GetMetadata<SessionExecutionAttribute>() == null)
         {
-            admitted = await requests.WaitAsync(0, deadline.Token);
-            if (!admitted)
+            deadline.Token.ThrowIfCancellationRequested();
+            admission = requests.AttemptAcquire();
+            if (!admission.IsAcquired)
             {
                 throw new PortalException("capacity", 429);
             }
@@ -336,10 +352,7 @@ app.Use(async (context, next) =>
     finally
     {
         context.RequestAborted = originalAbort;
-        if (admitted)
-        {
-            requests.Release();
-        }
+        admission?.Dispose();
     }
 });
 app.UseStaticFiles();
