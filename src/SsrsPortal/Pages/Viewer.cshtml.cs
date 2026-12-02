@@ -12,7 +12,7 @@ public sealed class ViewerModel(SessionStore sessions, CatalogService catalog) :
     public async Task<IActionResult> OnGetAsync(string? token, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(token)) { throw new PortalException("session", 404); }
-        using var lease = await sessions.AcquireAsync(token, StaffAuthorization.Owner(User), ct);
+        using var lease = await sessions.AcquireAsync(token, StaffAuthorization.Owner(User), ct, requestHasDeadline: true);
         var session = lease.Session;
         if (session.Html.Length == 0) { throw new PortalException("session", 404); }
         var (report, _) = await catalog.WorkspaceAsync(session.Report.Id, ct);

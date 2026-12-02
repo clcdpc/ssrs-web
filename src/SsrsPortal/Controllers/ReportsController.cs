@@ -44,7 +44,8 @@ public sealed class ReportsController(CatalogService catalog, ParameterService p
         return await parameters.SelectAllAsync(report, input, parameter, ct);
     }
     [HttpPost("reports/{id}/run")]
-    public Task<RunResult> Run(string id, ParameterInput input, CancellationToken ct) => execution.RunAsync(Owner, id, input, ct);
+    public Task<RunResult> Run(string id, ParameterInput input, CancellationToken ct) =>
+        execution.RunAsync(Owner, id, input, ct, requestHasDeadline: true);
     [HttpPost("executions/{token}/page/{page:int}")]
     [SessionExecution]
     public Task<PageResult> Page(int page) => execution.PageAsync(Lease, page);

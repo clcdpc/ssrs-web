@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using SsrsPortal.Core;
 using SsrsPortal.Mock;
@@ -175,6 +177,49 @@ public sealed class SessionAdmissionTests
         Assert.Equal(HttpStatusCode.OK, (await user.Http.GetAsync("/api/catalog")).StatusCode);
     }
 
+    private static PortalFactory WithShorterSessionDeadline() =>
+        new(new() { ["Portal:RequestSeconds"] = "3" }, configureServices: services =>
+            services.AddSingleton(provider =>
+            {
+                // Force the standalone timer to win if an HTTP caller accidentally arms it.
+                var options = provider.GetRequiredService<IConfiguration>().GetSection("Portal").Get<PortalOptions>()!;
+                options.RequestSeconds = 1;
+                return new SessionStore(options, provider.GetRequiredService<TimeProvider>());
+            }));
+
+    [Fact]
+    public async Task FirstRenderReportsTheRequestDeadline()
+    {
+        await using var f = WithShorterSessionDeadline();
+        using var user = await f.Login();
+        var id = await user.Id();
+        var render = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Mock.TargetResponseGates["Render|(execution)"] = render.Task;
+        try
+        {
+            using var response = await user.Post($"/api/reports/{id}/run", Harness.Inputs());
+            Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+            Assert.True(f.Mock.Calls.ContainsKey("Render|(execution)"));
+            Assert.Equal("timeout", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
+        finally { render.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData("Viewer")]
+    [InlineData("Report")]
+    public async Task LegacyPageWaitingForSessionReportsTheRequestDeadline(string page)
+    {
+        await using var f = WithShorterSessionDeadline();
+        using var user = await f.Login();
+        var run = await user.Run();
+        var owner = AuthenticationTests.Tenant + ":00000000-0000-0000-0000-000000000011";
+        using var holder = await f.Services.GetRequiredService<SessionStore>().AcquireAsync(run.Token, owner, default);
+        var path = page == "Viewer" ? $"/Viewer?token={run.Token}" : $"/Report?id={holder.Session.Report.Id}&token={run.Token}";
+        using var response = await user.Http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("utf-8")]
     [InlineData("utf-16")]
@@ -205,6 +250,7 @@ public sealed class SessionAdmissionTests
             Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
             using var result = await response.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+            Assert.Equal("cancelled", (await result.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
             Assert.Equal((0, 0L), store.Snapshot());
             Assert.Equal(1, slots.GetStatistics()!.CurrentAvailablePermits);
         }
@@ -213,6 +259,7 @@ public sealed class SessionAdmissionTests
 
     private sealed class BlockedInfoWriter : MemoryStream, IAsyncResultFilter
     {
+        private Stream _original = null!;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -220,16 +267,17 @@ public sealed class SessionAdmissionTests
         {
             if (context.RouteData.Values["action"] as string != "Info") { await next(); return; }
             var response = context.HttpContext.Response;
-            var original = response.Body;
+            // The formatter and the outer error middleware must share one response writer.
+            _original = response.Body;
             response.Body = this;
-            try { await next(); }
-            finally { response.Body = original; }
+            await next();
         }
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            Entered.TrySetResult();
-            return new(Release.Task.WaitAsync(cancellationToken));
+            return Entered.TrySetResult()
+                ? new(Release.Task.WaitAsync(cancellationToken))
+                : _original.WriteAsync(buffer, cancellationToken);
         }
     }
 

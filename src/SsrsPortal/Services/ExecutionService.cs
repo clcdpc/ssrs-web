@@ -7,7 +7,7 @@ namespace SsrsPortal.Services;
 public sealed class ExecutionService(SsrsClient soap, CatalogService catalog, ParameterService parameters, SessionStore sessions, HtmlSafety safety,
     ILogger<ExecutionService>? logger = null)
 {
-    public async Task<RunResult> RunAsync(string owner, string reportId, ParameterInput input, CancellationToken ct)
+    public async Task<RunResult> RunAsync(string owner, string reportId, ParameterInput input, CancellationToken ct, bool requestHasDeadline = false)
     {
         var report = await catalog.ResolveAsync(reportId, ct);
         using var scope = logger?.BeginScope(new Dictionary<string, object?> { ["ReportPath"] = report.Path, ["Operation"] = "Execute" });
@@ -27,7 +27,7 @@ public sealed class ExecutionService(SsrsClient soap, CatalogService catalog, Pa
         logger?.LogDebug("Report execution started for {ReportPath}.", report.Path);
         try
         {
-            using var lease = await sessions.AcquireAsync(session.Token, owner, ct, waitForSession: false);
+            using var lease = await sessions.AcquireAsync(session.Token, owner, ct, waitForSession: false, requestHasDeadline: requestHasDeadline);
             var info = await soap.LoadAsync(report.Path, lease.Cancellation);
             if (info.CredentialsRequired)
             {

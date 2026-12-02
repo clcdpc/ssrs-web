@@ -22,7 +22,8 @@ internal sealed class SessionJsonOutputFormatter(SystemTextJsonOutputFormatter j
         // session lease when cancellation interrupts a blocked response write.
         if (encoding.CodePage == Encoding.UTF8.CodePage)
         {
-            await JsonSerializer.SerializeAsync(http.Response.BodyWriter, context.Object, json.SerializerOptions, cancellation);
+            // A cancelled first write must leave the response clean for the error middleware.
+            await JsonSerializer.SerializeAsync(http.Response.Body, context.Object, json.SerializerOptions, cancellation);
             return;
         }
         await using var stream = Encoding.CreateTranscodingStream(http.Response.Body, encoding, Encoding.UTF8, leaveOpen: true);
