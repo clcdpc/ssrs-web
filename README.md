@@ -42,7 +42,9 @@ node scripts/check-generated-artifacts.cjs
 git diff --check
 ```
 
-Keep generated screenshots, logs, builds, and downloads under ignored `artifacts/`. [CI](.github/workflows/verify.yml) runs on PR updates and cancels superseded runs. Ordinary CI uses GitHub-hosted `ubuntu-latest` for Linux/browser checks and GitHub-hosted Windows for compatibility checks, admitting only trusted same-repository pull requests. The hosted Windows job checks the consumer contract, release packaging, deployment compatibility and workflow syntax against the pinned toolkit. It uses synthetic fixtures. Run `actionlint` from the repository root to check GitHub Actions syntax locally.
+Keep generated screenshots, logs, builds, and downloads under ignored `artifacts/`. [CI](.github/workflows/verify.yml) runs on PR updates and cancels superseded runs. Ordinary CI uses GitHub-hosted `ubuntu-latest` for Linux/browser checks and GitHub-hosted Windows for compatibility checks, admitting only trusted same-repository pull requests. After Chromium setup succeeds, each independent browser suite runs even if an earlier suite fails. The hosted Windows job checks the consumer contract, release packaging, deployment compatibility and workflow syntax against the pinned toolkit. Run `actionlint` from the repository root to check GitHub Actions syntax locally.
+
+Windows CI also starts a private SQL Server Express LocalDB instance with the runner's Windows identity. Both subscription SQL suites create GUID-named fixture databases. CI compares each suite's discovered cases, including data rows, to its passing TRX results and retains both files. After the Release build, run `./scripts/Test-SubscriptionSql.ps1` to require the same coverage against a local default SQL Server where your Windows account is a SQL sysadmin. Ordinary `dotnet test` reports unavailable SQL fixtures as inconclusive.
 
 To reproduce the Windows contract checks, check out the exact revision in the consumer configuration and set `$toolkit` to that checkout. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json)
 

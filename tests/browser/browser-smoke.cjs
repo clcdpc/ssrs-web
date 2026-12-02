@@ -10,6 +10,18 @@ const { chromium } = require("playwright");
     const baseURL = process.env.PORTAL_BASE_URL || "https://localhost:7443";
     const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, acceptDownloads: true });
     const page = await context.newPage();
+    const suite = process.env.PORTAL_BROWSER_SUITE || "full";
+    console.log("Browser suite:", suite);
+    let crashed = false, contextClosed = false;
+    page.on("crash", () => { crashed = true; });
+    context.on("close", () => { contextClosed = true; });
+    const recentResponses = [];
+    page.on("response", response => {
+        if (response.request().isNavigationRequest() || response.status() >= 400) {
+            recentResponses.push([response.status(), new URL(response.url()).pathname]);
+            if (recentResponses.length > 12) { recentResponses.shift(); }
+        }
+    });
     const requests = [];
     const failures = [];
     const AxeBuilder = require("@axe-core/playwright").default;
@@ -390,10 +402,15 @@ const { chromium } = require("playwright");
         assert.deepEqual(failures, []);
         console.log(JSON.stringify({ result: "PASS", ...dateEvidence, ...inputEvidence, ...multiEvidence, ...singleEvidence, ...sizingEvidence, ...workspaceEvidence, ...layoutEvidence, ...brandingEvidence, ...breadcrumbEvidence, ...expansionEvidence, ...reportLayoutEvidence, ...linksEvidence, axeScans, compactCatalog: true, automaticFolder: true, explicitRoot: true, globalSearch: true, defaultSelections: true, clearedDefaults: true, cascades: true, selectedLabels: true, displayedExecutionValues: true, catalogAndDefaultsAxe: true, keyboard4192: true, completeChoiceDOM: true, choicePerformance, pages: 2, resources: 2, exports: 4, crossUserDenied: true, cancelledSessionDenied: true, mobile: true, reportScriptExecution: false, diagnosticTextOnly: true, diagnosticAxe: true, remoteRequests: 0, axe }, null, 2));
     } catch (error) {
-        await page.screenshot({ path: "artifacts/browser/failure.png", fullPage: true });
+        console.error("Browser failure before cleanup:", error, {
+            connected: browser.isConnected(), contextClosed, pageClosed: page.isClosed(), crashed, recentResponses
+        });
+        if (!page.isClosed()) {
+            await page.screenshot({ path: "artifacts/browser/failure-" + suite.replace(/[^a-z0-9-]/gi, "_") + ".png", fullPage: true, timeout: 5000 })
+                .catch(e => console.error("Failure screenshot unavailable:", e.message));
+        }
         throw error;
     } finally {
-        await context.close();
-        await browser.close();
+        try { await context.close(); } finally { await browser.close(); }
     }
 })().catch(error => { console.error(error); process.exitCode = 1; });

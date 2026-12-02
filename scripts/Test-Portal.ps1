@@ -19,6 +19,17 @@ foreach ($variable in @('ASPNETCORE_ENVIRONMENT', 'DOTNET_ENVIRONMENT', 'PORTAL_
 }
 $runDirectory = $null; $stdoutPath = $null; $stderrPath = $null
 $ready = $false
+function Write-BrowserHostState([string]$stage) {
+    $processState = if ($server.HasExited) { "exited with code $($server.ExitCode)" } else { 'running' }
+    @(
+        "$stage - portal PID $($server.Id) $processState"
+        if ($IsLinux) {
+            (Select-String -Path /proc/meminfo -Pattern '^(MemAvailable|SwapFree):').Line
+            (Select-String -Path /proc/vmstat -Pattern '^oom_kill ').Line
+            Get-Content -LiteralPath /sys/fs/cgroup/memory.events -ErrorAction SilentlyContinue
+        }
+    ) | Tee-Object -FilePath (Join-Path $runDirectory 'host.log') -Append | Write-Host
+}
 Push-Location $taskWorkspace
 try {
     $env:ASPNETCORE_ENVIRONMENT = 'Development'
@@ -99,8 +110,12 @@ try {
             Start-Sleep -Milliseconds 200
         }
         if (!$ready) { throw 'Synthetic portal did not become ready before the readiness timeout.' }
+        Write-BrowserHostState 'Before browser checks'
         npm run test:browser 2>&1 | Tee-Object -FilePath (Join-Path $runDirectory 'browser.log')
         if ($LASTEXITCODE -ne 0) { throw "Browser assertions/runtime checks failed; see $runDirectory/browser.log." }
+    } catch {
+        if ($serverStarted) { Write-BrowserHostState 'Failure before cleanup' }
+        throw
     } finally {
         try {
             if ($serverStarted -and !$server.HasExited) {

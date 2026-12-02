@@ -13,28 +13,20 @@ namespace SsrsPortal.SubscriptionTests;
 [TestClass]
 public sealed class SqlSubscriptionStartupTests
 {
-    private const string Admin = "Server=localhost;Database=master;Integrated Security=true;Encrypt=true;TrustServerCertificate=true;Connect Timeout=2;Pooling=false";
     private string database = "";
     private string connectionString = "";
 
     [ClassInitialize]
-    public static async Task Available(TestContext context)
-    {
-        if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("Real SQL startup qualification requires a local Windows SQL Server administrator."); }
-        await using var db = new SqlConnection(Admin);
-        try { await db.OpenAsync(); }
-        catch (SqlException) { Assert.Inconclusive("Local SQL Server unavailable; run on the SQL qualification host."); }
-        if (await db.ExecuteScalarAsync<int>("SELECT IS_SRVROLEMEMBER('sysadmin');") != 1)
-        { Assert.Inconclusive("SQL startup fixture requires isolated database create/drop permission."); }
-    }
+    public static Task Available(TestContext context) => SqlSubscriptionFixture.CheckAvailableAsync();
 
     [TestInitialize]
     public async Task CreateDatabase()
     {
-        database = "SsrsWeb_StartupTests_" + Guid.NewGuid().ToString("N");
-        await using var db = new SqlConnection(Admin);
-        await db.ExecuteAsync($"CREATE DATABASE [{database}];");
-        connectionString = new SqlConnectionStringBuilder(Admin) { InitialCatalog = database }.ConnectionString;
+        var name = "SsrsWeb_StartupTests_" + Guid.NewGuid().ToString("N");
+        await using var db = new SqlConnection(SqlSubscriptionFixture.Admin);
+        await db.ExecuteAsync($"CREATE DATABASE [{name}];");
+        database = name;
+        connectionString = new SqlConnectionStringBuilder(SqlSubscriptionFixture.Admin) { InitialCatalog = database }.ConnectionString;
     }
 
     [TestCleanup]
@@ -44,7 +36,7 @@ public sealed class SqlSubscriptionStartupTests
         if (database.Length == 0) { return; }
         if (!Regex.IsMatch(database, @"^SsrsWeb_StartupTests_[a-f0-9]{32}$")) { throw new InvalidOperationException("Unexpected test database."); }
         SqlConnection.ClearAllPools();
-        await using var db = new SqlConnection(Admin);
+        await using var db = new SqlConnection(SqlSubscriptionFixture.Admin);
         await db.ExecuteAsync($"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}];");
     }
 
