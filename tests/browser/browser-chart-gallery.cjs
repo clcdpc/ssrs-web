@@ -8,18 +8,49 @@ module.exports = async ({ page, context, lines }) => {
     await inputsReady();
     await selectSingle("Behavior", "Chart gallery");
     const responses = new Map();
+    const posts = [];
+    const trackPost = request => { if (request.method() === "POST") { posts.push(new URL(request.url()).pathname); } };
+    const runs = () => posts.filter(path => path.endsWith("/run")).length;
+    const mutations = () => posts.filter(path => /\/(page|toggle)\/|\/synchronize$/.test(path));
+    const run = page.getByRole("button", { name: "View report", exact: true });
+    const reload = page.getByRole("button", { name: "Reload report output", exact: true });
+    const displayed = () => page.locator("#report-frame").getAttribute("src");
+    const status = message => page.waitForFunction(text => document.querySelector("#status").textContent === text, message);
+    const imageFailed = async () => {
+        await page.getByRole("alert").filter({ hasText: "A report image could not be displayed." }).waitFor();
+        assert.equal(await page.getByRole("alert").getAttribute("aria-live"), "assertive");
+        assert.equal(await reload.isEnabled(), true);
+        assert.equal(await page.locator(".frame-staging").count(), 0);
+    };
+    const streamPath = "**/executions/*/streams/*";
+    const failImage = (status, body = "") => page.route(streamPath, route =>
+        route.fulfill({ status, contentType: "image/png", body }), { times: 1 });
     const record = response => {
         if (response.url().includes("/streams/")) { responses.set(response.url(), response); }
     };
     page.on("response", record);
+    page.on("request", trackPost);
     try {
-        await page.getByRole("button", { name: "View report", exact: true }).click();
+        await failImage(502);
+        await run.click();
         console.log("WAIT_FOR_CHARTS");
         assert.equal((await lines.next()).value, "CHARTS_QUEUED");
         const catalog = await context.request.get("/api/catalog");
         assert.equal(catalog.status(), 200);
         assert.ok((await catalog.json()).some(entry => entry.name === "Expandable Groups"));
+        assert.equal(await page.locator("#viewer").isHidden(), true);
+        assert.equal(await page.locator(".frame-staging").getAttribute("aria-hidden"), "true");
         console.log("RELEASE_CHARTS");
+        await imageFailed();
+        for (const [code, body] of [[404, ""], [200, Buffer.from("89504e470d0a1a0a", "hex")]]) {
+            await failImage(code, body);
+            await reload.click();
+            await imageFailed();
+            assert.equal(await displayed(), null);
+        }
+        await reload.click();
+        await status("Report loaded.");
+        assert.equal(runs(), 1);
         const charts = page.frameLocator("#report-frame").locator("img");
         await charts.nth(15).waitFor({ state: "attached" });
         const urls = await charts.evaluateAll(async images => {
@@ -33,9 +64,119 @@ module.exports = async ({ page, context, lines }) => {
             assert.equal(responses.get(url)?.status(), 200);
             assert.equal(responses.get(url).headers()["content-type"], "image/png");
         }
+        const previous = await displayed();
+        await failImage(502);
+        await run.click();
+        await imageFailed();
+        assert.equal(await displayed(), previous);
+        assert.equal(await page.locator("#pdf").getAttribute("aria-disabled"), "false");
+        await reload.click();
+        await status("Report loaded.");
+        const replacement = await displayed();
+        assert.notEqual(replacement, previous);
+        assert.equal(runs(), 2);
+        assert.equal((await context.request.get(previous)).status(), 404);
+
+        const group = page.frameLocator("#report-frame").getByRole("button", { name: /report group: Library$/ });
+        const stale = async oldView => {
+            await imageFailed();
+            assert.equal(await displayed(), oldView);
+            assert.equal(await page.locator("#report-frame").getAttribute("data-stale"), "true");
+            assert.equal(await page.locator("#pdf").getAttribute("href"), null);
+            assert.equal(await group.getAttribute("aria-disabled"), "true");
+            assert.equal(await page.locator("#next").isDisabled(), true);
+        };
+        const retryPublishedPage = async () => {
+            const before = mutations();
+            await reload.click();
+            await status("Report output synchronized.");
+            assert.deepEqual(mutations(), before);
+            assert.equal(await reload.isHidden(), true);
+        };
+        await failImage(404);
+        await page.locator("#next").click();
+        await stale(replacement);
+        await retryPublishedPage();
+        assert.match(await page.locator("#page-label").textContent(), /^Page 2/);
+        const pageTwo = await displayed();
+        await failImage(502);
+        await group.click();
+        await stale(pageTwo);
+        await retryPublishedPage();
+        assert.equal(await group.getAttribute("aria-expanded"), "true");
+        assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 1);
+
+        // A lost mutation reply needs one synchronize. If its charts fail, retry that published revision.
+        await page.route("**/toggle/*", async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+        await group.click();
+        await reload.waitFor();
+        await failImage(502);
+        await reload.click();
+        await imageFailed();
+        await retryPublishedPage();
+        assert.equal(await group.getAttribute("aria-expanded"), "false");
+        assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 2);
+        assert.equal(mutations().filter(path => path.endsWith("/synchronize")).length, 1);
+
+        const restored = await displayed();
+        await failImage(404);
+        await page.reload();
+        await imageFailed();
+        assert.equal(await page.locator("#viewer").isHidden(), true);
+        await reload.click();
+        await status("Report loaded.");
+        assert.equal(await displayed(), restored);
+        assert.equal(runs(), 2);
+
+        // Hold one real response while Cancel removes the staged frame and the pending session.
+        let resume;
+        const held = new Promise(resolve => { resume = resolve; });
+        const requested = page.waitForRequest(request => request.url().includes("/streams/"));
+        await page.route(streamPath, async route => { await held; await route.continue().catch(() => {}); }, { times: 1 });
+        try {
+            await run.click();
+            await requested;
+            const pendingUrl = await page.locator(".frame-staging").getAttribute("src");
+            await page.getByRole("button", { name: "Cancel request" }).click();
+            await status("Request cancelled. Select View report to try again.");
+            assert.equal(await displayed(), restored);
+            assert.equal((await context.request.get(pendingUrl)).status(), 404);
+            assert.equal(await page.locator(".frame-staging").count(), 0);
+        } finally { resume(); }
+
+        // Let the old frame's decoder resolve only after a newer run has been displayed.
+        const decoding = Promise.withResolvers();
+        const releaseStream = Promise.withResolvers();
+        await page.route(streamPath, async route => {
+            decoding.resolve(); await releaseStream.promise; await route.continue();
+        }, { times: 1 });
+        await page.locator("#first").click();
+        await decoding.promise;
+        await page.locator(".frame-staging").evaluate(frame => {
+            const gate = Promise.withResolvers();
+            const prototype = frame.contentWindow.HTMLImageElement.prototype;
+            const decode = prototype.decode;
+            prototype.decode = async function () {
+                await decode.call(this);
+                window.oldChartDecoding = true;
+                await gate.promise;
+            };
+            window.finishOldCharts = gate.resolve;
+        });
+        releaseStream.resolve();
+        await page.waitForFunction(() => window.oldChartDecoding);
+        await run.click();
+        await status("Report loaded.");
+        const newest = await displayed();
+        assert.notEqual(newest, restored);
+        await page.evaluate(() => { window.finishOldCharts(); });
+        assert.equal(await displayed(), newest);
+        assert.equal(await page.locator(".frame-staging").count(), 0);
+        assert.equal(await page.locator("#status").getAttribute("aria-live"), "polite");
         await page.getByRole("button", { name: "Close", exact: true }).click();
         await page.waitForURL(/\/\?folder=/);
     } finally {
         page.off("response", record);
+        page.off("request", trackPost);
     }
 };

@@ -318,9 +318,6 @@ public sealed class ToggleExecutionTests
         {
             var s = lease.Session; var html = s.Html; var bytes = s.Bytes;
             Assert.Equal(3, s.ToggleActions.Count);
-            var expected = 4096L + System.Text.Encoding.UTF8.GetByteCount(s.Html) + s.Streams.Sum(p => 128L + System.Text.Encoding.UTF8.GetByteCount(p.Value)) +
-                s.ToggleActions.Sum(p => 256L + 2L * p.Value.Length) + JsonSerializer.SerializeToUtf8Bytes(s.Input).LongLength;
-            Assert.Equal(expected, bytes);
             if (limit == "session") { h.Options.MaxSessionBytes = bytes; }
             if (limit == "aggregate") { h.Options.MaxAggregateSessionBytes = h.Sessions.Snapshot().Bytes; }
             if (limit == "actions") { h.Options.MaxToggleActions = 3; }

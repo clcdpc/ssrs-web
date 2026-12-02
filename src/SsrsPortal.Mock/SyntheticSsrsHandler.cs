@@ -569,7 +569,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             if (e.Values.GetValueOrDefault("behavior")?.FirstOrDefault() == "charts")
             {
                 streamNames = ChartNames(e);
-                html = $"<h2>Page {section}</h2>" + string.Concat(streamNames.Select(name =>
+                html += string.Concat(streamNames.Select(name =>
                     $"<img alt='{name}' src='https://synthetic.invalid/ReportServer?{Uri.EscapeDataString(Expandable)}&amp;rs:SessionID={id}&amp;rs:Format=HTML5&amp;rs:ImageID={name}'/>"));
             }
             ownerMark += " Visibility: " + string.Join(';', e.Expanded.Order(StringComparer.Ordinal));

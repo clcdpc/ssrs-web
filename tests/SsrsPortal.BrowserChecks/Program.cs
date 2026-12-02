@@ -34,6 +34,7 @@ internal static class BrowserCheckRunner
             // branding and wide PNG in the successful cold-start scenario.
             var configuration = mode == "valid" ? new Dictionary<string, string?>
             {
+                ["Portal:MaxSessionBytes"] = "65536",
                 ["Subscriptions:Enabled"] = "true", ["Subscriptions:ConnectionString"] = "Server=localhost;Database=SsrsWeb;Integrated Security=true;Encrypt=true",
                 ["Subscriptions:PortalBaseUrl"] = "https://localhost", ["Subscriptions:From"] = "reports@example.invalid", ["Subscriptions:PostmarkServerToken"] = "synthetic-only"
             } : null;

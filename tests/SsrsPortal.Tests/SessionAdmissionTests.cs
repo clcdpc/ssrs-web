@@ -51,6 +51,87 @@ public sealed class SessionAdmissionTests
     }
 
     [Fact]
+    public async Task RetainedPagesChargeUtf16AndRespectBothExactBudgetBoundaries()
+    {
+        using var h = new Harness();
+        var report = await h.Report();
+        var source = h.Sessions.Reserve("owner", report);
+        var baseBytes = source.Bytes;
+        var ascii = new string('x', 1_048_576);
+        var exact = baseBytes + 2L * ascii.Length;
+        h.Options.MaxSessionBytes = exact;
+        h.Sessions.SetPage(source, ascii, [], 1, 2);
+        Assert.Equal((1, exact), h.Sessions.Snapshot());
+        var pending = h.Sessions.Reserve("owner", report, source.Token);
+        using (var lease = await h.Sessions.AcquireAsync(pending.Token, "owner", default))
+        {
+            var total = 2 * exact + h.Options.WorkingSpaceBytes;
+            h.Options.MaxAggregateSessionBytes = total;
+            foreach (var html in new[] { ascii, new string('漢', ascii.Length), string.Concat(Enumerable.Repeat("🍎", ascii.Length / 2)) })
+            {
+                h.Sessions.SetPage(pending, html, [], 2, 2);
+                Assert.Equal((2, total), h.Sessions.Snapshot());
+            }
+            var revision = pending.Revision;
+            h.Options.MaxAggregateSessionBytes--;
+            Assert.Equal("limit", Assert.Throws<PortalException>(() => h.Sessions.SetPage(pending, ascii, [], 1, 2)).Code);
+            h.Options.MaxAggregateSessionBytes++;
+            h.Options.MaxSessionBytes--;
+            Assert.Equal("limit", Assert.Throws<PortalException>(() => h.Sessions.SetPage(pending, ascii, [], 1, 2)).Code);
+            Assert.Equal(revision, pending.Revision);
+            Assert.Equal(2, pending.Page);
+            Assert.Equal((2, total), h.Sessions.Snapshot());
+        }
+        h.Sessions.Commit(pending.Token, "owner");
+        Assert.Equal((1, exact), h.Sessions.Snapshot());
+        Assert.True(h.Sessions.Cancel(pending.Token, "owner"));
+        Assert.Equal((0, 0L), h.Sessions.Snapshot());
+    }
+
+    [Fact]
+    public async Task ReservationsChargeRetainedInputsAndBothSidesOfPageMappings()
+    {
+        using var h = new Harness();
+        var report = await h.Report();
+        var text = new string('a', 16_384);
+        var input = new ParameterInput(new() { [text] = [text, null, ""] }, Changed: [text], Defaulted: [text]);
+        var empty = h.Sessions.Reserve("other", report);
+        var session = h.Sessions.Reserve("owner", report, input: input);
+        var inputBytes = session.Bytes;
+        Assert.True(inputBytes >= empty.Bytes + 4 * 2L * text.Length);
+        h.Options.MaxSessionBytes = inputBytes - 1;
+        Assert.Equal("limit", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, input: input)).Code);
+        var before = h.Sessions.Snapshot();
+        var key = SessionStore.RandomToken();
+        var toggle = new string('t', 256);
+        var mappingBytes = 2 * 128L + 2L * (2 * key.Length + text.Length + toggle.Length);
+        h.Options.MaxSessionBytes = inputBytes + mappingBytes + 2;
+        h.Sessions.SetPage(session, "x", new() { [key] = text }, 1, 1, new() { [key] = toggle });
+        Assert.Equal(before.Bytes + mappingBytes + 2, h.Sessions.Snapshot().Bytes);
+        h.Sessions.SetPage(session, "x", [], 1, 1);
+        Assert.Equal(before.Bytes + 2, h.Sessions.Snapshot().Bytes);
+        h.Sessions.CancelOwner("owner");
+        Assert.Equal((1, empty.Bytes), h.Sessions.Snapshot());
+    }
+
+    [Fact]
+    public async Task SmallReportFitsMinimumSessionAndAggregateBudget()
+    {
+        using var h = new Harness();
+        Assert.Equal(32 * MiB, h.Options.MaxSessionBytes);
+        h.Options.MaxSessionBytes = 65_536;
+        h.Options.MaxAggregateSessionBytes = h.Options.MaxSessionBytes + h.Options.WorkingSpaceBytes - 1;
+        Assert.Contains("MaxAggregateSessionBytes", Assert.Throws<InvalidOperationException>(() => h.Options.Validate(true)).Message);
+        h.Options.MaxAggregateSessionBytes++;
+        h.Options.Validate(true);
+        var run = await h.Execution.RunAsync("owner", (await h.Report()).Id, Harness.Inputs(), default);
+        using var lease = await h.Sessions.AcquireAsync(run.Token, "owner", default);
+        Assert.Contains("Page 1", lease.Session.Html);
+        Assert.InRange(lease.Session.Bytes, 4097, 65_536);
+        Assert.True(h.Sessions.Snapshot().Bytes <= h.Options.MaxAggregateSessionBytes);
+    }
+
+    [Fact]
     public async Task ChartWaitersUseOneSessionAndLeaveAllOtherExecutionSlotsAvailable()
     {
         using var h = new Harness(o => o.MaxStreams = 16);
