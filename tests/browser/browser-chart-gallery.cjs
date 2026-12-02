@@ -21,6 +21,11 @@ module.exports = async ({ page, context, lines }) => {
     const failViewerDocument = () => page.route(viewerPath, route => route.fulfill({
         status: 502, contentType: "text/html", body: "<h1>Temporary gateway failure</h1>"
     }), { times: 1 });
+    const failViewerCapacity = () => page.route(viewerPath, route => route.fulfill({
+        status: 429, json: { code: "capacity", message: "The report service is busy. Cancel an open report or try again shortly." }
+    }), { times: 1 });
+    const viewerCapacityResponse = () => page.waitForResponse(response =>
+        response.url().includes("/viewer?revision=") && response.status() === 429);
     let nextStream;
     const stageStream = async respond => {
         const active = await (await page.locator("#report-frame").elementHandle()).contentFrame();
@@ -50,6 +55,7 @@ module.exports = async ({ page, context, lines }) => {
         assert.equal(nextStream, null, "The staged frame must request the injected image response.");
     };
     const viewerDocumentFailed = () => outputFailed(/The report output could not be loaded\. Select Reload report output to try again\./);
+    const viewerCapacityFailed = () => outputFailed(/The report service is busy\..*Select Reload report output to try again\./);
     const record = response => {
         if (response.url().includes("/streams/")) { responses.set(response.url(), response); }
     };
@@ -57,12 +63,9 @@ module.exports = async ({ page, context, lines }) => {
     page.on("request", trackPost);
     await page.route(streamPath, interceptStream);
     try {
-        await failViewerDocument();
-        const [failedView] = await Promise.all([
-            page.waitForResponse(response => response.url().includes("/viewer?revision=") && response.status() === 502),
-            run.click()
-        ]);
-        await viewerDocumentFailed();
+        await failViewerCapacity();
+        const [failedView] = await Promise.all([viewerCapacityResponse(), run.click()]);
+        await viewerCapacityFailed();
         assert.equal(await displayed(), null);
 
         await failImage(502);
@@ -113,8 +116,8 @@ module.exports = async ({ page, context, lines }) => {
         assert.equal((await context.request.get(previous)).status(), 404);
 
         const group = page.frameLocator("#report-frame").getByRole("button", { name: /report group: Library$/ });
-        const stale = async oldView => {
-            await imageFailed();
+        const stale = async (oldView, failure = imageFailed) => {
+            await failure();
             assert.equal(await displayed(), oldView);
             assert.equal(await page.locator("#report-frame").getAttribute("data-stale"), "true");
             assert.equal(await page.locator("#pdf").getAttribute("href"), null);
@@ -134,14 +137,21 @@ module.exports = async ({ page, context, lines }) => {
         await retryPublishedPage();
         assert.match(await page.locator("#page-label").textContent(), /^Page 2/);
         const pageTwo = await displayed();
-        await failImage(502);
-        const [toggleResponse] = await Promise.all([
+        await failViewerCapacity();
+        const [toggleResponse, blockedView] = await Promise.all([
             page.waitForResponse(response => response.url().includes("/toggle/")),
+            viewerCapacityResponse(),
             group.press("Enter")
         ]);
         assert.equal(toggleResponse.status(), 200);
+        const { viewerUrl } = await toggleResponse.json();
+        assert.equal(blockedView.url(), new URL(viewerUrl, page.url()).href);
+        await stale(pageTwo, viewerCapacityFailed);
+        await failImage(502);
+        await reload.click();
         await stale(pageTwo);
         await retryPublishedPage();
+        assert.equal(await displayed(), viewerUrl);
         assert.equal(await group.getAttribute("aria-expanded"), "true");
         assert.equal(mutations().filter(path => path.includes("/toggle/")).length, 1);
 

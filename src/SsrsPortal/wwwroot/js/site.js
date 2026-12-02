@@ -325,9 +325,10 @@
                 if (error) { frame.remove(); reject(error); } else { resolve(frame); }
             };
             const aborted = () => finish(new DOMException("Cancelled", "AbortError"));
-            const loadFailed = (message = "The report output could not be loaded.") => {
+            const loadFailed = (message = "The report output could not be loaded.", diagnostics) => {
                 const error = new Error(message + " Select Reload report output to try again.");
                 error.code = "view-load";
+                error.diagnostics = diagnostics;
                 finish(error);
             };
             frame.onload = async () => {
@@ -338,7 +339,9 @@
                         let problem;
                         try { problem = JSON.parse(doc?.body.textContent); } catch { /* Use the safe fallback. */ }
                         if (typeof problem?.code !== "string" || !problem.code) { loadFailed(); return; }
-                        const error = new Error((problem.message || "The report output could not be loaded.") + (problem.trace ? " Reference: " + problem.trace : ""));
+                        const message = (problem.message || "The report output could not be loaded.") + (problem.trace ? " Reference: " + problem.trace : "");
+                        if (problem.code === "capacity") { loadFailed(message, problem.diagnostics); return; }
+                        const error = new Error(message);
                         error.code = problem.code;
                         error.diagnostics = problem.diagnostics;
                         finish(error);
