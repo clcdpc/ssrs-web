@@ -248,7 +248,7 @@ builder.Services.AddSingleton<ExecutionService>();
 builder.Services.AddHostedService<SessionReaper>();
 builder.Services.AddSingleton<ICatalogSnapshotProvider, SqlCatalogSnapshotProvider>();
 builder.Services.AddHostedService<CatalogMonitor>();
-builder.AddSubscriptions(portal);
+builder.AddSubscriptions(portal, settings.Subscriptions);
 await using var app = builder.Build();
 startupBuilder = null; // The built host now owns and disposes configuration/providers.
 fileLogging.ObserveLifetime(app);

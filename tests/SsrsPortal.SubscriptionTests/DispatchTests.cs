@@ -55,7 +55,7 @@ public sealed class DispatchTests
         var id = (Guid)first.Args[0];
         var claim = (Guid)first.Args[1];
         var delivery = new SyntheticSubscriptionDelivery { Outcome = "TransientRejected" };
-        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = SubscriptionTests.Worker(h, store, SubscriptionTests.Runner(h, options), delivery, options);
         await worker.ExecuteAsync(id, claim, default);
         await worker.ExecuteAsync(id, claim, default);
         Assert.AreEqual(1, delivery.Sent.Count);
@@ -87,7 +87,7 @@ public sealed class DispatchTests
         Assert.AreNotEqual(jobs.Requests[0].Args[1], jobs.Requests[3].Args[1]);
 
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = SubscriptionTests.Worker(h, store, SubscriptionTests.Runner(h, options), delivery, options);
         var ambiguous = jobs.Requests[1];
         await worker.ExecuteAsync((Guid)ambiguous.Args[0], (Guid)ambiguous.Args[1], default);
         Assert.AreEqual(1, delivery.Sent.Count);

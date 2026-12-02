@@ -202,7 +202,9 @@ All authorized staff share this catalog and may attempt unblocked reports availa
 
 Role/tenant checks run at sign-in, every cookie validation and endpoint authorization. Invalid protected tickets are rejected/deleted and their owner's executions cancelled. Cookies expire after 30 minutes without sliding renewal.
 
-Roles are a sign-in snapshot. Directory changes take effect at a new Entra sign-in; existing cookies may last until expiry. There is no live directory lookup or continuous role-revocation service. Recycle clears executions, but retained keys preserve cookies. Removing a tenant from configuration denies its existing cookies after recycle. App sign-out deletes that browser's cookie and cancels its owner's executions.
+Roles are a sign-in snapshot. Directory changes take effect at a new Entra sign-in; existing cookies may last until expiry. There is no live directory lookup or continuous role-revocation service. Recycle clears executions, but retained keys preserve cookies. Processes started with a tenant removed from the allowlist reject its existing cookies. App sign-out deletes that browser's cookie and cancels its owner's executions.
+
+For tenant removal on hosts that run subscriptions, stop or drain workers using the previous allowlist, including overlapping IIS workers. [Subscription revocation procedure](subscriptions.md#revocation-and-inspection)
 
 ### Live Entra acceptance
 

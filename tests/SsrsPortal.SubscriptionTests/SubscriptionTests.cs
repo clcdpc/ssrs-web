@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SsrsPortal.Core;
 using SsrsPortal.Mock;
+using SsrsPortal.Security;
 using SsrsPortal.Services;
 using SsrsPortal.Subscriptions;
 using SsrsPortal.Tests;
@@ -20,12 +21,16 @@ public sealed class SubscriptionTests
     internal static SubscriptionDefinition Definition(string delivery = "both", string format = "pdf") => new("Morning circulation", SyntheticSsrsHandler.BranchDates,
         new(["staff@example.invalid"], ["copy@example.invalid"], ["blind@example.invalid"]), delivery, format,
         new("once", new DateTime(2026, 10, 9, 8, 0, 0)), []);
-    internal static PortalFactory Factory() => new(new()
+    internal static PortalFactory Factory(Action<IServiceCollection>? configureServices = null) => new(new()
     {
         ["Subscriptions:Enabled"] = "true", ["Subscriptions:ConnectionString"] = Options.ConnectionString,
         ["Subscriptions:PortalBaseUrl"] = Options.PortalBaseUrl, ["Subscriptions:From"] = Options.From, ["Subscriptions:PostmarkServerToken"] = "synthetic-only"
-    });
+    }, configureServices: configureServices);
     internal static SubscriptionReportRunner Runner(Harness h, SubscriptionOptions? options = null) => new(h.Catalog, h.Parameters, h.Soap, options ?? Options, h.Options);
+    internal static SubscriptionWorker Worker(Harness h, ISubscriptionStore store, ISubscriptionReportRunner runner,
+        ISubscriptionDelivery delivery, SubscriptionOptions options, EntraOptions? entra = null) =>
+        new(store, runner, delivery, options, entra ?? new() { AllowedTenantIds = [Owner.TenantId.ToString("D")] },
+            h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
     internal static async Task<Guid> Queue(ISubscriptionStore store, SubscriptionOwner owner, SubscriptionView view, DateTimeOffset now)
     {
         var row = (await store.GetAsync(view.Id, owner, default))!;
@@ -173,7 +178,7 @@ public sealed class SubscriptionTests
         var view = await service.CreateAsync(Owner, Definition(), default);
         var id = await Queue(store, Owner, view, h.Clock.GetUtcNow());
         var delivery = new SyntheticSubscriptionDelivery { Outcome = outcome };
-        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = Worker(h, store, runner, delivery, options);
         for (var i = 0; i < 5; i++)
         {
             await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => worker.ExecuteAsync(id, default)));
@@ -200,7 +205,7 @@ public sealed class SubscriptionTests
         var claim = (await store.ClaimWorkAsync(occurrence, occurrence.AddHours(1), default)).Single();
         var delivery = new SyntheticSubscriptionDelivery();
         options.MaxRecipients = 2;
-        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = Worker(h, store, runner, delivery, options);
         var calls = h.Mock.Observations.Length;
         await worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, default);
         await worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, default);
@@ -238,7 +243,7 @@ public sealed class SubscriptionTests
         row.DefinitionJson = SubscriptionJson.Write(raw);
         await store.SaveAsync(row, saved.Revision, default);
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = Worker(h, store, runner, delivery, options);
         await worker.ExecuteAsync(await Queue(store, Owner, saved, h.Clock.GetUtcNow()), default);
         var sent = delivery.Sent.Single().Definition.Recipients;
         CollectionAssert.AreEqual(saved.Definition.Recipients.To, sent.To);
@@ -322,7 +327,7 @@ public sealed class SubscriptionTests
         using var h = new Harness(); var options = Options; var store = new SyntheticSubscriptionStore(options); var runner = Runner(h);
         var service = new SubscriptionService(store, runner, options, h.Clock, h.Catalog, h.Parameters);
         var view = await service.CreateAsync(Owner, Definition(), default); var id = await Queue(store, Owner, view, h.Clock.GetUtcNow());
-        var delivery = new SyntheticSubscriptionDelivery(); var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var delivery = new SyntheticSubscriptionDelivery(); var worker = Worker(h, store, runner, delivery, options);
         h.Mock.Failure = MockFailure.Unavailable; h.Mock.FailOperation = "Render";
         await worker.ExecuteAsync(id, default); Assert.AreEqual(0, delivery.Sent.Count);
         var failed = (await store.HistoryAsync(view.Id, Owner, default)).Single(); Assert.AreEqual("Pending", failed.Status); Assert.IsNull(failed.SendStartedUtc);

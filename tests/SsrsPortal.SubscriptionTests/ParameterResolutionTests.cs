@@ -1,6 +1,5 @@
 using System.Text;
 using System.Xml.Linq;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SsrsPortal.Mock;
 using SsrsPortal.Subscriptions;
@@ -70,7 +69,7 @@ public sealed class ParameterResolutionTests
         StringAssert.Contains(edit.Message, "attachment only or fewer inputs");
         await Assert.ThrowsAsync<SubscriptionValidationException>(() => service.CreateAsync(owner, definition, default));
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, runner, delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = SubscriptionTests.Worker(h, store, runner, delivery, options);
         await worker.ExecuteAsync(id, default);
         var failed = (await store.HistoryAsync(saved.Id, owner, default)).Single();
         Assert.AreEqual("validation", failed.Diagnostic);

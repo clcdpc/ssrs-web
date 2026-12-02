@@ -1,6 +1,7 @@
 using Hangfire;
 using Microsoft.Data.SqlClient;
 using SsrsPortal.Core;
+using SsrsPortal.Security;
 using SsrsPortal.Services;
 
 namespace SsrsPortal.Subscriptions;
@@ -54,7 +55,7 @@ public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackground
 }
 
 public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionReportRunner reports, ISubscriptionDelivery delivery,
-    SubscriptionOptions options, TimeProvider time, CatalogService catalog, ILogger<SubscriptionWorker> logger)
+    SubscriptionOptions options, EntraOptions entra, TimeProvider time, CatalogService catalog, ILogger<SubscriptionWorker> logger)
 {
     [Queue("subscriptions")]
     [AutomaticRetry(Attempts = 0)]
@@ -77,11 +78,13 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             timeout.CancelAfter(TimeSpan.FromSeconds(options.ExecutionSeconds));
+            RequireAuthorizedTenant();
             var definition = lease.Subscription.Definition;
             definition = definition with { Recipients = definition.Recipients.Normalize(options.MaxRecipients) };
             var report = await reports.PrepareAsync(definition, timeout.Token);
             // Current catalog access and owner/definition state must survive rendering.
             await catalog.ResolvePathAsync(definition.ReportPath, timeout.Token);
+            RequireAuthorizedTenant();
             if (!await lease.BeginSendAsync(time.GetUtcNow(), timeout.Token))
             { await Finish("Skipped", "changed-before-delivery"); return; }
             boundary = true;
@@ -110,6 +113,13 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
                     SubscriptionValidationException validation => validation.Code,
                     _ => "pre-delivery-failure"
                 });
+            }
+        }
+        void RequireAuthorizedTenant()
+        {
+            if (!entra.AllowsTenant(lease.Subscription.TenantId))
+            {
+                throw new SubscriptionValidationException("The subscription owner's tenant is no longer authorized.", "owner-tenant-not-authorized");
             }
         }
         async Task Finish(string status, string code, string? messageId = null, DateTimeOffset? retryAt = null)

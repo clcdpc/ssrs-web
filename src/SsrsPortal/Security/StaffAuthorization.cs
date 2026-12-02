@@ -12,8 +12,7 @@ public static class StaffAuthorization
     public static bool Approved(ClaimsPrincipal? user, EntraOptions options)
     {
         if (user?.Identity is not ClaimsIdentity { IsAuthenticated: true } identity || user.Identities.Count() != 1 ||
-            !Identity(identity, out var tenant, out _) || tenant == ConsumerTenant ||
-            !options.AllowedTenantIds.Any(t => Guid.TryParseExact(t, "D", out var allowed) && allowed == tenant))
+            !Identity(identity, out var tenant, out _) || !options.AllowsTenant(tenant))
         {
             return false;
         }
@@ -49,6 +48,9 @@ public sealed class EntraOptions
     public string[] AllowedTenantIds { get; set; } = [];
     public string ClientId { get; set; } = "";
     public string ClientSecret { get; set; } = "";
+    public bool AllowsTenant(Guid tenant) => tenant != Guid.Empty && tenant != StaffAuthorization.ConsumerTenant &&
+        AllowedTenantIds.Any(t => Guid.TryParseExact(t, "D", out var allowed) && allowed == tenant);
+
     public void Validate(bool test)
     {
         if (AllowedTenantIds is not { Length: > 0 } || AllowedTenantIds.Any(t => !Guid.TryParseExact(t, "D", out var id) ||

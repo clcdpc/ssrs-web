@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SsrsPortal.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using SsrsPortal.Security;
 using SsrsPortal.Subscriptions;
 
 namespace SsrsPortal.SubscriptionTests;
@@ -251,7 +252,7 @@ public sealed class SqlSubscriptionTests
         using var h = new Harness(); h.Clock.Advance(Now - h.Clock.GetUtcNow());
         var row = await Row(); var id = await Queue(row);
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = SubscriptionTests.Worker(h, store, SubscriptionTests.Runner(h, options), delivery, options);
         var storage = new SqlServerStorage(connectionString, new SqlServerStorageOptions { PrepareSchemaIfNecessary = false, QueuePollInterval = TimeSpan.FromSeconds(1) });
         var client = new BackgroundJobClient(storage);
         string jobId;
@@ -297,7 +298,7 @@ public sealed class SqlSubscriptionTests
         var next = Now.AddMinutes(1);
         using var h = new Harness(); h.Clock.Advance(Now - h.Clock.GetUtcNow());
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var worker = SubscriptionTests.Worker(h, store, SubscriptionTests.Runner(h, options), delivery, options);
         await using (var holder = new SqlConnection(connectionString))
         {
             await holder.OpenAsync();
@@ -368,9 +369,11 @@ public sealed class SqlSubscriptionTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary(bool crossedBoundary)
+    [DataRow(false, true, "Delivered", "postmark-accepted")]
+    [DataRow(false, false, "Failed", "owner-tenant-not-authorized")]
+    [DataRow(true, true, "Unknown", "interrupted-after-send-boundary")]
+    [DataRow(true, false, "Unknown", "interrupted-after-send-boundary")]
+    public async Task ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary(bool crossedBoundary, bool tenantAllowed, string status, string diagnostic)
     {
         var row = await Row(); var id = await Queue(row);
         var expires = Now.AddMinutes(30);
@@ -394,13 +397,15 @@ public sealed class SqlSubscriptionTests
         Assert.IsTrue(recovery.Recovering);
         using var h = new Harness(); h.Clock.Advance(later - h.Clock.GetUtcNow());
         var delivery = new SyntheticSubscriptionDelivery();
-        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        var entra = new EntraOptions { AllowedTenantIds = [tenantAllowed ? owner.TenantId.ToString("D") : "00000000-0000-0000-0000-000000000004"] };
+        var worker = SubscriptionTests.Worker(h, store, SubscriptionTests.Runner(h, options), delivery, options, entra);
         await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => worker.ExecuteAsync(id, recovery.ClaimId, default)));
         await worker.ExecuteAsync(id, replacement.ClaimId, default);
         var outcome = (await store.HistoryAsync(row.Id, owner, default)).Single();
-        Assert.AreEqual(crossedBoundary ? "Unknown" : "Delivered", outcome.Status);
+        Assert.AreEqual(status, outcome.Status);
+        Assert.AreEqual(diagnostic, outcome.Diagnostic);
         Assert.AreEqual(crossedBoundary ? 1 : 2, outcome.Attempts);
-        Assert.AreEqual(crossedBoundary ? 0 : 1, delivery.Sent.Count);
+        Assert.AreEqual(status == "Delivered" ? 1 : 0, delivery.Sent.Count);
         Assert.IsEmpty(await store.ClaimWorkAsync(later, later.AddHours(1), default));
     }
 

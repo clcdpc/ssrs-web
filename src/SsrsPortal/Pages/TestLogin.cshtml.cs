@@ -55,7 +55,7 @@ public sealed class TestLoginModel(PortalOptions options, EntraOptions entra, IW
         if (!StaffAuthorization.Approved(user, entra))
         {
             logger.LogWarning("Application sign-in rejected; tenant {Tenant}; user {Subject}; approved tenant {TenantApproved}; ReportViewer role {HasRole}.",
-                tenant, subject, entra.AllowedTenantIds.Contains(tenant), user.HasClaim("roles", StaffAuthorization.RequiredRole));
+                tenant, subject, entra.AllowsTenant(Guid.Parse(tenant)), user.HasClaim("roles", StaffAuthorization.RequiredRole));
             return Redirect("/Denied");
         }
         if (User.Identity?.IsAuthenticated == true)
