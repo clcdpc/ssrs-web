@@ -23,11 +23,12 @@ public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackground
         foreach (var claim in await store.ClaimWorkAsync(now, expires, ct))
         {
             ct.ThrowIfCancellationRequested();
-            if (claim.Replaced) { logger.LogWarning("Replacing expired dispatch claim for execution {ExecutionId}.", claim.ExecutionId); }
+            if (claim.Replaced) { logger.LogWarning("Replacing expired or contended dispatch claim for execution {ExecutionId}.", claim.ExecutionId); }
             if (claim.Recovering) { logger.LogWarning("Dispatching abandoned running execution {ExecutionId}.", claim.ExecutionId); }
+            string? jobId;
             try
             {
-                if (jobs.Enqueue<SubscriptionWorker>(worker => worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, CancellationToken.None)) != null) { continue; }
+                jobId = jobs.Enqueue<SubscriptionWorker>(worker => worker.ExecuteAsync(claim.ExecutionId, claim.ClaimId, CancellationToken.None));
             }
             catch (Exception ex)
             {
@@ -35,11 +36,18 @@ public sealed class SubscriptionDispatcher(ISubscriptionStore store, IBackground
                 logger.LogWarning("Enqueue outcome ambiguous for execution {ExecutionId} ({ErrorType}). Retaining claim until pickup or expiry.", claim.ExecutionId, ex.GetType().Name);
                 continue;
             }
-            logger.LogWarning("Hangfire declined enqueue for execution {ExecutionId}. Releasing claim.", claim.ExecutionId);
-            try { await store.ReleaseClaimAsync(claim.ExecutionId, claim.ClaimId, ct); }
+            try
+            {
+                if (jobId != null) { await store.ConfirmEnqueueAsync(claim.ExecutionId, claim.ClaimId, jobId, ct); }
+                else
+                {
+                    logger.LogWarning("Hangfire declined enqueue for execution {ExecutionId}. Releasing claim.", claim.ExecutionId);
+                    await store.ReleaseClaimAsync(claim.ExecutionId, claim.ClaimId, ct);
+                }
+            }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                logger.LogWarning("Dispatch claim release failed for execution {ExecutionId} ({ErrorType}). Recovery will use expiry.", claim.ExecutionId, ex.GetType().Name);
+                logger.LogWarning("Could not record enqueue result for execution {ExecutionId} ({ErrorType}). Recovery will use expiry.", claim.ExecutionId, ex.GetType().Name);
             }
         }
     }
@@ -61,7 +69,7 @@ public sealed class SubscriptionWorker(ISubscriptionStore store, ISubscriptionRe
         await using var lease = await store.AcquireAsync(executionId, time.GetUtcNow(), stopping, claimId);
         if (lease == null)
         {
-            logger.LogDebug("Rejected stale, duplicate or ineligible subscription job for execution {ExecutionId}.", executionId);
+            logger.LogDebug("No lease for subscription execution {ExecutionId}. The job was stale, ineligible or the lock was busy.", executionId);
             return;
         }
         var boundary = false;

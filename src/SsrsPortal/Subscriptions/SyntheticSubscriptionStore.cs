@@ -9,7 +9,7 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
     private readonly object sync = new();
     private readonly Dictionary<Guid, SubscriptionRow> rows = [];
     private readonly Dictionary<Guid, SubscriptionExecution> executions = [];
-    private readonly Dictionary<Guid, (Guid Id, DateTimeOffset Expires)> claims = [];
+    private readonly Dictionary<Guid, (Guid Id, DateTimeOffset? Expires, bool Queued)> claims = [];
     private readonly HashSet<string> revoked = [];
     private readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new();
     private SemaphoreSlim Gate(string key) => gates.GetOrAdd(key, _ => new(1));
@@ -98,15 +98,24 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
         lock (sync)
         {
             var due = executions.Values.Where(e => e.Status is "Pending" or "Running" && e.AvailableUtc <= now
-                && (!claims.TryGetValue(e.Id, out var claim) || claim.Expires <= now)
+                && (!claims.TryGetValue(e.Id, out var claim) || claim.Expires == null || (!claim.Queued && claim.Expires <= now))
                 && Gate("subscription:" + e.SubscriptionId).CurrentCount != 0);
             return Task.FromResult(due.OrderBy(e => e.AvailableUtc).ThenBy(e => e.Id).Take(100).Select(e =>
             {
                 var claim = new DispatchClaim(e.Id, Guid.NewGuid(), claims.ContainsKey(e.Id), e.Status == "Running");
-                claims[e.Id] = (claim.ClaimId, expires);
+                claims[e.Id] = (claim.ClaimId, expires, false);
                 return claim;
             }).ToArray());
         }
+    }
+    public Task ConfirmEnqueueAsync(Guid executionId, Guid claimId, string jobId, CancellationToken ct)
+    {
+        lock (sync)
+        {
+            if (claims.TryGetValue(executionId, out var claim) && claim.Id == claimId && claim.Expires != null)
+            { claims[executionId] = (claimId, claim.Expires, true); }
+        }
+        return Task.CompletedTask;
     }
     public Task ReleaseClaimAsync(Guid executionId, Guid claimId, CancellationToken ct)
     {
@@ -121,7 +130,15 @@ public sealed class SyntheticSubscriptionStore(SubscriptionOptions options) : IS
         Guid subscriptionId;
         lock (sync) { if (!executions.TryGetValue(executionId, out var found)) { return null; } subscriptionId = found.SubscriptionId; }
         var gate = Gate("subscription:" + subscriptionId);
-        if (!await gate.WaitAsync(0, ct)) { return null; }
+        if (!await gate.WaitAsync(0, ct))
+        {
+            lock (sync)
+            {
+                if (claims.TryGetValue(executionId, out var claim) && claim.Id == claimId)
+                { claims[executionId] = (claim.Id, null, false); }
+            }
+            return null;
+        }
         lock (sync)
         {
             var execution = executions[executionId];

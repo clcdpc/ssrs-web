@@ -41,7 +41,7 @@ public sealed class DispatchTests
         var jobs = new QueueClient();
         var dispatcher = new SubscriptionDispatcher(store, jobs, h.Clock, options, NullLogger<SubscriptionDispatcher>.Instance);
         await Add(store, h.Clock.GetUtcNow());
-        for (var cycle = 0; cycle < 10; cycle++)
+        for (var cycle = 0; cycle < 95; cycle++)
         {
             await dispatcher.DispatchAsync(default);
             h.Clock.Advance(TimeSpan.FromMinutes(1));
@@ -93,6 +93,6 @@ public sealed class DispatchTests
         Assert.AreEqual(1, delivery.Sent.Count);
         h.Clock.Advance(TimeSpan.FromMinutes(30));
         await dispatcher.DispatchAsync(default);
-        Assert.AreEqual(6, jobs.Requests.Count); // Only the two jobs still waiting in the queue expired.
+        Assert.AreEqual(4, jobs.Requests.Count); // Both confirmed jobs keep their place in the queue.
     }
 }

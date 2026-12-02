@@ -79,7 +79,7 @@ public sealed class SqlSubscriptionTests
     public async Task MigrationsIdempotentAndRuntimeCannotRevokeOrAlterOwner()
     {
         await using var db = new SqlConnection(connectionString); await db.OpenAsync();
-        Assert.AreEqual(2, await db.QuerySingleAsync<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
+        Assert.AreEqual(3, await db.QuerySingleAsync<int>("SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id]=1;"));
         Assert.AreEqual(9, await db.QuerySingleAsync<int>("SELECT [Version] FROM [HangFire].[Schema];"));
         var permissions = (await db.QueryAsync<int>("""
             EXECUTE AS USER='SubscriptionRuntimeTest';
@@ -261,10 +261,11 @@ public sealed class SqlSubscriptionTests
             await using var db = new SqlConnection(connectionString);
             var previous = await db.ExecuteScalarAsync<long>("SELECT ISNULL(MAX(Id),0) FROM [HangFire].[Job];");
             var dispatcher = new SubscriptionDispatcher(store, client, h.Clock, options, NullLogger<SubscriptionDispatcher>.Instance);
-            for (var cycle = 0; cycle < 10; cycle++)
+            // The first job must keep its place even after several 30-minute claim windows.
+            for (var cycle = 0; cycle < 4; cycle++)
             {
                 await dispatcher.DispatchAsync(default);
-                h.Clock.Advance(TimeSpan.FromMinutes(1));
+                h.Clock.Advance(TimeSpan.FromMinutes(35));
             }
             jobId = await db.QuerySingleAsync<string>("SELECT CONVERT(varchar(20),Id) FROM [HangFire].[Job] WHERE Id>@previous;", new { previous });
         }
@@ -278,8 +279,65 @@ public sealed class SqlSubscriptionTests
         using var jobs = storage.GetConnection();
         while (jobs.GetJobData(jobId)?.State != "Succeeded") { await Task.Delay(50, deadline.Token); }
         Assert.AreEqual(1, delivery.Sent.Count);
-        Assert.AreEqual("Delivered", (await store.HistoryAsync(row.Id, owner, default)).Single().Status);
+        var outcome = (await store.HistoryAsync(row.Id, owner, default)).Single();
+        Assert.AreEqual("Delivered", outcome.Status);
+        Assert.AreEqual(1, outcome.Attempts);
         await worker.ExecuteAsync(id, default); Assert.AreEqual(1, delivery.Sent.Count);
+    }
+
+    [TestMethod]
+    public async Task MatchingPickupOnBusyLockRecoversOnNextDispatchWithoutSpendingAnAttempt()
+    {
+        var row = await Row(); var id = await Queue(row);
+        var claim = (await store.ClaimWorkAsync(Now, Now.AddMinutes(30), default)).Single();
+        var storage = new SqlServerStorage(connectionString, new SqlServerStorageOptions { PrepareSchemaIfNecessary = false });
+        var client = new BackgroundJobClient(storage);
+        var jobId = client.Enqueue<SubscriptionWorker>(job => job.ExecuteAsync(id, claim.ClaimId, CancellationToken.None));
+        await store.ConfirmEnqueueAsync(id, claim.ClaimId, jobId, default);
+        var next = Now.AddMinutes(1);
+        using var h = new Harness(); h.Clock.Advance(Now - h.Clock.GetUtcNow());
+        var delivery = new SyntheticSubscriptionDelivery();
+        var worker = new SubscriptionWorker(store, SubscriptionTests.Runner(h, options), delivery, options, h.Clock, h.Catalog, NullLogger<SubscriptionWorker>.Instance);
+        await using (var holder = new SqlConnection(connectionString))
+        {
+            await holder.OpenAsync();
+            Assert.IsTrue(await SqlSubscriptionStore.Gate(holder, "ssrs-subscription:" + row.Id.ToString("D"), default));
+            await worker.ExecuteAsync(id, Guid.NewGuid(), default);
+            Assert.AreEqual(jobId, await holder.QuerySingleAsync<string>("SELECT CONVERT(varchar(20),DispatchJobId) FROM subscriptions.Execution WHERE Id=@id;", new { id }));
+            await worker.ExecuteAsync(id, claim.ClaimId, default);
+            Assert.IsEmpty(await store.ClaimWorkAsync(next, next.AddMinutes(30), default));
+        }
+        Assert.AreEqual(0, (await store.HistoryAsync(row.Id, owner, default)).Single().Attempts);
+        // Confirmation can arrive after the contended worker has already returned.
+        await store.ConfirmEnqueueAsync(id, claim.ClaimId, jobId, default);
+        var replacement = (await store.ClaimWorkAsync(next, next.AddMinutes(30), default)).Single();
+        await store.ConfirmEnqueueAsync(id, claim.ClaimId, jobId, default);
+        h.Clock.Advance(TimeSpan.FromMinutes(1));
+        await worker.ExecuteAsync(id, claim.ClaimId, default);
+        await worker.ExecuteAsync(id, replacement.ClaimId, default);
+        Assert.AreEqual(1, delivery.Sent.Count);
+        Assert.AreEqual(1, (await store.HistoryAsync(row.Id, owner, default)).Single().Attempts);
+        client.Delete(jobId);
+    }
+
+    [TestMethod]
+    public async Task ExpiredClaimRecoversWhenConfirmedJobWasDeleted()
+    {
+        var row = await Row(); var id = await Queue(row);
+        var expires = Now.AddMinutes(30);
+        var claim = (await store.ClaimWorkAsync(Now, expires, default)).Single();
+        var storage = new SqlServerStorage(connectionString, new SqlServerStorageOptions { PrepareSchemaIfNecessary = false });
+        var client = new BackgroundJobClient(storage);
+        var jobId = client.Enqueue<SubscriptionWorker>(job => job.ExecuteAsync(id, claim.ClaimId, CancellationToken.None));
+        await store.ConfirmEnqueueAsync(id, claim.ClaimId, jobId, default);
+        Assert.IsEmpty(await store.ClaimWorkAsync(expires, expires.AddMinutes(30), default));
+        Assert.IsTrue(client.Delete(jobId));
+        var replacement = (await store.ClaimWorkAsync(expires, expires.AddMinutes(30), default)).Single();
+        Assert.AreNotEqual(claim.ClaimId, replacement.ClaimId);
+        Assert.IsNull(await store.AcquireAsync(id, expires, default, claim.ClaimId));
+        await using var lease = await store.AcquireAsync(id, expires, default, replacement.ClaimId);
+        Assert.IsNotNull(lease);
+        Assert.AreEqual(1, lease.Execution.Attempts);
     }
 
     [TestMethod]

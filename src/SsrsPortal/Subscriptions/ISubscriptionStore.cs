@@ -10,6 +10,7 @@ public interface ISubscriptionStore
     Task<SubscriptionRow[]> DueAsync(DateTimeOffset now, CancellationToken ct);
     Task ReconcileAsync(SubscriptionRow row, DateTimeOffset occurrence, DateTimeOffset? next, DateTimeOffset now, CancellationToken ct);
     Task<DispatchClaim[]> ClaimWorkAsync(DateTimeOffset now, DateTimeOffset expires, CancellationToken ct);
+    Task ConfirmEnqueueAsync(Guid executionId, Guid claimId, string jobId, CancellationToken ct);
     Task ReleaseClaimAsync(Guid executionId, Guid claimId, CancellationToken ct);
     Task<ISubscriptionLease?> AcquireAsync(Guid executionId, DateTimeOffset now, CancellationToken ct, Guid? claimId = null);
 }
