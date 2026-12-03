@@ -39,6 +39,10 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady, single, sel
         assert.equal(await summary("branch"), "Synthetic branch 152");
         assert.equal(await summary("Workstation"), "Synthetic workstation 3500");
         assert.equal(await summary("Required choice"), "Select Required choice…");
+        assert.equal(await page.locator("#run").isEnabled(), true);
+        assert.equal(await page.locator("#fields > .field-error,#fields [aria-invalid=true]").count(), 0);
+        assert.equal(await page.locator("#status").evaluate(n => n.classList.contains("visually-hidden")), true);
+        assert.equal(await page.locator("#status[role=alert]").count(), 0);
         await scan("searchable single initial defaults"); await shot("collapsed-desktop");
         const initial = requests.length;
         await open();
@@ -161,12 +165,21 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady, single, sel
         await selectSingle("Required choice", "Choice A");
         await selectSingle("branch", "Select branch…");
         assert.deepEqual(requests.at(-1).values.branch, []);
+        assert.equal(await page.locator("#fields > .field-error,#fields [aria-invalid=true]").count(), 0);
+        assert.equal(await page.locator("#status").evaluate(n => n.classList.contains("visually-hidden")), true);
+        assert.equal(await page.locator("#run").isEnabled(), true);
+        const invalidRuns = runs;
+        await page.locator("#run").click();
+        await page.getByText("branch: Choose or enter a required value.", { exact: true }).waitFor();
         assert.equal(await branch().getAttribute("aria-invalid"), "true");
-        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.match(await page.locator("#status[role=alert]").innerText(), /Review the highlighted inputs/);
+        assert.equal(runs, invalidRuns);
         await page.getByLabel("Unrelated note", { exact: true }).fill("Clear stays cleared");
         await page.getByLabel("Unrelated note", { exact: true }).press("Tab"); await inputsReady();
         assert.equal(await summary("branch"), "Select branch…");
         await selectSingle("branch", "CLC Test branch");
+        assert.equal(await page.locator("#fields > .field-error,#fields [aria-invalid=true]").count(), 0);
+        assert.equal(await page.locator("#status").evaluate(n => n.classList.contains("visually-hidden")), true);
         assert.equal(await summary("Nullable choice"), "(Blank choice)");
         await selectSingle("Nullable choice", "Named choice");
         const nullable = single("Nullable choice");
@@ -280,8 +293,25 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady, single, sel
         await page.route("**/parameters", failedForm);
         await selectSingle("branch", "Synthetic branch 022");
         assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#status[role=alert]").innerText(), "Synthetic form failure");
         await page.unroute("**/parameters", failedForm);
         await open(); assert.equal(await summary("branch"), "Synthetic branch 022"); await page.keyboard.press("Escape");
+
+        // Service and choice errors are actionable before any submission.
+        await page.route("**/parameters", failedForm, { times: 1 });
+        await page.goto(url); await inputsReady();
+        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#status[role=alert]").innerText(), "Synthetic form failure");
+        const unavailable = "Choices are temporarily unavailable. Try again later.";
+        await page.route("**/parameters", async route => {
+            const response = await route.fetch(), json = await response.json();
+            Object.assign(json.fields[0], { state: "DynamicValuesUnavailable", error: unavailable });
+            await route.fulfill({ response, json });
+        }, { times: 1 });
+        await page.goto(url); await inputsReady();
+        assert.equal(await page.locator("#fields > .field-error").count(), 1);
+        assert.match(await page.locator("#fields > .field-error").innerText(), /Choices are temporarily unavailable/);
+        assert.equal(await branch().getAttribute("aria-invalid"), "true");
 
         // A canceled dependent load must not populate the cache for the new parent.
         await page.goto(url); await inputsReady();

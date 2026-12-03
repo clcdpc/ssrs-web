@@ -208,19 +208,33 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const validationGate = new Promise(resolve => { releaseValidation = resolve; }), validating = new Promise(resolve => { validationStarted = resolve; });
         const longError = "Choose a current authorized organization before running the report. This deliberately long validation message must remain associated with its input and wrap naturally without moving the command actions or overlapping another control. Reference: synthetic-validation.";
         const validation = async route => { const response = await route.fetch(), json = await response.json(); json.fields[0].error = longError; json.canRun = false; validationStarted(); await validationGate; await route.fulfill({ response, json }); };
-        await page.route("**/parameters", validation); await page.getByLabel("OrganizationID", { exact: true }).fill(""); await page.getByLabel("OrganizationID", { exact: true }).press("Tab"); await validating;
+        const organization = page.getByLabel("OrganizationID", { exact: true });
+        await page.route("**/parameters", validation); await organization.fill(""); await organization.press("Enter"); await validating;
+        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#fields > .field-error").count(), 0);
+        assert.equal(runs, beforeInvalid);
         await page.locator("#toggle-parameters").click(); releaseValidation(); await inputsReady();
-        assert.equal(await page.locator("#parameter-controls").isVisible(), true); assert.equal(await page.locator("#run").isDisabled(), true); assert.equal(await page.locator("#status").isVisible(), true);
-        assert.equal(await page.getByLabel("OrganizationID", { exact: true }).getAttribute("aria-describedby"), "param-0-error");
+        await page.locator("#status[role=alert]").waitFor();
+        assert.equal(await page.locator("#parameter-controls").isVisible(), true); assert.equal(await page.locator("#run").isEnabled(), true);
+        assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
+        assert.equal(await organization.evaluate(n => n === document.activeElement), true);
+        assert.equal(runs, beforeInvalid);
         const errorBox = await page.locator(".field-error").boundingBox(), runBox = await page.locator("#run").boundingBox();
         assert.ok(errorBox.y >= runBox.y + runBox.height - 1, "Labeled validation follows the stable control/action rows.");
         await stableValidationActions(1440);
         await shot("long-validation-desktop"); await scan("long validation with bottom actions"); await viewport(320, 640); await noOverflow(); await shot("long-validation-mobile"); await scan("long validation mobile");
         await stableValidationActions(320);
         await page.unroute("**/parameters", validation);
-        await page.getByLabel("OrganizationID", { exact: true }).fill("21"); await page.getByLabel("OrganizationID", { exact: true }).press("Tab"); await inputsReady();
+        await organization.fill("21"); await organization.press("Tab"); await inputsReady();
         assert.equal(await page.locator("#param-0-error").count(), 0);
         await stableValidationActions(320); await viewport(1440); await stableValidationActions(1440);
+        await organization.fill("22");
+        const submittedEdit = page.waitForRequest(request => request.url().endsWith("/run"));
+        await page.locator("#run").click();
+        assert.deepEqual((await submittedEdit).postDataJSON().values.OrganizationID, ["22"]);
+        await page.locator("#viewer:not([hidden])").waitFor(); await inputsReady();
+        assert.equal(runs, beforeInvalid + 1);
+        await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
     } finally { page.off("request", count); }
 
     // Exercise the UI's typed null boundary independently of choice labels;
@@ -255,7 +269,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
             const checkbox = page.getByRole("checkbox", { name: prompt + ": No value", exact: true }), control = page.getByLabel(prompt, { exact: true });
             await checkbox.check(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], [null]); assert.equal(await control.isDisabled(), true);
             await page.locator("#run").click(); await inputsReady(); assert.deepEqual(submitted.values[name], [null]); assert.deepEqual(submitted.values.blank, [""]); assert.ok(!submitted.defaulted.includes(name)); assert.ok(submitted.defaulted.includes("blank"));
-            await checkbox.uncheck(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], []); assert.equal(await control.isEnabled(), true); assert.equal(await page.locator("#run").isDisabled(), true);
+            await checkbox.uncheck(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], []); assert.equal(await control.isEnabled(), true); assert.equal(await page.locator("#run").isEnabled(), true);
             if (name === "exclusion") { await selectSingle(prompt, "None"); } else { await control.fill(value); await control.press("Tab"); } await inputsReady();
         }
         for (const [label, expected] of [["(Blank)", ""], ["null", "null"], ["Literal None value", "None"], ["None", "none"]]) {

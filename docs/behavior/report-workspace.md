@@ -20,6 +20,8 @@ Default provenance is retained separately from selected text. A value still mark
 
 Dependent metadata is resolved under the whole-request deadline and cancellation token, with at most `2n + 2` resolution waves after the initial schema request for `n` parameters. It stops safely if metadata does not converge. Values, choices, parameter counts, SOAP traffic, and request bodies retain their configured bounds.
 
+After the inputs load, **View report** is available even when required values are missing. Submitting commits pending edits and waits for parameter resolution. An invalid submission shows field feedback and keeps the current output in place. Further edits update that feedback, and a valid submission runs the report. Loading and choice failures remain visible during editing. Report links and subscription editing retain their validation feedback.
+
 Date defaults, options, and incoming values share one invariant contract:
 
 - ISO date-only, local date/time, seconds, and up to seven fractional digits are accepted. A date-only input means midnight; it does not mean end-of-day.

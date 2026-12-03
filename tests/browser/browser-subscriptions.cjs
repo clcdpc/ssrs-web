@@ -57,10 +57,23 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     await scan("Subscription explicit/cascading native widgets");
     await page.screenshot({ path: "artifacts/browser/subscription-editor-desktop.png", fullPage: true });
     // A known validation response must leave the editor usable and permit retry.
+    let saveRequests = 0;
     await page.route("**/api/subscriptions", async route => {
-        if (route.request().method() === "POST") { await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ message: "Synthetic validation: review recipients." }) }); }
+        if (route.request().method() === "POST") {
+            saveRequests++;
+            await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ message: "Synthetic validation: review recipients." }) });
+        }
         else { await route.continue(); }
     });
+    const beginDate = group("beginDate").locator("input[type=datetime-local]");
+    await beginDate.fill(""); await beginDate.press("Tab"); await settled();
+    assert.equal(await beginDate.getAttribute("aria-invalid"), "true");
+    await dialog.getByText("beginDate: Choose or enter a required value.", { exact: true }).waitFor();
+    await page.locator("#subscription-save").click();
+    await dialog.getByText("Review the highlighted report inputs before saving.", { exact: true }).waitFor();
+    assert.equal(saveRequests, 0);
+    await beginDate.fill("2026-11-01T00:00"); await beginDate.press("Tab"); await settled();
+    assert.equal(await beginDate.getAttribute("aria-invalid"), "false");
     await page.locator("#subscription-save").click(); await page.getByText("Synthetic validation: review recipients.", { exact: true }).waitFor();
     await scan("Subscription validation recovery"); await page.unroute("**/api/subscriptions");
     await save();

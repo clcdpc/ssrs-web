@@ -219,8 +219,10 @@
         let parameterResolution = Promise.resolve();
         const canonicalUrl = report.dataset.canonicalUrl;
         const entryQuery = report.dataset.linkQuery || "";
+        const linkQuery = new URLSearchParams(entryQuery);
         let fields = [], inputsLoaded = false, linkErrors = [], linkInitialization = false;
-        let noExecute = new URLSearchParams(entryQuery).getAll("portal:noExecute").some(v => v === "true" || v === "1");
+        let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false, showLinkValidation = false;
+        let noExecute = linkQuery.getAll("portal:noExecute").some(v => v === "true" || v === "1");
         const dropdownOpeners = new Map();
         let parameterBusy = true, canRun = false, executing = false, paging = false, closing = false, committing = false, toggling = false;
         let activeSession = null, displayedValues = null, executionRevision = 0, viewRevision = 0, executionController, pageController, pendingToken;
@@ -248,7 +250,7 @@
         const controls = () => {
             const unavailable = !activeSession?.valid || executing || paging || toggling || closing || activeSession.needsSynchronization;
             const page = activeSession?.page ?? 1, pages = activeSession?.pages ?? null;
-            run.disabled = ((parameterBusy || !canRun) && !activeDropdown?.hasValidEdits()) || executing || toggling || closing;
+            run.disabled = !parametersResolved || (parameterBusy && !pendingTextEdit && !activeDropdown?.hasValidEdits()) || executing || toggling || closing;
             run.dataset.executing = String(executing);
             run.querySelector(".run-label").setAttribute("aria-hidden", String(executing));
             run.querySelector(".run-pending").setAttribute("aria-hidden", String(!executing));
@@ -604,10 +606,11 @@
             presentParameters();
         };
         toggle.addEventListener("click", () => setParametersExpanded(!parametersExpanded()));
+        const parameterValidationMessage = "Review the highlighted inputs before selecting View report.";
         // Native validation runs before submit and must never focus a hidden input.
         form.addEventListener("invalid", () => {
             setParametersExpanded(true);
-            announce("Review the highlighted inputs before selecting View report.", true);
+            announce(parameterValidationMessage, true);
         }, true);
         const revealInvalidParameters = () => {
             if (!parametersExpanded()) {
@@ -616,6 +619,8 @@
             }
         };
         const pendingChanges = new Set();
+        const visibleParameterError = field => showParameterValidation || subscriptionInputs || field.state === "DynamicValuesUnavailable" ||
+            (showLinkValidation && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) ? field.error : null;
         const choicesCache = new Map();
         const cleanups = new Set();
         const disposeChoices = () => {
@@ -661,6 +666,7 @@
         const resolveParameters = async initial => {
             const revision = ++version;
             const subscriptionContext = subscriptionInputs;
+            pendingTextEdit = false;
             if (subscriptionInputs) { subscriptionInputs.failure = null; }
             canRun = false;
             disposeChoices();
@@ -671,11 +677,13 @@
             announce(initial ? "Loading report inputs…" : "Updating report inputs…", false, false);
             try {
                 let result;
+                let hasLinkInputs = false;
                 if (linkInitialization) {
                     linkInitialization = false;
                     const link = await request("/api/reports/" + id + "/link-parameters", { query: entryQuery }, controller.signal);
                     result = link.form;
                     noExecute = link.noExecute;
+                    hasLinkInputs = link.hasParameters;
                     autoExecute = link.hasParameters && !link.noExecute && !result.linkErrors?.length;
                 } else if (subscriptionInputs) {
                     result = await request("/api/subscriptions/parameters", {
@@ -688,21 +696,27 @@
                 if (revision !== version) { return; }
                 fields = result.fields;
                 inputsLoaded = true;
+                if (!subscriptionInputs) { showLinkValidation = hasLinkInputs; }
                 linkErrors = result.linkErrors || [];
                 values = result.values;
                 defaulted = result.defaulted;
                 pendingChanges.clear();
                 await draw(result);
                 if (revision !== version) { return; }
-                // Keep a useful live announcement without a routine visible banner.
-                if (!result.canRun && !subscriptionInputs) { revealInvalidParameters(); }
-                if (!executing && !paging) { announce(result.canRun ? "Report inputs updated." : "Review the highlighted inputs before selecting View report.", false, !result.canRun); }
+                if (!subscriptionInputs) { parametersResolved = true; }
                 canRun = result.canRun;
+                const showWarning = !canRun && (Boolean(subscriptionInputs) || showParameterValidation || fields.some(visibleParameterError));
+                // Keep a useful live announcement without a routine visible banner.
+                if (showWarning && !subscriptionInputs) { revealInvalidParameters(); }
+                if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
                 if (linkErrors.length) { announce(linkErrors.join(" "), true); }
             } catch (error) {
-                if (revision === version && error.name !== "AbortError") { showFailure(error); }
-                if (revision === version && subscriptionInputs && subscriptionInputs === subscriptionContext && error.name !== "AbortError") {
-                    subscriptionInputs.failure = error.message; report.dispatchEvent(new CustomEvent("portal:inputs-error", { detail: error.message }));
+                if (revision === version && error.name !== "AbortError") {
+                    if (!subscriptionContext) { parametersResolved = false; }
+                    showFailure(error);
+                    if (subscriptionInputs && subscriptionInputs === subscriptionContext) {
+                        subscriptionInputs.failure = error.message; report.dispatchEvent(new CustomEvent("portal:inputs-error", { detail: error.message }));
+                    }
                 }
             } finally {
                 if (revision === version) { busy(false); }
@@ -826,6 +840,7 @@
                 const controlId = "param-" + index;
                 const helpId = controlId + "-help";
                 const errorId = controlId + "-error";
+                const fieldError = visibleParameterError(field);
                 const group = el("div", null, { class: "parameter-field" });
                 const label = el("label", prompt, { for: controlId, id: controlId + "-label" });
                 group.append(label);
@@ -1293,6 +1308,7 @@
                             : control.value === "" && !(field.type === "String" && field.allowBlank) ? [] : [control.value];
                         defaulted = defaulted.filter(name => name !== field.name);
                         pendingChanges.add(field.name);
+                        pendingTextEdit = true;
                         ++version;
                         controller?.abort();
                         busy(true);
@@ -1300,10 +1316,10 @@
                 }
                 const descriptions = [];
                 if (help.textContent) { group.append(help); descriptions.push(helpId); }
-                if (field.error) { descriptions.push(errorId); }
+                if (fieldError) { descriptions.push(errorId); }
                 if (descriptions.length) { control.setAttribute("aria-describedby", descriptions.join(" ")); }
                 else { control.removeAttribute("aria-describedby"); }
-                control.setAttribute("aria-invalid", String(Boolean(field.error)));
+                control.setAttribute("aria-invalid", String(Boolean(fieldError)));
                 if (field.nullable) {
                     const nullable = el("input", null, { type: "checkbox", id: controlId + "-null", "aria-label": prompt + ": No value" });
                     nullable.checked = selected().length === 1 && selected()[0] === null;
@@ -1332,11 +1348,11 @@
                     });
                 }
                 root.append(group);
-                if (field.error) {
+                if (fieldError) {
                     // Let CSS flow validation after all controls/actions. Inline
                     // errors would also push later flex rows and their actions.
                     const error = el("p", null, { id: errorId, class: "field-error" });
-                    error.append(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(field.error));
+                    error.append(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(fieldError));
                     root.append(error);
                 }
             }
@@ -1375,7 +1391,7 @@
                 const snapshot = subscriptionInputs?.snapshot; subscriptionInputs = null;
                 if (snapshot) {
                     values = snapshot.values; defaulted = snapshot.defaulted; fields = snapshot.fields; canRun = snapshot.canRun; linkErrors = snapshot.linkErrors;
-                    pendingChanges.clear(); await draw(snapshot);
+                    pendingTextEdit = false; pendingChanges.clear(); await draw(snapshot);
                 }
                 busy(false);
             },
@@ -1384,14 +1400,38 @@
                 if (subscriptionInputs?.failure) { throw new Error(subscriptionInputs.failure); }
             }
         };
+        // Keep blur from disabling the button before its click can submit the buffered edit.
+        run.addEventListener("mousedown", event => {
+            if (event.button === 0 && pendingTextEdit) { event.preventDefault(); }
+        });
+        // Enter can fire change before implicit submission on a single-value input.
+        form.addEventListener("keydown", event => {
+            if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented && pendingTextEdit && !run.disabled &&
+                event.target.matches("#fields input:not([type=checkbox],[type=search])")) {
+                event.preventDefault();
+                form.requestSubmit(run);
+            }
+        });
         form.addEventListener("submit", async event => {
             event.preventDefault();
-            if (executing || toggling || closing) { return; }
+            if (executing || toggling || closing || subscriptionInputs) { return; }
             activeDropdown?.close(false);
             ++dropdownIntent;
             if (activeDropdown) { return; }
+            if (pendingTextEdit) { refresh(); }
             await settleParameters();
-            if (parameterBusy || !canRun || executing || toggling || closing || !form.reportValidity()) { revealInvalidParameters(); return; }
+            if (parameterBusy || !parametersResolved || executing || toggling || closing || subscriptionInputs) { return; }
+            if (!canRun) {
+                if (!showParameterValidation) {
+                    showParameterValidation = true;
+                    await draw({ fields });
+                }
+                revealInvalidParameters();
+                announce(linkErrors.length ? linkErrors.join(" ") : parameterValidationMessage, true);
+                return;
+            }
+            if (!form.reportValidity()) { return; }
+            showParameterValidation = false;
             // An explicit View report acknowledges link-only errors (for example
             // an unknown query key) after reviewing the valid visible selections.
             linkErrors = [];

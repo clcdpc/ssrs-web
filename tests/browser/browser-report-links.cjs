@@ -46,9 +46,13 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
             assert.ok(await page.locator(".field-error,#status[role=alert]").count(), "Invalid links explain the input problem.");
         }
         await open("Single Choice Showcase", "?branch=2");
-        assert.equal(await page.locator("#run").isDisabled(), true); assert.equal(await token(), null);
+        assert.equal(await page.locator("#run").isEnabled(), true); assert.equal(await token(), null);
+        assert.equal(await page.locator("#fields > .field-error").count(), 0, "A valid link selection does not highlight an unrelated missing input.");
+        await page.locator("#copy-report-link").click();
+        await page.getByText("Review the report inputs before copying a link.", { exact: true }).waitFor();
+        assert.equal(await page.locator("#fields > .field-error").count(), 0);
         await open("Default Showcase", "?branch=2&child=1-false");
-        assert.equal(await token(), null); assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await token(), null); assert.equal(await page.locator("#run").isEnabled(), true);
         assert.match(await page.locator("#fields>.field-error").innerText(), /no longer valid/);
         await open("Default Showcase", "?branch=2&child=2-false"); await ready();
         const defaultInfo = await (await context.request.get("/api/executions/" + await token() + "/info")).json();
