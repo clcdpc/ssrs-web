@@ -100,11 +100,11 @@
             editor.showModal();
             try {
                 if (id) {
-                    const loaded = await api("/api/subscriptions/" + encodeURIComponent(id), "GET", undefined, controller.signal);
+                    const query = new URLSearchParams({ reportPath: report.dataset.reportPath });
+                    const loaded = await api("/api/subscriptions/" + encodeURIComponent(id) + "?" + query, "GET", undefined, controller.signal);
                     if (!current()) { return; }
                     editing = loaded;
                     const definition = editing.definition;
-                    if (definition.reportPath !== report.dataset.reportPath) { throw new Error("This subscription belongs to a different report."); }
                     input("name").value = definition.name;
                     for (const name of ["to", "cc", "bcc"]) { input(name).value = definition.recipients[name].join("; "); }
                     input("delivery").value = definition.delivery; input("format").value = definition.format;

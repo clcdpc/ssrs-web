@@ -55,7 +55,7 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     // Closing during a delayed details GET is prompt; late results stay discarded.
     console.log("Subscription recovery: cancel details load");
     const detailEntered = deferred(), detailRelease = deferred(), detailFinished = deferred();
-    const detailPattern = `**/api/subscriptions/${first.id}`;
+    const detailPattern = url => url.pathname === `/api/subscriptions/${first.id}`;
     await page.route(detailPattern, async route => {
         const response = await route.fetch(); detailEntered.resolve(); await detailRelease.promise;
         try { await route.fulfill({ response }); } catch { /* Cancelled open. */ } finally { detailFinished.resolve(); }
