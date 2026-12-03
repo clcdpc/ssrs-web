@@ -1,0 +1,22 @@
+UpgradePreservesPendingAndDeliveredHistory (1)
+UpgradePreservesPendingAndDeliveredHistory (2)
+DevelopmentInitializesAndRepeatedStartupPreservesDataWithoutDdl
+MissingApplicationSchemaFailsBeforeHangfireOrWorkers ("Development")
+MissingApplicationSchemaFailsBeforeHangfireOrWorkers ("Production")
+NonDevelopmentNeverCreatesMissingHangfire ("Production")
+NonDevelopmentNeverCreatesMissingHangfire ("Staging")
+NonDevelopmentNeverCreatesMissingHangfire ("DevelopmentLike")
+UnsupportedVersionsFailWithoutUpgrading ("Development","subscriptions",4)
+UnsupportedVersionsFailWithoutUpgrading ("Production","subscriptions",1)
+UnsupportedVersionsFailWithoutUpgrading ("Development","HangFire",8)
+UnsupportedVersionsFailWithoutUpgrading ("Development","HangFire",10)
+UnsupportedVersionsFailWithoutUpgrading ("Production","HangFire",8)
+UnsupportedVersionsFailWithoutUpgrading ("Production","HangFire",10)
+DevelopmentInstallationPermissionFailurePreservesSqlError
+DevelopmentInstallerNeedsOnlyExplicitLocalDdlGrants
+MissingOrMultipleVersionRowsAreRejected ("Production","")
+MissingOrMultipleVersionRowsAreRejected ("Development","8,9")
+SchemaReadPermissionFailureIdentifiesObjectAndPreservesSqlError
+ManualMigrationsRepeatAndLeastPrivilegeIdentityNeedsNoDdl (True)
+ManualMigrationsRepeatAndLeastPrivilegeIdentityNeedsNoDdl (False)
+QueuedBackgroundJobWaitsForSuccessfulSchemaGate

@@ -151,9 +151,9 @@ Required values have no operational default. Sizes below are bytes, with MiB equ
 | `Portal:MaxToggleActions` | `1,000`; 1–2,000 expand/collapse actions per rendered page; mappings also consume session budgets |
 | `Portal:MaxSessions` | `100`; 1–500 logical sessions per process; a pending replacement may share its source session's capacity slot |
 | `Portal:MaxSessionsPerUser` | `3`; 1–10 logical sessions per user; replacements reserve capacity before SSRS `LoadReport` |
-| `Portal:SessionMinutes` | `15`; 1–60 idle minutes; expiry is checked on requests and by a 30-second reaper |
+| `Portal:SessionMinutes` | Defaults to 15 idle minutes, configurable from 1 to 60. Requests and a 30-second reaper check expiry. A replacement keeps its original available for rollback while it is active or within its own idle window. |
 | `Portal:CatalogSeconds` | `600`; 1–3,600 seconds for catalog cache lifetime before refresh when needed |
-| `Portal:MaxSessionBytes` | `33,554,432` (32 MiB); 4,096–67,108,864 (64 MiB) per session, including cached HTML, input state, streams/actions and fixed allowance |
+| `Portal:MaxSessionBytes` | Defaults to 32 MiB. Range 65,536–67,108,864 bytes (64 KiB–64 MiB). Counts retained HTML, parameter names and values, stream and toggle mappings at their UTF-16 size, plus fixed overhead. |
 | `Portal:MaxAggregateSessionBytes` | Defaults to 128 MiB, maximum 512 MiB. The minimum is `MaxSessionBytes + MaxSoapBytes + 2 × MaxOutputBytes` (88 MiB with defaults). Simultaneous operations and pending replacements share the aggregate budget. |
 | `CatalogMonitor:Enabled` | `false`; optional SQL change detection |
 | `CatalogMonitor:IntervalSeconds` | `30`; 5–3,600 seconds |

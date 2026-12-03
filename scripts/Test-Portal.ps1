@@ -19,6 +19,16 @@ foreach ($variable in @('ASPNETCORE_ENVIRONMENT', 'DOTNET_ENVIRONMENT', 'PORTAL_
 }
 $runDirectory = $null; $stdoutPath = $null; $stderrPath = $null
 $ready = $false
+function Write-BrowserHostState([string]$stage) {
+    $processState = if ($server.HasExited) { "exited with code $($server.ExitCode)" } else { 'running' }
+    @(
+        "$stage - portal PID $($server.Id) $processState"
+        if ($IsLinux) {
+            (Select-String -LiteralPath '/proc/meminfo', '/proc/vmstat' -Pattern '^(MemAvailable:|SwapFree:|oom_kill )' -ErrorAction SilentlyContinue).Line
+            Get-Content -LiteralPath /sys/fs/cgroup/memory.events -ErrorAction SilentlyContinue
+        }
+    ) | Tee-Object -FilePath (Join-Path $runDirectory 'host.log') -Append | Write-Host
+}
 Push-Location $taskWorkspace
 try {
     $env:ASPNETCORE_ENVIRONMENT = 'Development'
@@ -58,9 +68,9 @@ try {
         }
     }
     if ($env:PORTAL_BROWSER_SUITE -eq 'report-links') {
-        # Make the request target bind first. The full suite exercises the default query limit.
-        $testConfiguration.Portal.MaxReportLinkQueryBytes = 1800
-        $testConfiguration.Portal.MaxReportLinkUrlBytes = 1810
+        # Admit the 2,049-character default and make the request target bind first in the byte-limit check.
+        $testConfiguration.Portal.MaxReportLinkQueryBytes = 4096
+        $testConfiguration.Portal.MaxReportLinkUrlBytes = 4106
     }
     $testConfiguration | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $testConfigFile -Encoding utf8
     dotnet dev-certs https
@@ -99,8 +109,17 @@ try {
             Start-Sleep -Milliseconds 200
         }
         if (!$ready) { throw 'Synthetic portal did not become ready before the readiness timeout.' }
-        npm run test:browser 2>&1 | Tee-Object -FilePath (Join-Path $runDirectory 'browser.log')
-        if ($LASTEXITCODE -ne 0) { throw "Browser assertions/runtime checks failed; see $runDirectory/browser.log." }
+        Write-BrowserHostState 'Before browser checks'
+        $browserLog = Join-Path $runDirectory 'browser.log'
+        npm run test:browser 2>&1 | Tee-Object -FilePath $browserLog
+        if ($LASTEXITCODE -ne 0) { throw "Browser assertions/runtime checks failed; see $browserLog." }
+        if ($env:PORTAL_BROWSER_SUITE -eq 'report-links' -and
+            !(Select-String -LiteralPath $browserLog -CaseSensitive -Pattern '^Report-link checks completed\.$' -Quiet)) {
+            throw "Report-links suite did not produce completion evidence; see $browserLog."
+        }
+    } catch {
+        if ($serverStarted) { Write-BrowserHostState 'Failure before cleanup' }
+        throw
     } finally {
         try {
             if ($serverStarted -and !$server.HasExited) {

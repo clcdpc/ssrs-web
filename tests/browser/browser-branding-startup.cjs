@@ -92,6 +92,7 @@ const { checkHeader, checkLogo, waitForHeader } = require("./branding-visual-ass
             console.log("START_CHARTS");
             assert.equal((await lines.next()).value, "CHARTS_READY");
             await require("./browser-chart-gallery.cjs")({ page, context, lines });
+            await require("./browser-subscription-rename.cjs")({ page, context, lines });
         }
     } finally { input.close(); await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

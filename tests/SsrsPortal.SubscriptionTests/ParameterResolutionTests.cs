@@ -14,6 +14,7 @@ public sealed class ParameterResolutionTests
     {
         public string Date { get; set; } = "11/1/2026 12:00:00 AM";
         public string Internal { get; set; } = "first-evaluation";
+        public string OrganizationId { get; set; } = "21";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var response = await base.SendAsync(request, ct);
@@ -22,6 +23,13 @@ public sealed class ParameterResolutionTests
             foreach (var parameter in xml.Descendants(ns + "ItemParameter"))
             {
                 var name = parameter.Element(ns + "Name")?.Value;
+                if (name == "OrganizationID")
+                {
+                    parameter.Element(ns + "ParameterTypeName")!.Value = "String";
+                    parameter.Element(ns + "DefaultValuesQueryBased")!.Value = "true";
+                    parameter.Element(ns + "DefaultValues")!.ReplaceNodes(new XElement(ns + "Value", OrganizationId));
+                    continue;
+                }
                 if (name is not ("beginDate" or "internalMode")) { continue; }
                 parameter.Element(ns + "DefaultValues")!.ReplaceNodes(new XElement(ns + "Value", name == "beginDate" ? Date : Internal));
             }
@@ -78,6 +86,54 @@ public sealed class ParameterResolutionTests
         var attachment = await runner.PrepareAsync(definition with { Delivery = "attachment" }, default);
         Assert.IsNotNull(attachment.Attachment);
         Assert.IsNull(attachment.Link);
+    }
+    [TestMethod]
+    [DataRow("link")]
+    [DataRow("both")]
+    public async Task UnrepresentableDynamicDefaultFailsBeforeRenderingOrSending(string mode)
+    {
+        DefaultsHandler? handler = null;
+        using var h = new Harness(wrapHandler: inner => handler = new(inner));
+        h.Options.MaxReportLinkQueryBytes = 4096;
+        var options = SubscriptionTests.Options;
+        var runner = SubscriptionTests.Runner(h, options);
+        var store = new SyntheticSubscriptionStore(options);
+        var service = new SubscriptionService(store, runner, options, h.Clock, h.Catalog, h.Parameters);
+        var delivery = new SyntheticSubscriptionDelivery();
+        var worker = SubscriptionTests.Worker(h, store, runner, delivery, options);
+        var owner = SubscriptionTests.Owner;
+        var definition = SubscriptionTests.Definition(mode) with { ReportPath = SyntheticSsrsHandler.OneInput };
+
+        handler!.OrganizationId = new string('x', 2048);
+        var saved = await service.CreateAsync(owner, definition, default);
+        var resolved = await runner.ResolveAsync(definition, default);
+        var opened = await h.Parameters.ResolveLinkAsync(resolved.Report, new Uri(resolved.Link!).Query, default);
+        Assert.IsNull(opened.Form.LinkErrors);
+        CollectionAssert.AreEqual(new[] { handler.OrganizationId }, opened.Form.Values["OrganizationID"]);
+        var id = await SubscriptionTests.Queue(store, owner, saved, h.Clock.GetUtcNow());
+
+        handler.OrganizationId += "x";
+        Assert.AreEqual(2064, Encoding.UTF8.GetByteCount("OrganizationID=" + handler.OrganizationId));
+        var edit = await Assert.ThrowsAsync<SubscriptionValidationException>(() =>
+            service.UpdateAsync(saved.Id, owner, new(definition, saved.Revision), default));
+        StringAssert.Contains(edit.Message, "attachment only");
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() => service.CreateAsync(owner, definition, default));
+        await worker.ExecuteAsync(id, default);
+        var failed = (await store.HistoryAsync(saved.Id, owner, default)).Single();
+        Assert.AreEqual("Failed", failed.Status);
+        Assert.AreEqual("report-link-inputs", failed.Diagnostic);
+        Assert.IsNull(failed.SendStartedUtc);
+        Assert.IsEmpty(delivery.Sent);
+        Assert.IsFalse(h.Mock.Observations.Any(o => o.Operation is "LoadReport" or "Render"));
+        var paused = await service.StateAsync(saved.Id, owner, new(false, saved.Revision), false, default);
+        await Assert.ThrowsAsync<SubscriptionValidationException>(() =>
+            service.StateAsync(saved.Id, owner, new(true, paused.Revision), false, default));
+
+        var attachment = await service.CreateAsync(owner, definition with { Delivery = "attachment" }, default);
+        await worker.ExecuteAsync(await SubscriptionTests.Queue(store, owner, attachment, h.Clock.GetUtcNow()), default);
+        var sent = delivery.Sent.Single().Report;
+        Assert.IsNotNull(sent.Attachment);
+        Assert.IsNull(sent.Link);
     }
     [TestMethod]
     public async Task NonQueryDependencyFreeHiddenExpressionStillDisablesLinks()

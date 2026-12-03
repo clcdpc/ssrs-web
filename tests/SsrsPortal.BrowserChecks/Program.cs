@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using SsrsPortal.Mock;
+using SsrsPortal.Services;
 using SsrsPortal.Tests;
 
 namespace SsrsPortal.BrowserChecks;
@@ -34,6 +35,7 @@ internal static class BrowserCheckRunner
             // branding and wide PNG in the successful cold-start scenario.
             var configuration = mode == "valid" ? new Dictionary<string, string?>
             {
+                ["Portal:MaxSessionBytes"] = "65536",
                 ["Subscriptions:Enabled"] = "true", ["Subscriptions:ConnectionString"] = "Server=localhost;Database=SsrsWeb;Integrated Security=true;Encrypt=true",
                 ["Subscriptions:PortalBaseUrl"] = "https://localhost", ["Subscriptions:From"] = "reports@example.invalid", ["Subscriptions:PostmarkServerToken"] = "synthetic-only"
             } : null;
@@ -109,6 +111,14 @@ internal static class BrowserCheckRunner
                         await process.StandardInput.FlushAsync();
                     }
                     else if (line == "RELEASE_CHARTS") { charts.Release.TrySetResult(); }
+                    else if (line is "RENAME_SUBSCRIPTION_REPORT" or "RENAME_SUBSCRIPTION_REPORT_AGAIN")
+                    {
+                        var name = line == "RENAME_SUBSCRIPTION_REPORT" ? "ONE INPUT" : "one input";
+                        mock!.CatalogItems = [new("/Training/Reports", "Folder"), new("/Training/Reports/" + name), new("/Training/Daily")];
+                        await host.Services.GetRequiredService<CatalogService>().RefreshFromSqlAsync(new(1, 0), deadline.Token);
+                        await process.StandardInput.WriteLineAsync("REPORT_RENAMED");
+                        await process.StandardInput.FlushAsync();
+                    }
                     else { Console.WriteLine(line); }
                 }
                 await process.WaitForExitAsync(deadline.Token);

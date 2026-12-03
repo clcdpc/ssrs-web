@@ -23,6 +23,7 @@ jobs:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
+      SSRS_SQL_RESULTS_DIRECTORY: artifacts/subscription-sql/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -73,6 +74,42 @@ jobs:
           $work = Join-Path $env:CLC_TEST_SCRATCH 'qualification'
           & "$env:RUNNER_TEMP/ssrs-test-tools/pwsh/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot artifacts/clc-deployment -OutputDirectory $work
           if ($LASTEXITCODE -ne 0) { throw 'Release package qualification failed.' }
+      - name: Run both subscription SQL suites on private SQL Server Express LocalDB
+        id: sql
+        shell: pwsh
+        run: |
+          $env:SSRS_TEST_LOCALDB_ID = [guid]::NewGuid().ToString('N')
+          $instance = "SsrsWeb_$env:SSRS_TEST_LOCALDB_ID"
+          sqllocaldb create $instance -s
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to create the runner-local SQL Server instance.' }
+          try {
+            Invoke-Sqlcmd -ServerInstance "(localdb)\$instance" -Database master -TrustServerCertificate -AbortOnError -ErrorAction Stop -Query @'
+          IF ISNULL(CONVERT(int, SERVERPROPERTY('IsLocalDB')), 0) <> 1 OR ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) <> 1
+              THROW 51000, 'Expected a private LocalDB instance with database create/drop permission.', 1;
+          SELECT @@VERSION AS SqlVersion;
+          '@ | Select-Object -ExpandProperty SqlVersion
+            ./scripts/Test-SubscriptionSql.ps1 -ResultsDirectory $env:SSRS_SQL_RESULTS_DIRECTORY
+          } finally {
+            sqllocaldb stop $instance -k
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to stop the private SQL instance.' }
+            sqllocaldb delete $instance
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to remove the private SQL instance.' }
+          }
+      - name: Require subscription SQL verification
+        shell: pwsh
+        env:
+          SQL_STEP_OUTCOME: ${{ steps.sql.outcome }}
+        run: |
+          if ($env:SQL_STEP_OUTCOME -ne 'success') { throw 'Required subscription SQL verification did not succeed.' }
+          ./scripts/Test-SubscriptionSql.ps1 -ResultsDirectory $env:SSRS_SQL_RESULTS_DIRECTORY -VerifyResultsOnly
+      - name: Retain SQL discovery and test results
+        if: ${{ !cancelled() && steps.sql.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: subscription-sql-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/subscription-sql/
+          if-no-files-found: error
+          retention-days: 7
   mock:
     # Defense in depth. Repository protections must also control untrusted
     # workflow changes; a submitted workflow can change this guard.
@@ -83,6 +120,8 @@ jobs:
       (github.event_name != 'pull_request' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      DEBUG: pw:browser
     steps:
       - uses: actions/checkout@v5
         with:
@@ -117,6 +156,8 @@ jobs:
           for file in scripts/*.cjs tests/browser/*.cjs src/SsrsPortal/wwwroot/js/*.js; do
             node --check "$file"
           done
+      - name: Test browser workflow failure handling
+        run: node --test tests/browser/browser-workflow.test.cjs
       - name: Check PowerShell syntax
         shell: pwsh
         run: |
@@ -125,6 +166,9 @@ jobs:
             $null = [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$syntaxErrors)
             if ($syntaxErrors) { throw ($syntaxErrors | Out-String) }
           }
+      - name: Test required SQL case discovery
+        shell: pwsh
+        run: ./tests/SsrsPortal.SubscriptionTests/Test-SqlDiscoveryGate.ps1
       - name: Test commit-bound administrative archives
         run: python tests/release/test_setup_archive.py
       - run: dotnet restore SsrsPortal.slnx --locked-mode
@@ -174,6 +218,7 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=low
       - name: Install locked Playwright Chromium and native dependencies
+        id: chromium
         # Install shared libraries/fonts on the GitHub-hosted Ubuntu runner.
         # Browsers are downloaded into this job's temporary path.
         # The harness launches Chromium before starting the portal
@@ -186,22 +231,30 @@ jobs:
           PORTAL_BROWSER_EXECUTABLE: ''
           PORTAL_BROWSER_SUITE: ''
       - name: Clipboard links at the combined URL byte limit
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         run: ./scripts/Test-Portal.ps1
         shell: pwsh
         env:
           PORTAL_BROWSER_EXECUTABLE: ''
           PORTAL_BROWSER_SUITE: report-links
-      - run: git diff --check
       - name: Subscription UI, delivery doubles and accessibility
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         run: ./scripts/Test-Portal.ps1
         shell: pwsh
         env:
           PORTAL_BROWSER_EXECUTABLE: ''
           PORTAL_BROWSER_SUITE: subscriptions
       - name: Cold-start branding and catalog root breadcrumbs through real HTTPS and Razor
-        run: dotnet run --project tests/SsrsPortal.BrowserChecks -c Release --no-build -- .
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/browser-runner
+          dotnet run --project tests/SsrsPortal.BrowserChecks -c Release --no-build -- . 2>&1 | tee artifacts/browser-runner/branding-breadcrumbs.log
         env:
           PORTAL_BROWSER_EXECUTABLE: ''
+      - run: git diff --check
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
       - name: Retain synthetic failure diagnostics
         if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@v4

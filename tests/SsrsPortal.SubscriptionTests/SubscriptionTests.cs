@@ -68,6 +68,8 @@ public sealed class SubscriptionTests
         var report = await h.Report("Check Ins by Day of Week by Hour");
         var roundTrip = await h.Parameters.ResolveLinkAsync(report, new Uri(result.Link).Query, default);
         Assert.IsTrue(roundTrip.Form.CanRun);
+        Assert.IsNull(roundTrip.Form.LinkErrors);
+        CollectionAssert.AreEqual((await runner.ResolveAsync(definition, default)).Effective, ParameterService.Flatten(roundTrip.Form.Values));
         CollectionAssert.AreEqual(new[] { "1", "2" }, roundTrip.Form.Values["branch"]);
         CollectionAssert.AreEqual(new[] { "" }, roundTrip.Form.Values["blankChoices"]);
         Assert.IsNotNull(result.Attachment);
@@ -79,6 +81,53 @@ public sealed class SubscriptionTests
         var result = await Runner(h).PrepareAsync(Definition("link") with { Parameters = new() { ["blankChoices"] = new(false, [null]) } }, default);
         StringAssert.Contains(result.Link!, "blankChoices%3Aisnull=true");
         Assert.IsNull(result.Attachment);
+    }
+    [TestMethod]
+    public async Task GeneratedQueryPreservesNamesAndOrderedSelectionsAtTheParserLimits()
+    {
+        using var h = new Harness();
+        var runner = Runner(h);
+        var report = await h.Report("One Input");
+        h.Options.MaxParameters = 3;
+        h.Options.MaxOptions = 3;
+        h.Options.MaxReportLinkQueryBytes = 4096;
+        var values = new Dictionary<string, string?[]>(StringComparer.Ordinal)
+        {
+            ["Name"] = ["日本語 + %2F&=", "", "日本語 + %2F&="],
+            ["name"] = [null],
+            [new string('n', 128)] = [new string('a', 2046) + "😀"]
+        };
+        var query = new Uri(runner.Link(report, values)).Query;
+        var parsed = ReportLinkQuery.Parse(query, h.Options);
+        Assert.IsEmpty(parsed.Errors);
+        Assert.AreEqual(values.Count, parsed.Values.Count);
+        foreach (var (name, selected) in values) { CollectionAssert.AreEqual(selected, parsed.Values[name]); }
+
+        values["extra"] = ["fourth input"];
+        Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, values));
+        values.Remove("extra");
+        values["Name"] = ["1", "2", "3", "4"];
+        Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, values));
+    }
+    [TestMethod]
+    public async Task GeneratedQueryRejectsInvalidOrLossySelectionsWithinTheByteBudget()
+    {
+        using var h = new Harness();
+        var runner = Runner(h);
+        var report = await h.Report("One Input");
+        h.Options.MaxReportLinkQueryBytes = 4096;
+        (string Name, string?[] Values)[] invalid =
+        [
+            ("", ["x"]), (new string('n', 129), ["x"]), ("a\u0085b", ["x"]), ("rs:Command", ["Render"]),
+            ("portal:noExecute", ["true"]), ("input:isnull", ["true"]), ("input", []),
+            ("input", [null, ""]), ("input", ["x", null]), ("input", [null, null]),
+            ("input", [new string('a', 2049)]), ("input", ["a\0b"]), ("input", ["\ud800"]), ("\udfff", ["x"])
+        ];
+        foreach (var (name, selections) in invalid)
+        {
+            var error = Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, new() { [name] = selections }));
+            Assert.AreEqual("report-link-inputs", error.Code);
+        }
     }
     [TestMethod]
     public async Task DynamicHiddenDefaultsDisableLinksButAllowAttachments()
@@ -286,7 +335,8 @@ public sealed class SubscriptionTests
         {
             using var other = await factory.Login(profile);
             Assert.AreEqual(0, (await other.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Length);
-            foreach (var path in new[] { "/api/subscriptions/" + view.Id, "/api/subscriptions/" + view.Id + "/history" })
+            var endpoint = $"/api/subscriptions/{view.Id}";
+            foreach (var path in new[] { endpoint, endpoint + "?reportPath=" + Uri.EscapeDataString(view.Definition.ReportPath), endpoint + "/history" })
             { using var response = await other.Http.GetAsync(path); Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode); }
             using var pause = await other.Post($"/api/subscriptions/{view.Id}/state", new SubscriptionState(false, view.Revision));
             Assert.AreEqual(HttpStatusCode.NotFound, pause.StatusCode);
@@ -304,6 +354,60 @@ public sealed class SubscriptionTests
         request.Headers.Add("RequestVerificationToken", csrf.GetProperty("token").GetString());
         return await client.Http.SendAsync(request);
     }
+
+    [TestMethod]
+    public async Task EditResolvesTheOwnedSavedPathAndOnlySavesChangesForThatReport()
+    {
+        using var factory = Factory();
+        const string oldPath = "/training/Daily", currentPath = "/Training/Daily", otherPath = "/Training/Monthly";
+        factory.Mock.CatalogItems = [new(oldPath), new(otherPath)];
+        using var user = await factory.Login();
+        using var create = await user.Post("/api/subscriptions", new SubscriptionWrite(Definition() with { ReportPath = oldPath }));
+        var created = (await create.Content.ReadFromJsonAsync<SubscriptionView>())!;
+        var endpoint = $"/api/subscriptions/{created.Id}";
+        var oldId = await user.Id("Daily");
+        factory.Mock.CatalogItems = [new(currentPath), new(otherPath)];
+        factory.Clock.Advance(TimeSpan.FromSeconds(factory.Services.GetRequiredService<PortalOptions>().CatalogSeconds + 1));
+
+        var edit = (await user.Http.GetFromJsonAsync<SubscriptionView>(endpoint + "?reportPath=" + Uri.EscapeDataString(oldPath)))!;
+        Assert.AreEqual(oldPath, edit.Definition.ReportPath);
+        Assert.AreNotEqual(oldId, await user.Id("Daily"));
+        using var differentWorkspace = await user.Http.GetAsync(endpoint + "?reportPath=" + Uri.EscapeDataString(otherPath));
+        Assert.AreEqual(HttpStatusCode.BadRequest, differentWorkspace.StatusCode);
+        using var different = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition with { ReportPath = otherPath }, edit.Revision));
+        Assert.AreEqual(HttpStatusCode.BadRequest, different.StatusCode);
+        using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(edit.Definition, edit.Revision));
+        Assert.AreEqual(HttpStatusCode.OK, save.StatusCode);
+        var stored = (await user.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Single();
+        Assert.AreEqual(currentPath, stored.Definition.ReportPath);
+        Assert.AreEqual(edit.Revision + 1, stored.Revision);
+    }
+
+    [TestMethod]
+    [DataRow("missing")]
+    [DataRow("hidden")]
+    [DataRow("excluded")]
+    public async Task InaccessibleSavedReportCannotBeOpenedOrSaved(string change)
+    {
+        using var factory = Factory();
+        const string path = "/Training/Daily";
+        factory.Mock.CatalogItems = [new(path)];
+        using var user = await factory.Login();
+        using var create = await user.Post("/api/subscriptions", new SubscriptionWrite(Definition() with { ReportPath = path }));
+        var view = (await create.Content.ReadFromJsonAsync<SubscriptionView>())!;
+        var options = factory.Services.GetRequiredService<PortalOptions>();
+        if (change == "excluded") { options.ExcludedPrefixes = [path]; }
+        else { factory.Mock.CatalogItems = change == "missing" ? [] : [new(path, Hidden: true)]; }
+        factory.Clock.Advance(TimeSpan.FromSeconds(options.CatalogSeconds + 1));
+
+        var endpoint = $"/api/subscriptions/{view.Id}";
+        using var details = await user.Http.GetAsync(endpoint + "?reportPath=" + Uri.EscapeDataString(path));
+        Assert.AreEqual(HttpStatusCode.NotFound, details.StatusCode);
+        using var save = await Send(user, HttpMethod.Put, endpoint, new SubscriptionWrite(view.Definition, view.Revision));
+        Assert.AreEqual(HttpStatusCode.NotFound, save.StatusCode);
+        Assert.AreEqual(view.Revision, (await user.Http.GetFromJsonAsync<SubscriptionView[]>("/api/subscriptions"))!.Single().Revision);
+    }
+
     [TestMethod]
     public async Task ExpiredCreateResumeAndPreviewRejectWhileEligibleMissedOnceRemainsValid()
     {

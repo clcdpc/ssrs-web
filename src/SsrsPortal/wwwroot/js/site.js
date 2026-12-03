@@ -27,12 +27,12 @@
         }
         return node;
     };
-    const request = async (url, body, signal) => {
+    const request = async (url, body, signal, keepalive = false) => {
         const response = await fetch(url, {
             method: body === undefined ? "GET" : "POST",
             headers: body === undefined ? {} : { "Content-Type": "application/json", "RequestVerificationToken": csrf },
             body: body === undefined ? undefined : JSON.stringify(body),
-            cache: "no-store", credentials: "same-origin", signal
+            cache: "no-store", credentials: "same-origin", signal, keepalive
         });
         if (!response.ok) {
             let message = response.status === 401 || response.status === 403
@@ -224,12 +224,13 @@
         const dropdownOpeners = new Map();
         let parameterBusy = true, canRun = false, executing = false, paging = false, closing = false, committing = false, toggling = false;
         let activeSession = null, displayedValues = null, executionRevision = 0, viewRevision = 0, executionController, pageController, pendingToken;
-        let interactionBridge;
+        let interactionBridge, retryExecution;
         const pendingSessions = new Set();
         const buttons = ["first", "previous", "next", "last"].map(name => document.getElementById(name));
         const exports = ["pdf", "xlsx", "docx", "csv"].map(name => document.getElementById(name));
         const closeButton = document.getElementById("cancel-session");
         const synchronizeButton = document.getElementById("resynchronize");
+        const viewerUrl = state => "/api/executions/" + encodeURIComponent(state.token) + "/viewer?revision=" + state.revision;
         const signature = input => JSON.stringify(Object.keys(input).sort().map(key => [key, input[key]]));
         const dirty = () => { document.getElementById("dirty").hidden = !parametersExpanded() || !activeSession || displayedValues === signature(values); };
         const presentParameters = () => {
@@ -258,7 +259,7 @@
             document.getElementById("page-label").textContent = activeSession ? "Page " + page + (pages === null ? " · total not yet known" : " of " + pages) : "";
             for (const link of exports) {
                 link.setAttribute("aria-disabled", String(unavailable));
-                if (activeSession?.valid) { link.href = "/api/executions/" + encodeURIComponent(activeSession.token) + "/exports/" + link.id; }
+                if (activeSession?.valid && !activeSession.needsSynchronization) { link.href = "/api/executions/" + encodeURIComponent(activeSession.token) + "/exports/" + link.id; }
                 else { link.removeAttribute("href"); }
             }
             printLink.setAttribute("aria-disabled", String(Boolean(unavailable)));
@@ -271,8 +272,8 @@
             }
             cancel.setAttribute("aria-hidden", String(!executing));
             cancel.disabled = !executing || committing;
-            synchronizeButton.hidden = !activeSession?.valid || !activeSession.needsSynchronization;
-            synchronizeButton.disabled = executing || paging || toggling || closing;
+            synchronizeButton.hidden = !retryExecution && (!activeSession?.valid || !activeSession.needsSynchronization);
+            synchronizeButton.disabled = executing || paging || toggling || closing || (viewer.hidden && parameterBusy);
             viewer.setAttribute("aria-busy", String(paging || toggling));
             const currentFrame = document.getElementById("report-frame");
             for (const control of currentFrame?.contentDocument?.querySelectorAll("button[data-portal-toggle]") || []) {
@@ -290,11 +291,12 @@
             const state = { ...window.history.state, ssrsReport: { path: canonicalUrl, token, attempted: true } };
             window.history.replaceState(state, "", canonicalUrl + entryQuery);
         };
-        const release = async token => {
+        const release = async (token, keepalive = false) => {
             if (!token) { return; }
-            try { await request("/api/executions/" + encodeURIComponent(token) + "/cancel", {}); }
+            try { await request("/api/executions/" + encodeURIComponent(token) + "/cancel", {}, undefined, keepalive); }
             catch (error) { if (error.status !== 404) { throw error; } }
             pendingSessions.delete(token);
+            if (retryExecution?.result.token === token) { retryExecution = null; }
         };
         const establish = async token => {
             try { await request("/api/executions/" + encodeURIComponent(token) + "/commit", {}); }
@@ -313,35 +315,62 @@
         // server-owned marker distinguishes sanitized output from error documents.
         const prepareFrame = (url, revision, signal, expectedRevision) => new Promise((resolve, reject) => {
             const frame = el("iframe", null, { title: "Isolated report content", sandbox: "allow-same-origin", referrerpolicy: "no-referrer", class: "frame-staging", "aria-hidden": "true", tabindex: "-1" });
-            let timer;
+            let timer, settled = false;
             const finish = (error) => {
+                if (settled) { return; }
+                settled = true;
                 clearTimeout(timer);
                 signal.removeEventListener("abort", aborted);
                 frame.onload = frame.onerror = null;
                 if (error) { frame.remove(); reject(error); } else { resolve(frame); }
             };
             const aborted = () => finish(new DOMException("Cancelled", "AbortError"));
-            frame.onload = () => {
+            const timeoutMessage = "Loading report output timed out.";
+            const loadFailed = (message = "The report output could not be loaded.", diagnostics) => {
+                const error = new Error(message + " Select Reload report output to try again.");
+                error.code = "view-load";
+                error.diagnostics = diagnostics;
+                finish(error);
+            };
+            frame.onload = async () => {
                 if (revision !== viewRevision || signal.aborted) { aborted(); return; }
                 try {
                     const doc = frame.contentDocument;
                     if (!doc?.querySelector('meta[name="ssrs-portal-report"][content="ready"]')) {
                         let problem;
                         try { problem = JSON.parse(doc?.body.textContent); } catch { /* Use the safe fallback. */ }
-                        const error = new Error(problem?.message ? problem.message + (problem.trace ? " Reference: " + problem.trace : "") : "The report output could not be loaded. Select View report to try again.");
-                        error.code = problem?.code;
-                        error.diagnostics = problem?.diagnostics;
+                        if (typeof problem?.code !== "string" || !problem.code) { loadFailed(); return; }
+                        const timedOut = problem.code === "timeout";
+                        const summary = timedOut ? timeoutMessage : problem.message || "The report output could not be loaded.";
+                        const message = summary + (problem.trace ? " Reference: " + problem.trace : "");
+                        if (timedOut || problem.code === "capacity") { loadFailed(message, problem.diagnostics); return; }
+                        const error = new Error(message);
+                        error.code = problem.code;
+                        error.diagnostics = problem.diagnostics;
                         finish(error);
                     } else if (expectedRevision !== undefined && doc.querySelector('meta[name="ssrs-portal-revision"]')?.content !== String(expectedRevision)) {
                         const error = new Error("This report view changed while it was loading. Reload report output to synchronize it.");
                         error.code = "view-stale";
                         finish(error);
-                    } else { finish(); }
-                } catch { finish(new Error("The report output could not be loaded. Select View report to try again.")); }
+                    } else {
+                        // The iframe load event also fires for broken subresources. Decode the
+                        // sanitizer's images in place without issuing another set of stream requests.
+                        const images = Array.from(doc.images);
+                        try {
+                            await Promise.all(images.map(image => image.decode()));
+                        } catch {
+                            loadFailed("A report image could not be displayed.");
+                            return;
+                        }
+                        if (revision !== viewRevision || signal.aborted) { aborted(); return; }
+                        if (images.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0)) { finish(); }
+                        else { loadFailed("A report image could not be displayed."); }
+                    }
+                } catch { loadFailed(); }
             };
-            frame.onerror = () => finish(new Error("The report output could not be loaded. Select View report to try again."));
+            frame.onerror = () => loadFailed();
             signal.addEventListener("abort", aborted, { once: true });
-            timer = setTimeout(() => finish(new Error("Loading report output timed out. Select View report to try again.")), 125000);
+            timer = setTimeout(() => loadFailed(timeoutMessage), 125000);
             if (signal.aborted) { aborted(); return; }
             frame.src = url;
             viewer.append(frame);
@@ -460,11 +489,18 @@
                 const frame = document.getElementById("report-frame");
                 frame.dataset.stale = "true";
                 frame.title = "Previous report output — reload required";
-                if (!["synchronize", "view-stale", "toggle-missing"].includes(error.code)) {
+                if (!["synchronize", "view-stale", "toggle-missing", "view-load"].includes(error.code)) {
                     error.message += " The displayed output may be out of date. Reload report output before continuing.";
                 }
             }
             expire(error);
+        };
+        const preparePage = async (session, state, revision, signal) => {
+            try { return await prepareFrame(state.viewerUrl, revision, signal, state.revision); }
+            catch (error) {
+                if (revision === viewRevision && error.code === "view-load") { session.retryPage = state; }
+                throw error;
+            }
         };
         const changeReport = async (action, focus) => {
             if (!activeSession?.valid || paging || executing || toggling || closing) { return; }
@@ -479,10 +515,14 @@
             announce(action ? "Updating report group…" : "Reloading report output…", false, false);
             let frame;
             try {
-                const state = await request("/api/executions/" + encodeURIComponent(session.token) +
+                if (retryExecution) { await release(retryExecution.result.token); signal.throwIfAborted(); }
+                // A published revision only needs its viewer GET retried. An unknown
+                // mutation outcome still goes through the server's synchronization path.
+                const state = session.retryPage ?? await request("/api/executions/" + encodeURIComponent(session.token) +
                     (action ? "/toggle/" + encodeURIComponent(action) : "/synchronize"), {}, signal);
+                delete session.retryPage;
                 if (revision !== viewRevision || signal.aborted) { return; }
-                frame = await prepareFrame(state.viewerUrl, revision, signal, state.revision);
+                frame = await preparePage(session, state, revision, signal);
                 if (revision !== viewRevision || signal.aborted) { frame.remove(); return; }
                 // Preserve navigation performed while the old output was still
                 // visible, including that control's current input modality. Its
@@ -502,7 +542,7 @@
                 if (revision === viewRevision) { toggling = false; controls(); }
             }
         };
-        synchronizeButton.addEventListener("click", () => changeReport(null));
+        synchronizeButton.addEventListener("click", () => retryExecution ? loadExecution(null, retryExecution) : changeReport(null));
         window.addEventListener("pagehide", () => { interactionBridge?.remove(); pageController?.abort(); });
         const expire = error => {
             if (error.code === "session" && activeSession) {
@@ -520,14 +560,17 @@
             const revision = ++viewRevision;
             pageController?.abort();
             pageController = new AbortController();
+            const signal = pageController.signal;
             paging = true;
             controls();
             document.getElementById("diagnostic-details")?.remove();
             announce("Loading page " + target + "…", false, false);
             try {
-                const state = await request("/api/executions/" + encodeURIComponent(session.token) + "/page/" + target, {}, pageController.signal);
+                if (retryExecution) { await release(retryExecution.result.token); signal.throwIfAborted(); }
+                const state = await request("/api/executions/" + encodeURIComponent(session.token) + "/page/" + target, {}, signal);
                 if (revision !== viewRevision) { return; }
-                const frame = await prepareFrame(state.viewerUrl, revision, pageController.signal, state.revision);
+                const frame = await preparePage(session, state, revision, signal);
+                if (revision !== viewRevision || signal.aborted) { frame.remove(); return; }
                 display(frame, { ...session, ...state });
                 announce("Page " + state.page + " loaded.", false, false);
             } catch (error) {
@@ -598,6 +641,11 @@
         window.addEventListener("pagehide", () => {
             ++version; ++executionRevision; ++viewRevision;
             disposeChoices(); controller?.abort(); executionController?.abort(); pageController?.abort();
+            for (const token of pendingSessions) {
+                if (token !== window.history.state?.ssrsReport?.token && !(committing && token === pendingToken)) {
+                    void release(token, true).catch(() => {}); // Idle expiry covers an interrupted departure.
+                }
+            }
         });
         window.addEventListener("pageshow", event => { if (event.persisted) { window.location.reload(); } });
         const busy = on => {
@@ -671,14 +719,19 @@
                     throw new Error("Review the report inputs before copying a link.");
                 }
                 const url = new URL(canonicalUrl, window.location.origin);
+                const unsupported = "These inputs cannot be reproduced in a report link. Use fewer or shorter inputs, or select View report.";
+                const maxNameLength = Number(report.dataset.maxLinkNameLength), maxValueLength = Number(report.dataset.maxLinkValueLength);
+                if (fields.length > Number(report.dataset.maxLinkParameters)) { throw new Error(unsupported); }
                 for (const field of fields) {
-                    const selected = values[field.name];
-                    if (!selected?.length || selected.some(v => v === null) && (selected.length !== 1 || !field.nullable) ||
-                        field.name.includes(":") || field.name.startsWith("portal:")) {
-                        throw new Error("These input selections cannot be represented in a report link.");
+                    const name = field.name, selected = values[name];
+                    if (!name.length || name.length > maxNameLength || /[:\p{Cc}]/u.test(name) || !name.isWellFormed() ||
+                        !selected?.length || selected.length > field.selectionLimit ||
+                        selected.some(v => v === null ? selected.length !== 1 || !field.nullable :
+                            v.length > maxValueLength || v.includes("\0") || !v.isWellFormed())) {
+                        throw new Error(unsupported);
                     }
-                    if (selected[0] === null) { url.searchParams.append(field.name + ":isnull", "true"); }
-                    else { for (const value of selected) { url.searchParams.append(field.name, value); } }
+                    if (selected[0] === null) { url.searchParams.append(name + ":isnull", "true"); }
+                    else { for (const value of selected) { url.searchParams.append(name, value); } }
                 }
                 if (fields.length && noExecute) { url.searchParams.append("portal:noExecute", "true"); }
                 const encoder = new TextEncoder();
@@ -1342,6 +1395,10 @@
             // An explicit View report acknowledges link-only errors (for example
             // an unknown query key) after reviewing the valid visible selections.
             linkErrors = [];
+            await loadExecution({ values: structuredClone(values), defaulted: [...defaulted], replaceToken: activeSession?.valid ? activeSession.token : null });
+        });
+        const loadExecution = async (input, retry) => {
+            if (executing || toggling || closing) { return; }
             const revision = ++executionRevision;
             const outputRevision = ++viewRevision;
             if (paging && activeSession?.valid) {
@@ -1352,37 +1409,41 @@
             }
             pageController?.abort();
             paging = false;
-            const source = activeSession?.valid ? activeSession.token : null;
-            const input = { values: structuredClone(values), defaulted: [...defaulted], replaceToken: source };
-            const submitted = signature(input.values);
+            const source = retry ? retry.source : input.replaceToken;
+            const submitted = retry ? retry.submitted : signature(input.values);
+            const retryFocused = retry && document.activeElement === synchronizeButton;
+            if (retryExecution && !retry && !activeSession?.valid) { remember(null); }
+            retryExecution = null;
             executionController = new AbortController();
             const signal = executionController.signal;
             executing = true;
             controls();
             document.getElementById("diagnostic-details")?.remove();
-            announce("Running report…", false, false);
-            let result, frame;
+            announce(retry ? "Reloading report output…" : "Running report…", false, false);
+            let result = retry?.result, frame;
             try {
                 // Retry a previously interrupted cleanup before reserving again.
-                for (const token of pendingSessions) { await release(token); }
+                for (const token of pendingSessions) { if (token !== result?.token) { await release(token); } }
                 if (activeSession?.needsCommit) {
                     if (!await establish(activeSession.token)) { throw new Error("Session cleanup could not be confirmed. Select View report to try again."); }
                     activeSession.needsCommit = false;
                 }
-                result = await request("/api/reports/" + id + "/run", input, signal);
+                result ??= await request("/api/reports/" + id + "/run", input, signal);
                 pendingSessions.add(result.token);
                 if (revision !== executionRevision || signal.aborted) { await release(result.token); return; }
                 pendingToken = result.token;
                 announce("Loading report output…", false, false);
-                frame = await prepareFrame("/api/executions/" + encodeURIComponent(result.token) + "/viewer?revision=" + result.revision, outputRevision, signal, result.revision);
+                frame = await prepareFrame(viewerUrl(result), outputRevision, signal, result.revision);
                 if (revision !== executionRevision || signal.aborted) { frame.remove(); await release(result.token); return; }
                 // Once commit starts, finish adoption even if its HTTP reply is
                 // lost. Info confirms whether the idempotent promotion succeeded.
                 committing = true;
                 controls();
                 const confirmed = await establish(result.token);
+                if (revision !== executionRevision || signal.aborted) { frame.remove(); return; }
                 displayedValues = submitted;
                 display(frame, { ...result, needsCommit: !confirmed, sourceToken: source });
+                if (retryFocused && document.activeElement === document.body) { frame.focus({ preventScroll: true }); }
                 pendingSessions.delete(result.token);
                 pendingToken = null;
                 if (confirmed) { announce("Report loaded.", false, false); }
@@ -1390,7 +1451,10 @@
             } catch (error) {
                 frame?.remove();
                 // Failure leaves the previous frame, page and downloads intact.
-                if (result?.token && result.token !== activeSession?.token) {
+                if (result && error.code === "view-load" && revision === executionRevision && !signal.aborted) {
+                    retryExecution = { result, source, submitted };
+                    if (!activeSession?.valid) { remember(result.token); }
+                } else if (result?.token && result.token !== activeSession?.token) {
                     try { await release(result.token); } catch { /* Expiry is the server-side fallback. */ }
                 }
                 if (revision === executionRevision) {
@@ -1404,13 +1468,18 @@
                     }
                     pendingToken = null;
                     if (error.name === "AbortError") { announce("Request cancelled. Select View report to try again.", false, false); }
+                    else if (result && result.token !== activeSession?.token) { showFailure(error); }
                     else if (activeSession?.needsSynchronization) { outOfDate(error); }
                     else { expire(error); }
                 }
             } finally {
-                if (revision === executionRevision) { executing = committing = false; controls(); }
+                if (revision === executionRevision) {
+                    executing = committing = false;
+                    controls();
+                    if (retryFocused && retryExecution && document.activeElement === document.body) { synchronizeButton.focus(); }
+                }
             }
-        });
+        };
         cancel.addEventListener("click", async () => {
             if (!executing || committing) { return; }
             const revision = ++executionRevision;
@@ -1419,7 +1488,10 @@
             try {
                 await release(pendingToken);
                 if (activeSession?.valid) { await request("/api/executions/" + encodeURIComponent(activeSession.token) + "/replacement/cancel", {}); }
-                if (revision === executionRevision) { announce("Request cancelled. Select View report to try again.", false, false); }
+                if (revision === executionRevision) {
+                    if (!activeSession?.valid) { remember(null); }
+                    announce("Request cancelled. Select View report to try again.", false, false);
+                }
             } catch (error) { if (revision === executionRevision) { showFailure(error); } }
             finally { if (revision === executionRevision) { pendingToken = null; executing = false; controls(); } }
         });
@@ -1433,18 +1505,21 @@
             // Replace legacy addresses only after the server has admitted the report.
             window.history.replaceState(window.history.state, "", canonicalUrl + entryQuery);
             if (recoveryToken) {
-                let recoveryFrame;
+                let recoveryFrame, info;
+                const revision = ++viewRevision;
+                pageController = new AbortController();
+                const signal = pageController.signal;
                 try {
-                    let info = await request("/api/executions/" + encodeURIComponent(recoveryToken) + "/info");
+                    info = await request("/api/executions/" + encodeURIComponent(recoveryToken) + "/info", undefined, signal);
                     if (info.reportId !== report.dataset.id) { throw new Error("This report session is unavailable. Select View report to run it again."); }
                     values = info.input.values || {};
                     defaulted = info.input.defaulted || [];
                     displayedValues = signature(values);
-                    pageController = new AbortController();
                     if (info.needsSynchronization) {
-                        info = { ...info, ...await request("/api/executions/" + encodeURIComponent(info.token) + "/synchronize", {}, pageController.signal) };
+                        info = { ...info, ...await request("/api/executions/" + encodeURIComponent(info.token) + "/synchronize", {}, signal) };
                     }
-                    recoveryFrame = await prepareFrame("/api/executions/" + encodeURIComponent(info.token) + "/viewer?revision=" + info.revision, ++viewRevision, pageController.signal, info.revision);
+                    recoveryFrame = await prepareFrame(viewerUrl(info), revision, signal, info.revision);
+                    if (revision !== viewRevision || signal.aborted) { recoveryFrame.remove(); return; }
                     let confirmed = !info.pending;
                     if (info.pending) {
                         try { confirmed = await establish(info.token); }
@@ -1452,13 +1527,30 @@
                             if (error.code === "session" || error.status === 401 || error.status === 403) { throw error; }
                         }
                     }
+                    if (revision !== viewRevision || signal.aborted) { recoveryFrame.remove(); return; }
                     display(recoveryFrame, { ...info, needsCommit: !confirmed });
                     recoveryFrame = null;
                     if (!confirmed) { recoveryError = new Error("Report loaded; session cleanup could not be confirmed. Select View report to retry."); }
-                } catch (error) { recoveryFrame?.remove(); recoveryError = error; remember(null); }
+                } catch (error) {
+                    recoveryFrame?.remove();
+                    if (revision !== viewRevision || signal.aborted) { return; }
+                    recoveryError = error;
+                    if (error.code === "view-load") {
+                        if (info.pending) {
+                            retryExecution = { result: info, source: info.sourceToken, submitted: displayedValues };
+                            pendingSessions.add(info.token);
+                        } else {
+                            // A restored session can still be in use in another tab. Retry it as
+                            // an existing page so abandoning a failed read never cancels that session.
+                            activeSession = { ...info, valid: true, needsSynchronization: true,
+                                retryPage: { ...info, viewerUrl: viewerUrl(info) } };
+                        }
+                        remember(info.token);
+                    } else { remember(null); }
+                }
             }
-            linkInitialization = !activeSession && Boolean(entryQuery);
-            await refresh(!activeSession);
+            linkInitialization = !activeSession && !retryExecution && Boolean(entryQuery);
+            await refresh(!activeSession && !retryExecution);
             if (recoveryError) { showFailure(recoveryError); }
             else if (report.dataset.sessionMessage) {
                 remember(null);

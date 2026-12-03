@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const { checkHeader, checkLogo, checkLogoBounds } = require("./branding-visual-assertions.cjs");
 
-module.exports = async ({ page, context, scan, inputsReady }) => {
+module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
     const catalog = await (await context.request.get("/api/catalog")).json();
     const deep = catalog.find(e => e.name.startsWith("Check Ins by Day of Week by Hour with a very long"));
     const report = catalog.find(e => e.name === "Check Ins by Day of Week by Hour");
@@ -138,10 +138,16 @@ module.exports = async ({ page, context, scan, inputsReady }) => {
                     if (width === 1440) { await shot(fixture.name + "-focus-1440"); }
                 }
                 if (width === 320) {
-                    if (logoVisible) { await page.locator(".brand-logo").click(); }
-                    else { await brand.press("Enter"); }
+                    const reportUrl = page.url();
+                    await Promise.all([
+                        page.waitForURL(baseURL + "/", { waitUntil: "load" }),
+                        logoVisible ? page.locator(".brand-logo").click() : brand.press("Enter")
+                    ]);
                     assert.equal(new URL(page.url()).pathname, "/", "Logo and fallback still navigate to the catalog.");
-                    await page.goBack(); await settle();
+                    await page.getByRole("searchbox", { name: "Search available reports" }).waitFor();
+                    await page.goBack();
+                    assert.equal(page.url(), reportUrl, "Back restores the branded report.");
+                    await settle();
                 }
             }
         }

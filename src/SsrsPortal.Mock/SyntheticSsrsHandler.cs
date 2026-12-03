@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace SsrsPortal.Mock;
 
-public enum MockFailure { None, Unauthorized, Forbidden, Redirect, Fault, Malformed, Dtd, Oversized, Slow, Empty, LargeOutput, WrongMime, Unavailable, ToggleNotFound, ToggleLostResponse, HtmlPdf }
+public enum MockFailure { None, Unauthorized, Forbidden, Redirect, Fault, Malformed, Dtd, Oversized, Slow, Empty, LargeOutput, WrongMime, Unavailable, ToggleNotFound, ToggleLostResponse, HtmlPdf, MissingChartStream }
 public sealed record SoapObservation(string Operation, string? ExecutionId, XDocument Request, string? UserAgent = null);
 public sealed record SyntheticCatalogItem(string Path, string Type = "Report", bool Hidden = false, string? ModifiedDate = "2026-10-10T00:00:00Z", string? Identity = null);
 
@@ -328,7 +328,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
                  ("lost", "Lost toggle reply"), ("missing", "Toggle not found"), ("unknown", "Unknown page count"), ("reportviewer", "ReportViewer capture"),
                  ("native-layout", "Native report layout"), ("charts", "Chart gallery")]);
         }
-        else if (path == OneInput)
+        else if (path.Equals(OneInput, StringComparison.OrdinalIgnoreCase))
         {
             Add("OrganizationID", "Integer", "OrganizationID", defaults: ["21"]);
         }
@@ -569,7 +569,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             if (e.Values.GetValueOrDefault("behavior")?.FirstOrDefault() == "charts")
             {
                 streamNames = ChartNames(e);
-                html = $"<h2>Page {section}</h2>" + string.Concat(streamNames.Select(name =>
+                html += string.Concat(streamNames.Select(name =>
                     $"<img alt='{name}' src='https://synthetic.invalid/ReportServer?{Uri.EscapeDataString(Expandable)}&amp;rs:SessionID={id}&amp;rs:Format=HTML5&amp;rs:ImageID={name}'/>"));
             }
             ownerMark += " Visibility: " + string.Join(';', e.Expanded.Order(StringComparer.Ordinal));
@@ -584,6 +584,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             _ => throw new InvalidOperationException()
         };
         var bytes = failure == MockFailure.Empty ? [] : failure == MockFailure.LargeOutput ? new byte[17 * 1024 * 1024] : payload.Bytes;
+        if (failure == MockFailure.MissingChartStream) { streamNames = streamNames[1..]; }
         return new XElement("result", E(Execution, "Result", Convert.ToBase64String(bytes)), E(Execution, "Extension", payload.Extension),
             E(Execution, "MimeType", failure == MockFailure.WrongMime ? (format == "HTML5" ? "application/octet-stream" : "text/html") : payload.Mime), E(Execution, "Encoding", "utf-8"), E(Execution, "Warnings", null),
             E(Execution, "StreamIds", format == "HTML5" ? streamNames.Select(s => E(Execution, "string", s)) : null));
@@ -624,7 +625,10 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
                 $"href=\"https://synthetic.invalid/ReportServer?{report}&amp;rs:SessionID={id}&amp;rs:Format=HTML5&amp;rs:Command=Render&amp;rs%3aShowHideToggle={toggle}&amp;rc:Section={page}\"";
             return $"<a tabindex=\"1\" {action}><img src=\"https://synthetic.invalid/ReportServer?rs:Command=Get&amp;rc:GetImage=8.0.0Toggle{(expanded ? "Minus" : "Plus")}.gif\" alt=\"{(expanded ? "Collapse" : "Expand")}\" /></a>";
         }
-        var html = new StringBuilder($"<style>table{{border-collapse:collapse;width:100%}}td,th{{padding:8px;border:1px solid gray}}.spacer{{height:900px}}</style><link rel='stylesheet' href='{Resource("style")}'/><h2>Page {page}</h2><p>Synthetic expandable report</p><table><tr><th>Group</th><th>Contents</th></tr>");
+        var singleChart = e.Values.GetValueOrDefault("behavior")?.FirstOrDefault() != "charts";
+        var html = new StringBuilder("<style>table{border-collapse:collapse;width:100%}td,th{padding:8px;border:1px solid gray}.spacer{height:900px}</style>");
+        if (singleChart) { html.Append($"<link rel='stylesheet' href='{Resource("style")}'/>"); }
+        html.Append($"<h2>Page {page}</h2><p>Synthetic expandable report</p><table><tr><th>Group</th><th>Contents</th></tr>");
         html.Append($"<tr><td>{Control("4iT0", true)} Single level</td><td>Independent row</td></tr>");
         if (e.Expanded.Contains("4iT0")) { html.Append("<tr><td>Single detail</td><td>Single-level expanded content</td></tr>"); }
         html.Append($"<tr><td>{Control("1iT0")} Library</td><td>Parent group</td></tr>");
@@ -664,7 +668,9 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             if (e.Expanded.Contains("231iT0R0x11")) { html.Append("<tr><td>Independent numeric detail</td><td>46</td><td>Expanded sibling</td></tr>"); }
             html.Append("<tr><td>1</td><td>3</td><td>Ordinary numeric cell</td></tr></table>");
         }
-        html.Append($"<div class='spacer'>Scroll preservation fixture</div><img src='{Resource("chart")}' alt='Synthetic chart'/><script>parent.document.body.dataset.pwned='yes'</script><a href='javascript:alert(1)' onclick='alert(1)'>Unsafe action</a>");
+        html.Append("<div class='spacer'>Scroll preservation fixture</div>");
+        if (singleChart) { html.Append($"<img src='{Resource("chart")}' alt='Synthetic chart'/>"); }
+        html.Append("<script>parent.document.body.dataset.pwned='yes'</script><a href='javascript:alert(1)' onclick='alert(1)'>Unsafe action</a>");
         return html.ToString();
     }
     private static byte[] OpenXml(string entry, string text)

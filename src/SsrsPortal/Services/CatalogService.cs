@@ -180,65 +180,58 @@ public sealed class CatalogService(SsrsClient soap, PortalOptions options, TimeP
             }
             var policy = PathPolicy.Identity(options);
             var items = new Dictionary<string, CatalogItem>(StringComparer.OrdinalIgnoreCase);
-            var folderVisibility = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            var synthesizedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var root in options.AllowedRoots.ToArray())
+            var folderHidden = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var roots = options.AllowedRoots.ToArray();
+            var includesHome = roots.Contains("/");
+            var accessibleRoots = new List<string>();
+            foreach (var root in roots)
             {
-                if (!PathPolicy.Permitted(root, options))
+                if (PathPolicy.Permitted(root, options) && await CanListAsync(root))
                 {
-                    continue;
+                    accessibleRoots.Add(root);
                 }
-                // ListChildren omits the queried folder and ancestors above it. Never invent a
-                // visible root: verify each distinct ancestor through authoritative SOAP metadata.
-                var hidden = false;
-                for (var ancestor = root; ancestor.Length > 0; ancestor = ancestor[..ancestor.LastIndexOf('/')])
+            }
+            async Task<bool> CanListAsync(string path)
+            {
+                var parent = path[..path.LastIndexOf('/')];
+                if (parent.Length == 0 && includesHome && path != "/") { parent = "/"; }
+                if (parent.Length > 0 && !await CanListAsync(parent)) { return false; }
+                if (!folderHidden.TryGetValue(path, out var hidden))
                 {
-                    if (!folderVisibility.TryGetValue(ancestor, out var visibleFolder))
-                    {
-                        visibleFolder = await soap.VisibleFolderAsync(ancestor, ct);
-                        folderVisibility.Add(ancestor, visibleFolder);
-                    }
-                    if (!visibleFolder)
-                    {
-                        hidden = true;
-                        break;
-                    }
+                    hidden = !await soap.VisibleFolderAsync(path, ct);
+                    folderHidden.Add(path, hidden);
                 }
-                // An overlapping outer root may already have supplied this folder's full item
-                // metadata. Keep it, but reject a contradictory type/visibility observation.
-                if (items.TryGetValue(root, out var existingRoot))
-                {
-                    if (existingRoot.Type != "Folder" || existingRoot.Hidden != hidden)
-                    {
-                        throw new PortalException("service", message: "Catalog refresh received contradictory root folder type or visibility metadata.");
-                    }
-                }
-                else
-                {
-                    Add(new CatalogItem(root, root.Split('/').Last(), "Folder", hidden));
-                    synthesizedRoots.Add(root);
-                }
-                if (hidden)
-                {
-                    continue;
-                }
+                return !hidden;
+            }
+            foreach (var root in accessibleRoots)
+            {
                 foreach (var item in await soap.ListAsync(root, ct))
                 {
+                    if (!PathPolicy.Within(item.Path, root))
+                    {
+                        continue;
+                    }
+                    if (folderHidden.TryGetValue(item.Path, out var hidden) && (item.Type != "Folder" || item.Hidden != hidden))
+                    {
+                        throw new PortalException("service", message: "Catalog refresh received contradictory folder type or visibility metadata.");
+                    }
                     Add(item);
+                }
+            }
+            // ListChildren omits its own root. Prefer the full item from any overlapping listing.
+            foreach (var root in accessibleRoots)
+            {
+                if (!items.ContainsKey(root))
+                {
+                    Add(new CatalogItem(root, root.Split('/').Last(), "Folder", false));
                 }
             }
             void Add(CatalogItem item)
             {
-                if (items.TryGetValue(item.Path, out var previous) && previous != item)
+                if (!items.TryAdd(item.Path, item) && items[item.Path] != item)
                 {
-                    if (!synthesizedRoots.Remove(item.Path) || previous.Type != "Folder" || item.Type != "Folder" || previous.Hidden != item.Hidden)
-                    {
-                        throw new PortalException("service", message: "Catalog refresh received contradictory duplicate item metadata.");
-                    }
-                    // An outer enumeration replaces a verified inner-root placeholder with the
-                    // actual folder item. Other contradictory duplicate metadata still fails closed.
+                    throw new PortalException("service", message: "Catalog refresh received contradictory duplicate item metadata.");
                 }
-                items[item.Path] = item;
                 if (items.Count > options.MaxMetadataItems)
                 {
                     throw new PortalException("limit");

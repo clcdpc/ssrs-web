@@ -23,15 +23,12 @@ public sealed class SqlSubscriptionTests
     [ClassInitialize]
     public static async Task Initialize(TestContext context)
     {
-        if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("Optional integrated SQL Server fixture requires a local Windows SQL Server administrator. Run on the documented SQL qualification host."); }
-        var admin = "Server=localhost;Database=master;Integrated Security=true;Encrypt=true;TrustServerCertificate=true;Connect Timeout=2;Pooling=false";
-        await using var db = new SqlConnection(admin);
-        try { await db.OpenAsync(); }
-        catch (SqlException) { Assert.Inconclusive("Local SQL Server unavailable; run SQL qualification on the documented host."); }
-        if (await db.QuerySingleAsync<int>("SELECT IS_SRVROLEMEMBER('sysadmin');") != 1) { Assert.Inconclusive("SQL fixture requires permission to create/drop its isolated test database."); }
-        database = "SsrsWeb_SubscriptionTests_" + Guid.NewGuid().ToString("N");
-        await db.ExecuteAsync($"CREATE DATABASE [{database}];");
-        connectionString = new SqlConnectionStringBuilder(admin) { InitialCatalog = database }.ConnectionString;
+        await SqlSubscriptionFixture.CheckAvailableAsync(typeof(SqlSubscriptionTests));
+        await using var db = new SqlConnection(SqlSubscriptionFixture.Admin);
+        var name = "SsrsWeb_SubscriptionTests_" + Guid.NewGuid().ToString("N");
+        await db.ExecuteAsync($"CREATE DATABASE [{name}];");
+        database = name;
+        connectionString = new SqlConnectionStringBuilder(SqlSubscriptionFixture.Admin) { InitialCatalog = database }.ConnectionString;
         await using var target = new SqlConnection(connectionString); await target.OpenAsync();
         var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "001-Subscriptions.sql"));
         for (var repeat = 0; repeat < 2; repeat++)

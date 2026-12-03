@@ -75,7 +75,7 @@ All settings belong under `Subscriptions` in the existing external file. Default
 
 `PostmarkServerToken` and `From` are required only when enabled. `PortalBaseUrl` must be an HTTPS origin with no path, query or credentials. Connection `Initial Catalog` must be `SsrsWeb`.
 
-Link and combined delivery use the portal's shared byte limits at creation, editing and execution. A resolved link that exceeds either limit fails before delivery. Choose fewer inputs or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](README.md#report-link-hosting)
+Link and combined delivery check the portal's encoded byte limits and round-trip the resolved inputs through the report link parser at creation, editing, resumption and execution. If a dynamic default fits the byte limits but cannot be reproduced, the execution fails before rendering or delivery with diagnostic `report-link-inputs`. Choose fewer or shorter inputs, or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](README.md#report-link-hosting)
 
 Schedule definitions are independent of Hangfire job IDs. Options include one-time; elapsed-minute intervals (5–10080 minutes); local daily/every N days; selected weekdays/every N weeks; selected month days; relative weekdays (first through fourth or last); and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
 

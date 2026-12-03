@@ -107,19 +107,31 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
             assert.equal(freshRuns, 0); assert.equal(await fresh.getByLabel("Precise date", { exact: true }).inputValue(), precise);
             copied.searchParams.delete("portal:noExecute"); await fresh.goto(copied.href);
             await fresh.waitForFunction(() => Boolean(history.state?.ssrsReport?.token) && !document.querySelector("#run").disabled);
+            const freshToken = await fresh.evaluate(() => history.state.ssrsReport.token);
+            const { input } = await (await freshContext.request.get("/api/executions/" + freshToken + "/info")).json();
+            assert.deepEqual(input.values.lines, ["First + entry", "日本語 & second"]);
+            assert.deepEqual(input.values.workstations, ["3500", "4192"]);
+            assert.deepEqual(input.values.note, [null]); assert.deepEqual(input.values.blank, [""]);
             assert.equal(freshRuns, 1); await fresh.locator("#cancel-session").click();
         } finally { await freshContext.close(); }
 
         await open("Default Showcase", "?portal:noExecute=true");
         const entries = page.getByLabel("Multiple entries", { exact: true });
+        if (process.env.PORTAL_BROWSER_SUITE === "report-links") {
+            const maxValue = "x".repeat(2048);
+            await entries.fill(maxValue);
+            const boundaryLink = await copy();
+            await page.goto(boundaryLink.href); await inputsReady();
+            assert.equal(await entries.inputValue(), maxValue);
+        }
         const seed = "日本語 + & %\nsecond";
         await entries.fill(seed);
         const baseline = await copy();
         const queryBytes = Buffer.byteLength(baseline.search.slice(1));
         const targetBytes = Buffer.byteLength(baseline.pathname + baseline.search);
-        const [queryLimit, urlLimit] = process.env.PORTAL_BROWSER_SUITE === "report-links" ? [1800, 1810] : [2048, 4096];
+        const [queryLimit, urlLimit] = process.env.PORTAL_BROWSER_SUITE === "report-links" ? [4096, 4106] : [2048, 4096];
         const room = Math.min(queryLimit - queryBytes, urlLimit - targetBytes);
-        const atLimit = seed + "x".repeat(room);
+        const atLimit = seed + "%".repeat(Math.floor(room / 3)) + "x".repeat(room % 3);
         await entries.fill(atLimit);
         const accepted = await copy();
         assert.deepEqual(accepted.searchParams.getAll("lines"), atLimit.split("\n"));
@@ -136,6 +148,47 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
         const runRequest = page.waitForRequest(request => request.url().endsWith("/run"));
         await page.locator("#run").click(); await ready();
         assert.deepEqual((await runRequest).postDataJSON().values.lines, (atLimit + "x").split("\n"));
+        await close();
+
+        const csrf = (await (await context.request.get("/api/csrf")).json()).token;
+        const linkEndpoint = "/api/reports/" + catalog.find(e => e.name === "Default Showcase").id + "/link-parameters";
+        const rejectedCopy = async () => {
+            await page.locator("#copy-report-link").click();
+            await page.getByText("These inputs cannot be reproduced in a report link. Use fewer or shorter inputs, or select View report.", { exact: true }).waitFor();
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), accepted.href);
+            assert.equal(await page.locator("#run").isEnabled(), true);
+        };
+        // Supply resolved defaults that cannot be typed into ordinary controls. Compare the would-be URL with the real receiver.
+        for (const [name, value] of [["lines", "x".repeat(2049)], ["lines", "a\0b"], ["lines", "\ud800"],
+            ["lines:isnull", "true"], ["portal:noExecute", "true"], ["a\u0085b", "x"], ["n".repeat(129), "x"]]) {
+            const response = await context.request.post(linkEndpoint, { headers: { RequestVerificationToken: csrf },
+                data: { query: new URLSearchParams([[name, value]]).toString() } });
+            assert.equal(response.status(), 200);
+            const { form } = await response.json();
+            if (!form.linkErrors?.length) { assert.notDeepEqual(form.values[name], [value]); }
+            await page.route("**/parameters", async route => {
+                const result = await (await route.fetch()).json();
+                const field = result.fields.find(f => f.name === "lines");
+                delete result.values.lines;
+                field.name = name;
+                field.selected = result.values[name] = [value];
+                await route.fulfill({ json: result });
+            }, { times: 1 });
+            await open("Default Showcase");
+            await rejectedCopy();
+            assert.equal(await entries.inputValue(), value);
+        }
+
+        // SSRS can execute this nullable multiselect even though a link cannot encode it.
+        await page.route("**/parameters", async route => {
+            const response = await route.fetch({ postData: { initial: true, values: { blankChoices: [null, "named"] } } });
+            await route.fulfill({ response });
+        }, { times: 1 });
+        await open("Check Ins by Day of Week by Hour");
+        await rejectedCopy();
+        await page.locator("#run").click(); await ready();
+        const mixed = await (await context.request.get("/api/executions/" + await token() + "/info")).json();
+        assert.deepEqual(mixed.input.values.blankChoices, [null, "named"]);
         await close();
 
         // Previously issued large links still initialize when the host admits the request.
@@ -191,7 +244,6 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
             await scan("report link and Print at " + width);
             await page.screenshot({ path: "artifacts/browser/report-links-" + width + ".png", fullPage: true });
         }
-        const csrf = (await (await context.request.get("/api/csrf")).json()).token;
         await context.request.post("/api/executions/" + active + "/cancel", { data: {}, headers: { RequestVerificationToken: csrf } });
         const expiredRuns = runs; await page.reload(); await inputsReady();
         assert.equal(await token(), null); assert.equal(runs, expiredRuns); assert.equal(await page.locator("#print-report").getAttribute("href"), null);

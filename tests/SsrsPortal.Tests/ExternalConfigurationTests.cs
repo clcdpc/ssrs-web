@@ -480,7 +480,6 @@ public sealed class ExternalConfigurationTests
     [InlineData("Portal:MaxSessionsPerUser", "11")]
     [InlineData("Portal:SessionMinutes", "61")]
     [InlineData("Portal:CatalogSeconds", "3601")]
-    [InlineData("Portal:MaxSessionBytes", "4095")]
     [InlineData("Portal:MaxAggregateSessionBytes", "536870913")]
     [InlineData("Portal:RequestSeconds", "SECRET_BINDER_SENTINEL")]
     [InlineData("Portal:UseMock", "SECRET_BOOLEAN_SENTINEL")]
@@ -498,6 +497,16 @@ public sealed class ExternalConfigurationTests
         var error = Assert.Throws<InvalidOperationException>(() => factory.Browser());
         Assert.Null(error.InnerException);
         Assert.DoesNotContain("SECRET_", error.ToString() + string.Join('\n', factory.Logs.Messages));
+    }
+
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(65535)]
+    public async Task UndersizedSessionReportsTheSupportedStartupRange(int bytes)
+    {
+        await using var factory = new PortalFactory(new() { ["Portal:MaxSessionBytes"] = bytes.ToString() });
+        var error = Assert.Throws<InvalidOperationException>(() => factory.Browser());
+        Assert.Contains("Portal:MaxSessionBytes must be between 65536 and 67108864 bytes", error.Message);
     }
 
     [Theory]
