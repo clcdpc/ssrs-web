@@ -11,7 +11,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      attempt: ${{ steps.source.outputs.attempt }}
+      producer-run-id: ${{ steps.package.outputs.producer_run_id }}
+      producer-run-attempt: ${{ steps.package.outputs.producer_run_attempt }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       GIT_CONFIG_COUNT: '1'
@@ -29,11 +30,10 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: a65d5dae4a48258a2756d6d932791bb9c569130f
+          ref: c7934ee1c8dcd47ed07eea4bda9c1d060713ace8
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Verify the exact tag and producer source
-        id: source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -53,7 +53,6 @@ jobs:
           }
           $api = { param($method, $path, $body) Invoke-ClcReleaseApi -Repository $config.repository -Method $method -Path $path -Body $body }
           $null = Get-ClcVerifiedSource $config $env:GITHUB_REF_NAME $env:GITHUB_SHA ([long]$env:GITHUB_RUN_ID) $api
-          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - name: Read the exact SDK version and isolate its installation
         id: sdk
         run: |
@@ -95,6 +94,7 @@ jobs:
           ./scripts/Test-Portal.ps1 -BrowserExecutable ''
           dotnet run --project tests/SsrsPortal.BrowserChecks -c Release --no-build -- .
       - name: Publish and verify the tagged application
+        id: qualify
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           . ./artifacts/clc-deployment/tools/HostedScratch.ps1
@@ -103,8 +103,9 @@ jobs:
           $ordinary = Join-Path $root 'ordinary-publish'
           $publish = Join-Path $root 'qualified-publish'
           dotnet publish src/SsrsPortal/SsrsPortal.csproj -c Release --no-build --no-restore --output $ordinary
-          ./scripts/release/Publish-QualifiedPortal.ps1 -ToolkitRoot artifacts/clc-deployment -Tag $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA `
+          $lockSha256 = ./scripts/release/Publish-QualifiedPortal.ps1 -ToolkitRoot artifacts/clc-deployment -Tag $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA `
               -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary
+          "lock_sha256=$lockSha256" >> $env:GITHUB_OUTPUT
           $admin = Join-Path $env:RUNNER_TEMP 'administrative-setup.zip'
           $null = ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath $admin -SourceCommit $env:GITHUB_SHA
           ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory $publish -AdministrationArchive $admin -ExpectedSourceCommit $env:GITHUB_SHA
@@ -112,15 +113,27 @@ jobs:
         id: package
         env:
           GH_TOKEN: ${{ github.token }}
+          CLC_LOCK_SHA256: ${{ steps.qualify.outputs.lock_sha256 }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          . ./scripts/release/Release.Common.ps1
           $sdk = (dotnet --version).Trim()
           $pin = (Get-Content -LiteralPath .clc/release.json -Raw | ConvertFrom-Json).orchestration.sharedRevision
-          ./artifacts/clc-deployment/tools/release/New-ClcApplicationPackage.ps1 `
+          $package = ./artifacts/clc-deployment/tools/release/New-ClcApplicationPackage.ps1 `
               -ConfigurationPath .clc/release.json -SourceRoot $PWD.Path -Reference $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA `
               -SharedSourceCommit $pin -RunId ([long]$env:GITHUB_RUN_ID) -RunAttempt ([long]$env:GITHUB_RUN_ATTEMPT) `
               -QualifiedPublishRoot (Join-Path $env:CLC_PACKAGE_ROOT 'qualified-publish') -SdkVersion $sdk -ValidationEntryPoint SsrsPortal.dll `
+              -DependencyLockSha256 $env:CLC_LOCK_SHA256 `
               -OutputDirectory (Join-Path $env:CLC_PACKAGE_ROOT 'shared-package')
+          $zip = [IO.Compression.ZipFile]::OpenRead($package.archivePath)
+          try {
+            $manifest = Read-ReleaseJson (Read-ReleaseEntry ($zip.GetEntry('manifest.json')))
+            if ($manifest.build.dependencyLockSha256 -cne $env:CLC_LOCK_SHA256) {
+              throw 'Packaged dependency lock digest differs from the qualifying restore.'
+            }
+          } finally {
+            $zip.Dispose()
+          }
       - name: Upload the qualified release package
         id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -143,23 +156,23 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@a65d5dae4a48258a2756d6d932791bb9c569130f
+    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@c7934ee1c8dcd47ed07eea4bda9c1d060713ace8
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}
-      producer-run-id: ${{ fromJSON(github.run_id) }}
-      producer-run-attempt: ${{ fromJSON(needs.package.outputs.attempt) }}
+      producer-run-id: ${{ fromJSON(needs.package.outputs.producer-run-id) }}
+      producer-run-attempt: ${{ fromJSON(needs.package.outputs.producer-run-attempt) }}
       artifact-id: ${{ fromJSON(needs.package.outputs.artifact-id) }}
   deployment:
-    needs: [package, publication]
+    needs: publication
     permissions:
       contents: read
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-deploy.yml@a65d5dae4a48258a2756d6d932791bb9c569130f
+    uses: clcdpc/clc-deployment/.github/workflows/application-deploy.yml@c7934ee1c8dcd47ed07eea4bda9c1d060713ace8
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}
-      producer-run-id: ${{ fromJSON(github.run_id) }}
-      producer-run-attempt: ${{ fromJSON(needs.package.outputs.attempt) }}
-      artifact-id: ${{ fromJSON(needs.package.outputs.artifact-id) }}
+      producer-run-id: ${{ fromJSON(needs.publication.outputs.producer-run-id) }}
+      producer-run-attempt: ${{ fromJSON(needs.publication.outputs.producer-run-attempt) }}
+      artifact-id: ${{ fromJSON(needs.publication.outputs.artifact-id) }}

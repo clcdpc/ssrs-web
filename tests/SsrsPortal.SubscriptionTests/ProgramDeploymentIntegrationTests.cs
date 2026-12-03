@@ -934,6 +934,35 @@ public sealed class ProgramDeploymentIntegrationTests
         return (releaseId, SyntheticReleaseSourceCommit);
     }
 
+    [TestMethod]
+    [DataRow(2, "")]
+    [DataRow(2, " \t")]
+    [DataRow(4, "")]
+    [DataRow(4, " \t")]
+    public void PublishedCompanionRejectsBlankValidatorPathsBeforeCallingApplication(int pathIndex, string blankPath)
+    {
+        var assembly = CreateIdentityAssembly("ssrs-web", "v1-0-0-dev-1", SyntheticReleaseSourceCommit, "Release");
+        var validationCalls = 0;
+        var options = new DeploymentValidationOptions(assembly, "ssrs-web", PersistentKeyOptions.CompatibilityId, _ =>
+        {
+            validationCalls++;
+            return "test-001";
+        });
+        string[] arguments = ["--validate-deployment", "--configuration-path", "application.json",
+            "--data-protection-root", "Keys", "--environment", "Production"];
+        Assert.IsTrue(ClcDeploymentValidator.Validate(arguments, options).Valid);
+        Assert.AreEqual(1, validationCalls);
+
+        arguments[pathIndex] = blankPath;
+        using var output = new StringWriter();
+        Assert.AreEqual(1, ClcDeploymentValidator.Run(arguments, options, output));
+        var response = JsonSerializer.Deserialize<ValidationResponse>(output.ToString(), ClcDeploymentValidator.JsonOptions)!;
+        Assert.AreEqual(1, response.ValidationContractVersion);
+        Assert.IsFalse(response.Valid);
+        CollectionAssert.AreEqual(new[] { "InvalidArguments" }, response.ErrorCodes);
+        Assert.AreEqual(1, validationCalls);
+    }
+
     private static Assembly CreateIdentityAssembly(string applicationId, string releaseId, string sourceCommit, string kind, string releaseTag = "v1.0.0-dev.1", string targetId = "ssrs-web-dev")
     {
         var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Clc.SyntheticIdentity." + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.Run);
