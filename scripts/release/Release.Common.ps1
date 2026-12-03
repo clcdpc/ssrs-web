@@ -5,6 +5,42 @@ $script:ReleaseRepositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 
 function Stop-Release([string] $Code) { throw [IO.InvalidDataException]::new($Code) }
 function Get-ReleaseHash([string] $Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Get-ReleaseBytesHash([byte[]] $Bytes) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant() }
+
+function Assert-PortalCompiledReleaseTarget([string] $Path, [string] $Tag, [string] $TargetId) {
+    # The shared reader returns the toolkit's four identity fields. Read the SSRS extensions from PE metadata.
+    $metadata = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($stream, [Reflection.PortableExecutable.PEStreamOptions]::LeaveOpen)
+        try {
+            $reader = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            foreach ($handle in $reader.GetAssemblyDefinition().GetCustomAttributes()) {
+                $attribute = $reader.GetCustomAttribute($handle)
+                if ($attribute.Constructor.Kind -ne 'MemberReference') { continue }
+                $constructor = $reader.GetMemberReference([Reflection.Metadata.MemberReferenceHandle]$attribute.Constructor)
+                if ($constructor.Parent.Kind -ne 'TypeReference') { continue }
+                $type = $reader.GetTypeReference([Reflection.Metadata.TypeReferenceHandle]$constructor.Parent)
+                if ($reader.GetString($type.Namespace) -cne 'System.Reflection' -or
+                    $reader.GetString($type.Name) -cne 'AssemblyMetadataAttribute') { continue }
+                $value = $reader.GetBlobReader($attribute.Value)
+                if ($value.ReadUInt16() -ne 1) { throw 'Invalid compiled assembly metadata.' }
+                $key = $value.ReadSerializedString()
+                if ($key -and $key.StartsWith('Clc.', [StringComparison]::Ordinal)) {
+                    $metadata.Add($key, $value.ReadSerializedString())
+                }
+            }
+        } finally {
+            $pe.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+    if ($metadata.Count -ne 6 -or -not $metadata.ContainsKey('Clc.TargetId') -or
+        $metadata['Clc.ReleaseTag'] -cne $Tag -or $metadata['Clc.TargetId'] -cne $TargetId) {
+        throw 'The compiled SSRS release tag or target does not match the authorized package.'
+    }
+}
+
 function Resolve-SetupCommit([string] $SourceCommit) {
     if ($SourceCommit -cnotmatch '\A[0-9a-fA-F]{40}\z') { Stop-Release "Release.InvalidSourceCommit: $SourceCommit" }
     $commit = git --no-replace-objects -C $script:ReleaseRepositoryRoot rev-parse --verify "${SourceCommit}^{commit}"

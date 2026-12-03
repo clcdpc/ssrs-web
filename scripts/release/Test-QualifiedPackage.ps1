@@ -124,6 +124,12 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
         if ($null -eq $library -or $library.sha512 -cne "sha512-$($companionLock.contentHash)") {
             throw "Package for $tag does not contain the locked companion dependency $companion."
         }
+        $assets = Read-ReleaseJson ([IO.File]::ReadAllBytes((Join-Path $repository 'src/SsrsPortal/obj/project.assets.json')))
+        $restoredDll = Join-Path $assets.project.restore.packagesPath $assets.libraries[$companion].path 'lib/net10.0/Clc.Deployment.AspNetCore.dll'
+        $entry = $zip.GetEntry('application/Clc.Deployment.AspNetCore.dll')
+        if ((Get-ReleaseBytesHash (Read-ReleaseEntry $entry)) -cne (Get-ReleaseHash $restoredDll)) {
+            throw "Packaged companion DLL for $tag differs from the restored NuGet package."
+        }
     } finally {
         $zip.Dispose()
     }

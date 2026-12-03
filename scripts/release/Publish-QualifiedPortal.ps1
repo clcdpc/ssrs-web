@@ -51,16 +51,15 @@ try {
     if ((& $captureLock -SourceRoot $repository -RelativePath $relativeLock) -cne $lockSha256) {
         throw 'The release dependency lock changed during restore.'
     }
-    & $dotnet publish $project --no-restore -p:DebugType=None -p:DebugSymbols=false @properties --output $publishRoot | Out-Host
+    # NuGet assemblies from different versions can have identical timestamps and lengths.
+    & $dotnet publish $project --no-restore -p:SkipCopyUnchangedFiles=false -p:DebugType=None -p:DebugSymbols=false @properties --output $publishRoot | Out-Host
 } finally {
     Pop-Location
 }
-$metadata = Get-ClcEmbeddedMetadata (Join-Path $publishRoot 'SsrsPortal.dll')
+$assemblyPath = Join-Path $publishRoot 'SsrsPortal.dll'
+$metadata = Get-ClcEmbeddedMetadata $assemblyPath
 Assert-ClcCompiledApplicationIdentity $metadata $config.applicationId $identity.releaseId $SourceCommit
-if (@($metadata.Keys | Where-Object { $_.StartsWith('Clc.', [StringComparison]::Ordinal) }).Count -ne 6 -or
-    $metadata['Clc.ReleaseTag'] -cne $Tag -or $metadata['Clc.TargetId'] -cne $targetId) {
-    throw 'The compiled SSRS release tag or target does not match the authorized package.'
-}
+Assert-PortalCompiledReleaseTarget $assemblyPath $Tag $targetId
 & "$PSScriptRoot/Export-ThirdPartyNotices.ps1" -PublishDirectory $publishRoot | Out-Host
 Assert-PortalPublish $publishRoot
 $lockSha256
