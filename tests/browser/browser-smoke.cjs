@@ -52,7 +52,9 @@ const { chromium } = require("playwright");
         if (process.env.PORTAL_BROWSER_SUITE === "report-links") {
             const evidence = await require("./browser-report-links.cjs")({ page, context, baseURL, scan, inputsReady });
             assert.deepEqual(failures, []);
+            assert.equal(evidence?.permanentReportLinks, true);
             console.log(JSON.stringify({ result: "PASS", ...evidence, axeScans }, null, 2));
+            console.log("Report-link checks completed.");
             return;
         }
         if (process.env.PORTAL_BROWSER_SUITE === "breadcrumbs") {

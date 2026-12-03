@@ -110,8 +110,13 @@ try {
         }
         if (!$ready) { throw 'Synthetic portal did not become ready before the readiness timeout.' }
         Write-BrowserHostState 'Before browser checks'
-        npm run test:browser 2>&1 | Tee-Object -FilePath (Join-Path $runDirectory 'browser.log')
-        if ($LASTEXITCODE -ne 0) { throw "Browser assertions/runtime checks failed; see $runDirectory/browser.log." }
+        $browserLog = Join-Path $runDirectory 'browser.log'
+        npm run test:browser 2>&1 | Tee-Object -FilePath $browserLog
+        if ($LASTEXITCODE -ne 0) { throw "Browser assertions/runtime checks failed; see $browserLog." }
+        if ($env:PORTAL_BROWSER_SUITE -eq 'report-links' -and
+            !(Select-String -LiteralPath $browserLog -CaseSensitive -Pattern '^Report-link checks completed\.$' -Quiet)) {
+            throw "Report-links suite did not produce completion evidence; see $browserLog."
+        }
     } catch {
         if ($serverStarted) { Write-BrowserHostState 'Failure before cleanup' }
         throw

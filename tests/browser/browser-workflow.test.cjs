@@ -19,9 +19,17 @@ function browserStep(name) {
 }
 
 function setting(block, indent, key) {
-    // shortcut: read the block mapping layout in verify.yml. Use a YAML parser if its structure changes.
-    const fields = new RegExp(`^ {${indent}}("(?:[^"\\\\]|\\\\.)*"|'[^']*'|[\\w-]+)[ \\t]*:[ \\t]*(.*)$`, "gm");
-    for (const [, spelling, value] of block.matchAll(fields)) {
+    // shortcut: accept only the single-line keys used in verify.yml. Use a YAML parser for other key forms.
+    const prefix = " ".repeat(indent);
+    const field = /^("(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+)[ \t]*:[ \t]*(.*)$/;
+    let result;
+    for (const line of block.split("\n")) {
+        if (!line.startsWith(prefix)) { continue; }
+        const entry = line.slice(indent);
+        if (!entry || /^[\s#]/.test(entry)) { continue; }
+        const match = entry.match(field);
+        assert.ok(match, `Unsupported workflow key: ${entry}`);
+        const [, spelling, value] = match;
         let name = spelling.replace(/^(['"])(.*)\1$/, "$2");
         if (spelling.startsWith('"')) {
             name = name.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8})|.)/g, (escape, byte, unit, point) => {
@@ -29,8 +37,9 @@ function setting(block, indent, key) {
                 return hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : escape;
             });
         }
-        if (name === key) { return value.trim(); }
+        if (name === key) { result = value.trim(); }
     }
+    return result;
 }
 
 const full = "Complete synthetic browser and accessibility suite";
@@ -62,6 +71,14 @@ test("workflow keys decode YAML hexadecimal escapes", () => {
     for (const escape of ["\\x63", "\\u0063", "\\U00000063"]) {
         const block = `        "${escape}ontinue-on-error": true\n`;
         assert.equal(setting(block, 8, "continue-on-error"), "true");
+    }
+});
+
+test("unsupported YAML key forms fail the workflow check", () => {
+    const explicit = '        if: true\n        ? "\\u0063ontinue-on-error"\n        : true\n';
+    const tagged = '        !!str continue-on-error: true\n';
+    for (const block of [explicit, tagged]) {
+        assert.throws(() => setting(block, 8, "if"), /Unsupported workflow key/);
     }
 });
 

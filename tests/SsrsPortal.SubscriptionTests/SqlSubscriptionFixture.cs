@@ -19,7 +19,7 @@ internal static class SqlSubscriptionFixture
     internal static async Task CheckAvailableAsync(Type suite)
     {
         // The required-case manifests depend on MSTest's default method and argument names.
-        foreach (var method in suite.GetMethods())
+        foreach (var method in suite.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
         {
             var test = method.GetCustomAttribute<TestMethodAttribute>();
             if (test is null) { continue; }
