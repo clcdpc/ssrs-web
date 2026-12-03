@@ -43,6 +43,10 @@ public sealed class PortalOptions
             throw new InvalidOperationException("Test authentication requires synthetic SOAP.");
         }
         var uri = ReportServerUri(ReportServer);
+        if (MaxSessionBytes is < 64 * 1024 or > 64 * 1024 * 1024)
+        {
+            throw new InvalidOperationException("Portal:MaxSessionBytes must be between 65536 and 67108864 bytes.");
+        }
         if (MaxReportLinkQueryBytes < 1 || MaxReportLinkQueryBytes > MaxReportLinkUrlBytes || MaxReportLinkUrlBytes > 224 * 1024)
         {
             throw new InvalidOperationException("Portal report link limits require 1 <= MaxReportLinkQueryBytes <= MaxReportLinkUrlBytes <= 229376 bytes.");
@@ -51,7 +55,7 @@ public sealed class PortalOptions
             MaxOutputBytes is < 128 or > 32 * 1024 * 1024 || MaxMetadataItems is < 1 or > 10000 ||
             MaxOptions is < 1 or > 10000 || MaxParameters is < 1 or > 200 || MaxStreams is < 1 or > 200 || MaxToggleActions is < 1 or > 2000 ||
             MaxSessions is < 1 or > 500 || MaxSessionsPerUser is < 1 or > 10 || SessionMinutes is < 1 or > 60 ||
-            CatalogSeconds is < 1 or > 3600 || MaxSessionBytes < 4096 || MaxSessionBytes > 64 * 1024 * 1024 ||
+            CatalogSeconds is < 1 or > 3600 ||
             MaxAggregateSessionBytes > 512 * 1024 * 1024 ||
             MaxConcurrentSoap is < 1 or > 32)
         {

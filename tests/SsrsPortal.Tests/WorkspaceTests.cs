@@ -163,17 +163,19 @@ public sealed class WorkspaceTests
     }
 
     [Theory]
-    [InlineData("LoadReport")]
-    [InlineData("SetExecutionParameters")]
-    [InlineData("Render")]
-    [InlineData("GetExecutionInfo")]
-    public async Task FailedReplacementReleasesReservationAndPreservesPreviousReportAndExports(string operation)
+    [InlineData("LoadReport", MockFailure.Fault, "service")]
+    [InlineData("SetExecutionParameters", MockFailure.Fault, "service")]
+    [InlineData("Render", MockFailure.Fault, "service")]
+    [InlineData("GetExecutionInfo", MockFailure.Fault, "service")]
+    [InlineData("Render", MockFailure.MissingChartStream, "resource")]
+    public async Task FailedReplacementReleasesReservationAndPreservesPreviousReportAndExports(string operation, MockFailure failure, string code)
     {
         using var h = new Harness(o => o.MaxSessionsPerUser = 1); var report = await h.Report();
         var active = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
         var before = h.Sessions.Snapshot();
-        h.Mock.FailOperation = operation; h.Mock.Failure = MockFailure.Fault;
-        await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("owner", report.Id, Harness.Inputs("2") with { ReplaceToken = active.Token }, default));
+        h.Mock.FailOperation = operation; h.Mock.Failure = failure;
+        var error = await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("owner", report.Id, Harness.Inputs("2") with { ReplaceToken = active.Token }, default));
+        Assert.Equal(code, error.Code);
         Assert.Equal(before, h.Sessions.Snapshot());
         h.Mock.Failure = MockFailure.None;
         using (var lease = await h.Sessions.AcquireAsync(active.Token, "owner", default))
@@ -191,15 +193,123 @@ public sealed class WorkspaceTests
     {
         using var h = new Harness(); var report = await h.Report();
         var active = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
+        var before = h.Sessions.Snapshot();
         var next = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs() with { ReplaceToken = active.Token }, default);
         Assert.Equal("capacity", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, active.Token)).Code);
         Assert.Equal("session", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, next.Token)).Code);
         Assert.Equal("session", Assert.Throws<PortalException>(() => h.Sessions.Reserve("other", report, active.Token)).Code);
         h.Sessions.CancelReplacement(active.Token, "other"); Assert.Equal(2, h.Sessions.Snapshot().Count);
-        h.Sessions.CancelReplacement(active.Token, "owner"); Assert.Equal(1, h.Sessions.Snapshot().Count);
+        h.Sessions.CancelReplacement(active.Token, "owner"); Assert.Equal(before, h.Sessions.Snapshot());
         h.Options.MaxAggregateSessionBytes = h.Sessions.Snapshot().Bytes;
         Assert.Equal("capacity", Assert.Throws<PortalException>(() => h.Sessions.Reserve("owner", report, active.Token)).Code);
         h.Sessions.Cancel(active.Token, "owner"); Assert.Equal((0, 0L), h.Sessions.Snapshot());
+    }
+
+    [Fact]
+    public async Task ActiveReplacementSurvivesBothIdleDeadlinesAndConcurrentPromotion()
+    {
+        using var h = new Harness(o => o.SessionMinutes = 1);
+        var report = await h.Report();
+        var original = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
+        h.Clock.Advance(TimeSpan.FromSeconds(59));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rendering = StartGatedReplacement(h, report, original, gate);
+        h.Clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal(2, h.Sessions.Snapshot().Count);
+        gate.SetResult();
+        var pending = await rendering;
+        h.Clock.Advance(TimeSpan.FromSeconds(59));
+        await Task.WhenAll(Task.Run(h.Sessions.Sweep), Task.Run(() => h.Sessions.Commit(pending.Token, "owner")));
+        using (var lease = await h.Sessions.AcquireAsync(pending.Token, "owner", default))
+        {
+            Assert.Equal((1, lease.Session.Bytes + h.Options.WorkingSpaceBytes), h.Sessions.Snapshot());
+            Assert.Equal("2", Assert.Single(lease.Session.Input.Values!["library"]));
+        }
+        h.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal((0, 0L), h.Sessions.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("render failure")]
+    [InlineData("discard replacement")]
+    [InlineData("cancel original")]
+    [InlineData("cancel owner")]
+    [InlineData("policy revocation")]
+    [InlineData("shutdown")]
+    public async Task ReplacementRollbackAndRevocationDuringRender(string outcome)
+    {
+        using var h = new Harness(o => o.SessionMinutes = 1);
+        var report = await h.Report();
+        var original = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
+        var before = h.Sessions.Snapshot();
+        h.Clock.Advance(TimeSpan.FromSeconds(59));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rendering = StartGatedReplacement(h, report, original, gate);
+        h.Clock.Advance(TimeSpan.FromMinutes(2));
+        h.Sessions.Sweep();
+        try
+        {
+            switch (outcome)
+            {
+                case "render failure":
+                    h.Mock.FaultTargets["Render|(execution)"] = true;
+                    gate.SetResult();
+                    await Assert.ThrowsAsync<PortalException>(() => rendering);
+                    break;
+                case "discard replacement": h.Sessions.CancelReplacement(original.Token, "owner"); break;
+                case "cancel original": Assert.True(h.Sessions.Cancel(original.Token, "owner")); break;
+                case "cancel owner": h.Sessions.CancelOwner("owner"); break;
+                case "policy revocation": h.Options.ExcludedPrefixes = [report.Path]; h.Sessions.Sweep(); break;
+                case "shutdown": h.Sessions.Dispose(); break;
+            }
+            if (outcome != "render failure")
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rendering.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+            if (outcome is "render failure" or "discard replacement")
+            {
+                Assert.Equal(before, h.Sessions.Snapshot());
+                using var lease = await h.Sessions.AcquireAsync(original.Token, "owner", default);
+                Assert.Contains("Page 1", lease.Session.Html);
+            }
+            h.Clock.Advance(TimeSpan.FromMinutes(1));
+            Assert.Equal((0, 0L), h.Sessions.Snapshot());
+        }
+        finally { gate.TrySetResult(); }
+    }
+
+    private static Task<RunResult> StartGatedReplacement(Harness h, CatalogReport report, RunResult original, TaskCompletionSource gate)
+    {
+        const string render = "Render|(execution)";
+        h.Mock.TargetResponseGates[render] = gate.Task;
+        var calls = h.Mock.Calls[render];
+        var replacement = h.Execution.RunAsync("owner", report.Id, Harness.Inputs("2") with { ReplaceToken = original.Token }, default);
+        Assert.True(SpinWait.SpinUntil(() => h.Mock.Calls[render] > calls, TimeSpan.FromSeconds(5)));
+        return replacement;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbandonedReservationExpiresEvenIfOriginalIsInUse(bool useOriginal)
+    {
+        using var h = new Harness(o => o.SessionMinutes = 1);
+        var report = await h.Report();
+        var original = await h.Execution.RunAsync("owner", report.Id, Harness.Inputs(), default);
+        var before = h.Sessions.Snapshot();
+        h.Clock.Advance(TimeSpan.FromSeconds(59));
+        var abandoned = h.Sessions.Reserve("owner", report, original.Token);
+        h.Clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(2, h.Sessions.Snapshot().Count);
+        using (var lease = useOriginal ? await h.Sessions.AcquireAsync(original.Token, "owner", default) : null)
+        {
+            h.Clock.Advance(TimeSpan.FromSeconds(1));
+            h.Sessions.Sweep();
+            Assert.True(abandoned.Removed);
+        }
+        Assert.Equal(useOriginal ? before : (0, 0L), h.Sessions.Snapshot());
+        h.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal((0, 0L), h.Sessions.Snapshot());
     }
 
     [Fact]

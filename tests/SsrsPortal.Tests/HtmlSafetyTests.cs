@@ -5,6 +5,8 @@ namespace SsrsPortal.Tests;
 
 public sealed class HtmlSafetyTests
 {
+    private const string MissingChart = "https://synthetic.invalid/ReportServer?rs:SessionID=private-id&amp;rs:Format=HTML5&amp;rs:ImageID=unknown";
+
     [Fact]
     public void UntrustedMarkupAndCssCannotExecuteNavigateLoadRemoteUrlsOrExposeSession()
     {
@@ -27,17 +29,37 @@ public sealed class HtmlSafetyTests
     [Theory]
     [InlineData("https://untrusted.invalid/ReportServer?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=known")]
     [InlineData("https://synthetic.invalid/ReportServer?rs:SessionID=someone-else&rs:Format=HTML5&rs:ImageID=known")]
-    [InlineData("https://synthetic.invalid/ReportServer?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=unknown")]
+    [InlineData("https://synthetic.invalid/ReportServer?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=")]
     [InlineData("https://synthetic.invalid/ReportServer?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=known&rs:Command=Render")]
     [InlineData("https://synthetic.invalid/ReportServer?rs:SessionID=private-id&rs:SessionID=other&rs:Format=HTML5&rs:ImageID=known")]
     [InlineData("https://user@synthetic.invalid/ReportServer?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=known")]
     [InlineData("https://synthetic.invalid/ReportServer/../Other?rs:SessionID=private-id&rs:Format=HTML5&rs:ImageID=known")]
     [InlineData("../ReportServer?rs:ImageID=known")]
-    public void UnsafeOrUnmappedResourceUrlsAreRemoved(string url)
+    public void UnsafeResourceUrlsAreRemoved(string url)
     {
         using var h = new Harness(); var safety = new HtmlSafety(h.Options);
         var safe = safety.Sanitize(Encoding.UTF8.GetBytes("<img src='" + url.Replace("&", "&amp;", StringComparison.Ordinal) + "'>"), "portal", "private-id", new() { ["token"] = "known" });
         Assert.DoesNotContain("<img", safe);
+    }
+
+    [Fact]
+    public void RenderRejectsAChartMissingFromItsStreamList()
+    {
+        using var h = new Harness();
+        var html = Encoding.UTF8.GetBytes($"<img src='{MissingChart}'>");
+        var error = Assert.Throws<PortalException>(() => new HtmlSafety(h.Options).Sanitize(html, "portal", "private-id", []));
+        Assert.Equal("resource", error.Code);
+    }
+
+    [Fact]
+    public void DiscardedImagesAndUnmappedStylesheetsDoNotBlockReportOutput()
+    {
+        using var h = new Harness();
+        var html = Encoding.UTF8.GetBytes($"<link href='{MissingChart}'><form><img src='{MissingChart}'></form><p>Report</p>");
+        var safe = new HtmlSafety(h.Options).Sanitize(html, "portal", "private-id", []);
+        Assert.DoesNotContain("<img", safe);
+        Assert.DoesNotContain("<link", safe);
+        Assert.Contains("<p>Report</p>", safe);
     }
 
     [Fact]

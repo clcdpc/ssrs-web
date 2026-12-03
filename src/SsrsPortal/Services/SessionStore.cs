@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading.RateLimiting;
 using SsrsPortal.Core;
 
@@ -26,8 +25,10 @@ public sealed class ReportSession(string token, string owner, CatalogReport repo
     public DateTimeOffset LastAccess { get; set; } = now;
     public bool Removed { get; set; }
     public int Active { get; set; }
-    public long Bytes { get; set; } = 4096;
-    public ParameterInput Input { get; set; } = new(null);
+    internal const long FixedBytes = 4096;
+    internal long BaseBytes { get; init; }
+    public long Bytes { get; set; }
+    public ParameterInput Input { get; internal set; } = new(null);
     // One pending replacement shares its source's logical slot. Both still count
     // against the unchanged aggregate byte budget, including operation scratch.
     public string? Replaces { get; set; }
@@ -42,8 +43,9 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
 
     public static string RandomToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
-    public ReportSession Reserve(string owner, CatalogReport report, string? replaces = null)
+    public ReportSession Reserve(string owner, CatalogReport report, string? replaces = null, ParameterInput? input = null)
     {
+        var baseBytes = ReportSession.FixedBytes + InputBytes(input);
         lock (_sync)
         {
             Expire();
@@ -66,13 +68,17 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
                     throw new PortalException("capacity", 429);
                 }
             }
+            if (baseBytes > options.MaxSessionBytes) { throw new PortalException("limit"); }
             if ((source == null && (_sessions.Values.Count(s => s.Replaces == null) >= options.MaxSessions ||
                 _sessions.Values.Count(s => s.Owner == owner && s.Replaces == null) >= options.MaxSessionsPerUser)) ||
-                _bytes + 4096 > options.MaxAggregateSessionBytes)
+                _bytes + baseBytes > options.MaxAggregateSessionBytes)
             {
                 throw new PortalException("capacity", 429);
             }
-            var s = new ReportSession(RandomToken(), owner, report, time.GetUtcNow()) { Policy = report.Policy, Replaces = replaces };
+            var s = new ReportSession(RandomToken(), owner, report, time.GetUtcNow())
+            {
+                Policy = report.Policy, Replaces = replaces, Input = input ?? new(null), BaseBytes = baseBytes, Bytes = baseBytes
+            };
             _sessions.Add(s.Token, s);
             if (source != null) { source.Replacement = s.Token; }
             _bytes += s.Bytes;
@@ -148,6 +154,19 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         }
     }
 
+    private static long TextBytes(string? text) => (long)(text?.Length ?? 0) * sizeof(char);
+
+    // Charge array slots, string objects and dictionary entries as well as their UTF-16 content.
+    private static long ArrayBytes(string?[]? values) => values is null ? 0 :
+        32L + values.Sum(value => IntPtr.Size + (value is null ? 0 : 24L + TextBytes(value)));
+
+    private static long InputBytes(ParameterInput? input) =>
+        (input?.Values?.Sum(pair => 128L + TextBytes(pair.Key) + ArrayBytes(pair.Value)) ?? 0) +
+        ArrayBytes(input?.Defaulted) + ArrayBytes(input?.Changed) + TextBytes(input?.ReplaceToken);
+
+    private static long MappingBytes(Dictionary<string, string> map) =>
+        map.Sum(pair => 128L + TextBytes(pair.Key) + TextBytes(pair.Value));
+
     public void SetPage(ReportSession s, string html, Dictionary<string, string> streams, int page, int? pages,
         Dictionary<string, string>? actions = null)
     {
@@ -156,9 +175,7 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         {
             throw new PortalException("limit");
         }
-        var bytes = 4096L + Encoding.UTF8.GetByteCount(html) + streams.Sum(v => 128L + Encoding.UTF8.GetByteCount(v.Value)) +
-            actions.Sum(v => 256L + 2L * v.Value.Length) +
-            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(s.Input).LongLength;
+        var bytes = s.BaseBytes + TextBytes(html) + MappingBytes(streams) + MappingBytes(actions);
         lock (_sync)
         {
             Expire();
@@ -286,10 +303,12 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
     private void Expire()
     {
         var policy = PathPolicy.Identity(options);
+        var cutoff = time.GetUtcNow() - TimeSpan.FromMinutes(options.SessionMinutes);
+        bool Idle(ReportSession session) => session.Active == 0 && session.LastAccess <= cutoff;
         // Any effective root/blocklist policy change revokes all sessions. Dependencies are
         // delegated to SSRS; session access needs no repeated catalog discovery.
         foreach (var s in _sessions.Values.Where(s => s.Policy != policy ||
-            (s.Active == 0 && time.GetUtcNow() - s.LastAccess >= TimeSpan.FromMinutes(options.SessionMinutes))).ToArray())
+            (Idle(s) && (s.Replacement == null || Idle(_sessions[s.Replacement])))).ToArray())
         {
             if (!s.Removed)
             {
@@ -309,6 +328,9 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         if (s.Replaces != null && _sessions.TryGetValue(s.Replaces, out var source))
         {
             source.Replacement = null;
+            // Rollback inherits the replacement's last activity, never the time of an idle sweep.
+            var lastAccess = s.Active > 0 ? time.GetUtcNow() : s.LastAccess;
+            if (lastAccess > source.LastAccess) { source.LastAccess = lastAccess; }
         }
         _sessions.Remove(s.Token);
         s.Removed = true;
@@ -325,6 +347,7 @@ public sealed class SessionStore(PortalOptions options, TimeProvider time, ILogg
         _bytes -= s.Bytes;
         s.Bytes = 0;
         s.Html = "";
+        s.Input = new(null);
         s.Streams = [];
         s.ToggleActions = [];
         CleanRemoved(s);

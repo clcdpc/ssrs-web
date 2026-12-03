@@ -23,7 +23,8 @@ public sealed class ExecutionService(SsrsClient soap, CatalogService catalog, Pa
         // Parameters may await SSRS while SQL invalidates or refreshes catalog membership.
         report = await catalog.ResolveAsync(reportId, ct);
         ct.ThrowIfCancellationRequested();
-        var session = sessions.Reserve(owner, report, input.ReplaceToken);
+        var retainedInput = new ParameterInput(resolved.Form.Values, Defaulted: resolved.Form.Defaulted);
+        var session = sessions.Reserve(owner, report, input.ReplaceToken, retainedInput);
         logger?.LogDebug("Report execution started for {ReportPath}.", report.Path);
         try
         {
@@ -39,8 +40,6 @@ public sealed class ExecutionService(SsrsClient soap, CatalogService catalog, Pa
                 info = await soap.SetAsync(info.ExecutionId, resolved.ExecutionValues, lease.Cancellation);
             }
             VerifyInfo(session, info);
-            session.Input = new ParameterInput(resolved.Form.Values.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.Ordinal),
-                Defaulted: resolved.Form.Defaulted.ToArray());
             await PageAsync(lease, 1);
             lease.Cancellation.ThrowIfCancellationRequested();
             logger?.LogInformation("Report execution completed for {ReportPath}; page {Page}; pages {Pages}; duration {DurationMs}ms.", report.Path, session.Page, session.Pages, watch.ElapsedMilliseconds);
