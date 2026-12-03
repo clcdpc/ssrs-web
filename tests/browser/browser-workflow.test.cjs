@@ -19,7 +19,18 @@ function browserStep(name) {
 }
 
 function setting(block, indent, key) {
-    return block.match(new RegExp(`^ {${indent}}(?:${key}|'${key}'|"${key}")[ \\t]*:[ \\t]*(.*)$`, "m"))?.[1].trim();
+    // shortcut: read the block mapping layout in verify.yml. Use a YAML parser if its structure changes.
+    const fields = new RegExp(`^ {${indent}}("(?:[^"\\\\]|\\\\.)*"|'[^']*'|[\\w-]+)[ \\t]*:[ \\t]*(.*)$`, "gm");
+    for (const [, spelling, value] of block.matchAll(fields)) {
+        let name = spelling.replace(/^(['"])(.*)\1$/, "$2");
+        if (spelling.startsWith('"')) {
+            name = name.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8})|.)/g, (escape, byte, unit, point) => {
+                const hex = byte ?? unit ?? point;
+                return hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : escape;
+            });
+        }
+        if (name === key) { return value.trim(); }
+    }
 }
 
 const full = "Complete synthetic browser and accessibility suite";
@@ -31,6 +42,7 @@ const later = [reportLinks, subscriptions, coldStart];
 test("independent browser suites can run after an earlier failure", () => {
     const setup = browserStep("Install locked Playwright Chromium and native dependencies");
     assert.equal(setting(setup, 8, "id"), "chromium");
+    assert.equal(setting(setup, 8, "run"), "npx --no-install playwright install --with-deps chromium");
     const orderedSteps = [setup, browserStep(full), ...later.map(browserStep)].map(step => steps.indexOf(step));
     assert.deepEqual(orderedSteps, [...orderedSteps].sort((a, b) => a - b));
     for (const name of later) {
@@ -46,16 +58,31 @@ test("a required browser failure still fails the job", () => {
     }
 });
 
-test("browser steps select the expected suites", () => {
+test("workflow keys decode YAML hexadecimal escapes", () => {
+    for (const escape of ["\\x63", "\\u0063", "\\U00000063"]) {
+        const block = `        "${escape}ontinue-on-error": true\n`;
+        assert.equal(setting(block, 8, "continue-on-error"), "true");
+    }
+});
+
+test("browser steps invoke the expected runner and suites", () => {
     for (const [name, expected] of [[full, ""], [reportLinks, "report-links"], [subscriptions, "subscriptions"]]) {
-        const selector = setting(browserStep(name), 10, "PORTAL_BROWSER_SUITE");
+        const step = browserStep(name);
+        assert.equal(setting(step, 8, "shell"), "pwsh", name);
+        assert.equal(setting(step, 8, "run"), "./scripts/Test-Portal.ps1", name);
+        const selector = setting(step, 10, "PORTAL_BROWSER_SUITE");
         assert.equal(selector?.replace(/^(['"])(.*)\1$/, "$2"), expected, name);
     }
 });
 
-test("cold-start logging preserves the dotnet exit code", t => {
-    const commands = browserStep(coldStart).match(/^        run: \|\n((?:          [^\n]*\n)+)/m)?.[1];
+test("cold-start runs the browser project and preserves its exit code", t => {
+    const step = browserStep(coldStart);
+    assert.equal(setting(step, 8, "shell"), "bash", coldStart);
+    const commands = step.match(/^        run: \|\n((?:          [^\n]*\n)+)/m)?.[1];
     assert.ok(commands, "The cold-start step must have a run block");
+    assert.ok(commands.split("\n").some(line => line.trim() ===
+        "dotnet run --project tests/SsrsPortal.BrowserChecks -c Release --no-build -- . 2>&1 | tee artifacts/browser-runner/branding-breadcrumbs.log"),
+        "The cold-start step must run the browser check project");
 
     const temporaryRoot = realpathSync(os.tmpdir());
     const directory = mkdtempSync(path.join(temporaryRoot, "ssrs-cold-start-"));

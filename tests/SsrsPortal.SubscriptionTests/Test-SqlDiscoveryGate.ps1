@@ -14,7 +14,9 @@ try {
     }
 
     $duplicateSuite = ''
+    $verifying = $false
     function dotnet {
+        if ($verifying) { throw 'Evidence verification must not rerun dotnet.' }
         Set-Variable -Name LASTEXITCODE -Scope 1 -Value 0
         if ($args -contains '--list-tests') {
             'The following Tests are available:'
@@ -44,9 +46,9 @@ $($rows -join [Environment]::NewLine)
 "@ | Set-Content -LiteralPath (Join-Path $directory $filename)
     }
 
-    function Assert-CoverageRejected([string]$suite, [string]$scenario) {
+    function Assert-CoverageRejected([string]$suite, [string]$scenario, [scriptblock]$check = { & $gate }) {
         try {
-            & $gate
+            & $check
         } catch {
             if ($_.Exception.Message -cnotlike "Required SQL coverage failed for $suite. See *") { throw }
             Write-Host "SQL gate rejected $scenario for $suite."
@@ -55,7 +57,14 @@ $($rows -join [Environment]::NewLine)
         throw "SQL gate accepted $scenario for $suite."
     }
 
-    & $gate
+    $results = Join-Path $scratch.FullName 'verified-results'
+    & $gate -ResultsDirectory $results
+    $verifying = $true
+    $checkResults = { & $gate -ResultsDirectory $results -VerifyResultsOnly }
+    & $checkResults
+    Remove-Item -LiteralPath (Join-Path $results 'SqlSubscriptionStartupTests.trx')
+    Assert-CoverageRejected 'SqlSubscriptionStartupTests' 'missing startup TRX evidence' $checkResults
+    $verifying = $false
     foreach ($suite in $suites) {
         $manifest = Join-Path $project.FullName "$suite.required-cases.txt"
         Add-Content -LiteralPath $manifest -Value 'WithRows (3)'

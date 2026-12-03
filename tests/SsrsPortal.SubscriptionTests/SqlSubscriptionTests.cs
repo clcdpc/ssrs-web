@@ -22,7 +22,7 @@ public sealed class SqlSubscriptionTests
     [ClassInitialize]
     public static async Task Initialize(TestContext context)
     {
-        await SqlSubscriptionFixture.CheckAvailableAsync();
+        await SqlSubscriptionFixture.CheckAvailableAsync(typeof(SqlSubscriptionTests));
         await using var db = new SqlConnection(SqlSubscriptionFixture.Admin);
         var name = "SsrsWeb_SubscriptionTests_" + Guid.NewGuid().ToString("N");
         await db.ExecuteAsync($"CREATE DATABASE [{name}];");

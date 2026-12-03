@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -15,8 +16,22 @@ internal static class SqlSubscriptionFixture
         Admin = $"Server={server};Database=master;Integrated Security=true;Encrypt=true;TrustServerCertificate=true;Pooling=false";
     }
 
-    internal static async Task CheckAvailableAsync()
+    internal static async Task CheckAvailableAsync(Type suite)
     {
+        // The required-case manifests depend on MSTest's default method and argument names.
+        foreach (var method in suite.GetMethods())
+        {
+            var test = method.GetCustomAttribute<TestMethodAttribute>();
+            if (test is null) { continue; }
+            var dataSources = method.GetCustomAttributes().OfType<ITestDataSource>();
+            if (test.GetType() != typeof(TestMethodAttribute) || test.DisplayName is not null ||
+                dataSources.Any(source => source.GetType() != typeof(DataRowAttribute) ||
+                    source is not DataRowAttribute { DisplayName: null, ArgumentsDisplayName: null }))
+            {
+                Assert.Fail($"{suite.Name}.{method.Name} must use the default MSTest method and data row names.");
+            }
+        }
+
         if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("The SQL fixture requires a local Windows SQL Server administrator."); }
         // Keep the optional availability probe short. Fixture connections use SqlClient's normal login timeout.
         var probe = new SqlConnectionStringBuilder(Admin);

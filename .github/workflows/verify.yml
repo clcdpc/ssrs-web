@@ -23,6 +23,7 @@ jobs:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
+      SSRS_SQL_RESULTS_DIRECTORY: artifacts/subscription-sql/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -87,7 +88,7 @@ jobs:
               THROW 51000, 'Expected a private LocalDB instance with database create/drop permission.', 1;
           SELECT @@VERSION AS SqlVersion;
           '@ | Select-Object -ExpandProperty SqlVersion
-            ./scripts/Test-SubscriptionSql.ps1
+            ./scripts/Test-SubscriptionSql.ps1 -ResultsDirectory $env:SSRS_SQL_RESULTS_DIRECTORY
           } finally {
             sqllocaldb stop $instance -k
             if ($LASTEXITCODE -ne 0) { throw 'Failed to stop the private SQL instance.' }
@@ -95,9 +96,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Failed to remove the private SQL instance.' }
           }
       - name: Require subscription SQL verification
-        if: ${{ success() && steps.sql.outcome != 'success' }}
         shell: pwsh
-        run: throw 'Required subscription SQL verification did not succeed.'
+        env:
+          SQL_STEP_OUTCOME: ${{ steps.sql.outcome }}
+        run: |
+          if ($env:SQL_STEP_OUTCOME -ne 'success') { throw 'Required subscription SQL verification did not succeed.' }
+          ./scripts/Test-SubscriptionSql.ps1 -ResultsDirectory $env:SSRS_SQL_RESULTS_DIRECTORY -VerifyResultsOnly
       - name: Retain SQL discovery and test results
         if: ${{ !cancelled() && steps.sql.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4

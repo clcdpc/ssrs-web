@@ -17,7 +17,7 @@ public sealed class SqlSubscriptionStartupTests
     private string connectionString = "";
 
     [ClassInitialize]
-    public static Task Available(TestContext context) => SqlSubscriptionFixture.CheckAvailableAsync();
+    public static Task Available(TestContext context) => SqlSubscriptionFixture.CheckAvailableAsync(typeof(SqlSubscriptionStartupTests));
 
     [TestInitialize]
     public async Task CreateDatabase()
