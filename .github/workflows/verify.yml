@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: clcdpc/clc-deployment
-          ref: a65d5dae4a48258a2756d6d932791bb9c569130f
+          ref: c7934ee1c8dcd47ed07eea4bda9c1d060713ace8
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Read the exact SDK version and isolate its installation
@@ -39,6 +39,7 @@ jobs:
         shell: pwsh
         run: |
           "DOTNET_INSTALL_DIR=$env:RUNNER_TEMP/ssrs-dotnet" >> $env:GITHUB_ENV
+          "NUGET_PACKAGES=$env:RUNNER_TEMP/ssrs-nuget" >> $env:GITHUB_ENV
           $version = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
           "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@v5
@@ -65,7 +66,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Consumer deployment contract checks failed.' }
       - name: Test commit-bound administrative archives
         run: python tests/release/test_setup_archive.py
-      - run: dotnet restore SsrsPortal.slnx --locked-mode
+      - run: dotnet restore SsrsPortal.slnx --locked-mode --no-http-cache
       - run: dotnet build SsrsPortal.slnx -c Release --no-restore
       - run: dotnet test tests/SsrsPortal.SubscriptionTests -c Release --no-build --filter "FullyQualifiedName~DeploymentCompatibility|FullyQualifiedName~ProgramDeploymentIntegration" --logger "console;verbosity=minimal"
       - name: Verify the real application publish and release package contract

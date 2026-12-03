@@ -6,7 +6,7 @@
 
 A failure before the Windows deployment job usually concerns the tagged source, producer job, package contract, shared source pin, release immutability or published digest. Check the hosted job summaries and the [release and toolkit reference](README.md#release-and-toolkit-reference). Keep published assets immutable. If a built release needs new bytes, qualify a new permitted tag.
 
-Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/a65d5dae4a48258a2756d6d932791bb9c569130f/tools/HostedScratch.ps1)
+Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/tools/HostedScratch.ps1)
 
 ## Persistent file logging
 
@@ -47,13 +47,13 @@ Check hosting stderr first when application.json is missing or invalid: bootstra
 
 Deployment replaces the managed Application files and preserves Config and Logs with their ACLs. The worker has read access to Config and Modify access to Logs. The single worker drains before recycle. [Release and toolkit reference](README.md#release-and-toolkit-reference)
 
-Host Validate inspects effective access for the configured runtime account. Verify actual Log creation and rollover and user-scope DPAPI behavior under the worker during live acceptance. See [post-initialization permissions](README.md#post-initialization-ntfs-permissions) and [persistent keys](README.md#persistent-data-protection-keys).
+Host Validate checks effective access for the configured worker account, including applicable IIS and logon groups, inherited ACLs and deny entries. It also checks ownership and writer restrictions and verifies access to persistent Data Protection keys. Correct deficiencies through approved infrastructure administration with the required grants for the named account. Verify Log creation, rollover and user-scope DPAPI under the worker during live acceptance. [Post-initialization permissions](README.md#post-initialization-ntfs-permissions) · [Persistent keys](README.md#persistent-data-protection-keys)
 
 ## Deployment failure and explicit recovery
 
 Record the failed attempt ID, observed IIS site/pool/worker state, and safe workflow summary. Preserve the protected local deployment records, staged package, verified backup, configuration and keys. Freeze competing IIS, filesystem and deployment changes. Investigate dependency and worker failures before attempting recovery. Unknown helper or worker lifetime, unrecognized live files, or missing/corrupt required backup needs manual reconciliation.
 
-On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use the reviewed toolkit checkout matching the pinned consumer revision. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json)
+On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use a reviewed, immutably pinned toolkit that supports the recorded host, package and journal formats. Use beta.10 or a reviewed compatible successor for an attempt with a `PreparingRecovery` journal. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json) · [Upstream record formats](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/contracts.md)
 
 ```powershell
 Import-Module $reviewedToolkitManifest
@@ -62,11 +62,15 @@ Restore-ClcIisDeployment -ApplicationId ssrs-web -TargetId $targetId `
     -AttemptId $failedAttemptId -Reason $incidentReference
 ```
 
-For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the per-endpoint classifications in the protected attempt directory. All bindings must validate. One exact response can qualify deployment or restoration while another valid alias is unreachable. Confirm each production alias separately during acceptance.
+For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the protected per-endpoint diagnostics. Check local IIS listener addresses for `LocalConnectionFailure` and the selected certificate and chain for `TlsFailure`. Confirm each intended hostname externally during acceptance. [Upstream local HTTPS diagnostics](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/deployment.md#routine-deployment)
 
-Recovery verifies the prior release and backup when replacement could have started. It validates the restored application against current external settings, then checks exact readiness and inventory. Recovery of a failed first installation can return to an empty, stopped Application with startup disabled. The original attempt record is kept as `before-recovery.json` and the release ordering high-water mark is retained. Confirm actual state before retrying. Keep pending state and journals intact. SQL, deliveries, Config, Keys, Logs and the worker profile have their own recovery procedures.
+Deployment and recovery check free space on the application and deployment volumes for staging, backup, replacement files and journals as applicable. Requirements are combined when both paths share a volume. Capacity preflight reserves no space. For `Clc.InsufficientStorage`, free the reported capacity on the named volume while preserving the attempt and its evidence.
 
-See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/a65d5dae4a48258a2756d6d932791bb9c569130f/docs/deployment.md#operator-procedure).
+While `PreparingRecovery` is pending and `before-recovery.json` is absent, correct a validator, configuration or key-store preparation failure and retry the same attempt ID once the prior validator's exit is established. An ambiguous intent, unconfirmed recovery commitment or still-pending attempt with `before-recovery.json`, `Recovering` or `Restored` requires manual reconciliation. Preserve the original attempt, backup, journals, pending state and ordering high-water mark. Keep all recovery markers in place.
+
+Recovery verifies the prior release and backup when replacement could have started, validates the application against current external settings and checks exact readiness and inventory. A failed first installation can recover to an empty, stopped Application with startup disabled. SQL, deliveries, Config, Keys, Logs and the worker profile have their own recovery procedures.
+
+See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/deployment.md#operator-procedure).
 
 ### Live IIS acceptance
 

@@ -46,9 +46,30 @@ foreach ($source in @($release, $init, $verify, $qualifiedScript)) {
     Assert-Contract ($source -cnotmatch 'src[/\\]Clc\.Deployment[/\\]Private[/\\]') 'Consumers must use upstream entry points without private imports.'
 }
 Assert-Contract ($release -cmatch "(?m)^  push:\r?\n    tags: \['v\*'\]" -and $release -cmatch '(?m)^  package:' -and
-    $release -cmatch '(?m)^    needs: package\s*$' -and $release -cmatch '(?m)^    needs: \[package, publication\]\s*$' -and
+    $release -cmatch '(?m)^    needs: package\s*$' -and $release -cmatch '(?m)^    needs: publication\s*$' -and
     $release -cmatch 'New-ClcApplicationPackage\.ps1' -and $release -cmatch '-QualifiedPublishRoot' -and
     $release -cmatch 'steps.package.outputs.artifact_name' -and $release -cnotmatch 'self-hosted') 'Release must qualify, publish, then deploy through the shared chain.'
+$package, $publication, $deployment = $release -csplit '(?m)^  (?:publication|deployment):\r?$'
+$packageOutputs = [ordered]@{
+    'producer-run-id' = 'steps.package.outputs.producer_run_id'
+    'producer-run-attempt' = 'steps.package.outputs.producer_run_attempt'
+    'artifact-id' = 'steps.upload.outputs.artifact-id'
+}
+$upstreamPublication = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot '.github/workflows/application-release.yml')
+$upstreamDeployment = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot '.github/workflows/application-deploy.yml')
+foreach ($name in $packageOutputs.Keys) {
+    Assert-Contract ($package.Contains(('      {0}: ${{{{ {1} }}}}' -f $name, $packageOutputs[$name])) -and
+        $publication.Contains(('      {0}: ${{{{ fromJSON(needs.package.outputs.{0}) }}}}' -f $name)) -and
+        $deployment.Contains(('      {0}: ${{{{ fromJSON(needs.publication.outputs.{0}) }}}}' -f $name))) "Missing verified producer handoff for $name."
+    foreach ($workflow in @($upstreamPublication, $upstreamDeployment)) {
+        Assert-Contract ($workflow -cmatch "(?m)^      ${name}:\r?\n(?: {8}[^\r\n]+\r?\n)*?        type: number\r?$") "Upstream input $name must accept a number."
+    }
+    Assert-Contract ($upstreamPublication.Contains(('        value: ${{{{ jobs.release.outputs.{0} }}}}' -f $name))) "Upstream publication must return $name."
+}
+Assert-Contract ($publication -cnotmatch 'github\.run_(?:id|attempt)' -and
+    $deployment -cnotmatch 'needs\.package|github\.run_(?:id|attempt)' -and
+    $package.Contains('CLC_LOCK_SHA256: ${{ steps.qualify.outputs.lock_sha256 }}') -and
+    $package.Contains('-DependencyLockSha256 $env:CLC_LOCK_SHA256')) 'A release retry must use the original producer and its recorded lock evidence.'
 Assert-Contract ($init -cmatch '(?m)^  host:\r?\n    needs: admit\s*$' -and
     $init.Contains('environment: ${{ needs.admit.outputs.target-id }}') -and
     $init.Contains('runs-on: [self-hosted, Windows, X64, "${{ needs.admit.outputs.target-id }}"]') -and
@@ -148,7 +169,9 @@ Write-Output 'Consumer configuration, routing and hosted initialization admissio
 if ($PesterManifest) {
     Import-Module (Resolve-Path -LiteralPath $PesterManifest).Path -Force
     $pester = New-PesterConfiguration
-    $pester.Run.Path = @('SharedApplicationRelease', 'ReleaseApi', 'HostedReleaseExecution', 'Contracts', 'IisConfiguration', 'IisBindings', 'Readiness', 'ReadinessTransport', 'Lifecycle') | ForEach-Object {
+    $pester.Run.Path = @('SharedApplicationRelease', 'SharedReleasePublisher', 'ReleaseApi', 'ReleaseWorkflow',
+        'HostedReleaseExecution', 'Contracts', 'IisConfiguration', 'IisBindings', 'WorkerAccess', 'KeyStoreAccess',
+        'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging') | ForEach-Object {
         Join-Path $ToolkitRoot "tests/$_.Tests.ps1"
     }
     $pester.Run.PassThru = $true
