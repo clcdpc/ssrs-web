@@ -2,7 +2,6 @@ using Hangfire;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -25,27 +24,22 @@ public sealed class SubscriptionStartupTests
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, Args = [] });
         builder.Configuration.Sources.Clear();
         var options = SubscriptionTests.Options;
-        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Subscriptions:Enabled"] = enabled.ToString(),
-            ["Subscriptions:ConnectionString"] = options.ConnectionString,
-            ["Subscriptions:PortalBaseUrl"] = options.PortalBaseUrl,
-            ["Subscriptions:From"] = options.From,
-            ["Subscriptions:PostmarkServerToken"] = "synthetic-only"
-        });
+        options.Enabled = enabled;
+        options.Validate();
         builder.Logging.ClearProviders();
         // Unrelated SOAP/catalog services aren't used by these empty test hosts.
         builder.Host.UseDefaultServiceProvider(settings => settings.ValidateOnBuild = false);
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.AddSubscriptions(new PortalOptions());
+        builder.AddSubscriptions(new PortalOptions(), options);
         builder.Services.AddSingleton<ISubscriptionDelivery, SyntheticSubscriptionDelivery>();
         builder.Services.AddSingleton<ReadinessProbe>();
         builder.Services.AddHostedService(services => services.GetRequiredService<ReadinessProbe>());
         var app = builder.Build();
+        Assert.AreSame(options, app.Services.GetRequiredService<SubscriptionOptions>());
         // Validation still requires SsrsWeb. Only AFTER validation replace it with
         // a disposable test database, never the developer's operational database.
-        app.Services.GetRequiredService<SubscriptionOptions>().ConnectionString = connectionString;
+        options.ConnectionString = connectionString;
         return app;
     }
 

@@ -16,8 +16,10 @@ DurableHangfireQueueProcessesSubscriptionThroughRealSqlAndSyntheticDelivery (Tru
 MatchingPickupOnBusyLockRecoversOnNextDispatchWithoutSpendingAnAttempt
 ExpiredClaimRecoversWhenConfirmedJobWasDeleted
 ConcurrentDispatchClaimsFillDistinctBatchesAndLeaveRoomForNewWork
-ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (False)
-ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (True)
+ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (False,True,"Delivered","postmark-accepted")
+ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (False,False,"Failed","owner-tenant-not-authorized")
+ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (True,True,"Unknown","interrupted-after-send-boundary")
+ExpiryFencesStaleJobsAndRecoveryHonorsLeaseAndSendBoundary (True,False,"Unknown","interrupted-after-send-boundary")
 ManagementCancelsOutstandingDispatchWithoutAnAttempt ("edit")
 ManagementCancelsOutstandingDispatchWithoutAnAttempt ("pause")
 ManagementCancelsOutstandingDispatchWithoutAnAttempt ("delete")

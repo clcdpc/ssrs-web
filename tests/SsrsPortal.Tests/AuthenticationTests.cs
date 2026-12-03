@@ -160,6 +160,17 @@ public sealed class AuthenticationTests
         Assert.Empty(f.Mock.Observations);
     }
 
+    [Theory]
+    [InlineData("abcdef01-2345-6789-abcd-ef0123456789", true)]
+    [InlineData("00000000-0000-0000-0000-000000000000", false)]
+    [InlineData("9188040d-6c67-4c5b-b112-36a304b66dad", false)]
+    public void StaffAndStoredOwnersRequireTheSameOrganizationalGuid(string tenant, bool approved)
+    {
+        var options = new EntraOptions { ClientId = Client, AllowedTenantIds = [tenant.ToUpperInvariant()] };
+        Assert.Equal(approved, StaffAuthorization.Approved(Principal(tenant), options));
+        Assert.Equal(approved, options.AllowsTenant(Guid.Parse(tenant)));
+    }
+
     [Fact]
     public async Task RemovingAnAllowedTenantRejectsExistingCookieAndCancelsItsExecutions()
     {

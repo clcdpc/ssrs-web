@@ -2,7 +2,6 @@ using Dapper;
 using Hangfire;
 using Hangfire.SqlServer;
 using Microsoft.Data.SqlClient;
-using SsrsPortal.Configuration;
 using SsrsPortal.Core;
 using SsrsPortal.Services;
 using SsrsPortal.Soap;
@@ -11,10 +10,8 @@ namespace SsrsPortal.Subscriptions;
 
 public static class SubscriptionHosting
 {
-    public static void AddSubscriptions(this WebApplicationBuilder builder, PortalOptions portal)
+    public static void AddSubscriptions(this WebApplicationBuilder builder, PortalOptions portal, SubscriptionOptions options)
     {
-        var options = ExternalConfigurationLoader.Bind<SubscriptionOptions>(builder.Configuration, "Subscriptions", required: false);
-        options.Validate();
         builder.Services.AddSingleton(options);
         builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = TimeSpan.FromSeconds(45));
         builder.Services.AddSingleton<SubscriptionSoap>();

@@ -119,7 +119,11 @@ The send marker commits before HTTP. Even a crash immediately before HTTP can co
 
 ## Revocation and inspection
 
-Operators use their separate SQL identity in `SsrsSubscriptionAdministrator`:
+To remove a tenant, stop or drain every worker sharing the subscription queue, including old IIS processes in an overlapping recycle. Each process loads the allowlist at startup and can still deliver under its previous configuration until it stops. Remove the tenant GUID from `Entra:AllowedTenantIds` in the protected `application.json` and update `Deployment.ConfigurationRevision` on deployed hosts. Restart only when the new allowlist contains at least one approved tenant.
+
+Workers check the owner's tenant before preparing a report and again before recording the send marker. A denied occurrence ends as **Failed** with `owner-tenant-not-authorized` and receives no retry. Definitions and execution history are retained. An interrupted occurrence with an existing send marker still recovers as **Unknown**.
+
+To revoke an individual owner, use a separate SQL identity in `SsrsSubscriptionAdministrator` and run the following procedure.
 
 ```sql
 EXEC [dbo].[RevokeSubscriptionsForEntraUser]
