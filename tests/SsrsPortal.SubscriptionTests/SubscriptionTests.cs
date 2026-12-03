@@ -63,6 +63,8 @@ public sealed class SubscriptionTests
         var report = await h.Report("Check Ins by Day of Week by Hour");
         var roundTrip = await h.Parameters.ResolveLinkAsync(report, new Uri(result.Link).Query, default);
         Assert.IsTrue(roundTrip.Form.CanRun);
+        Assert.IsNull(roundTrip.Form.LinkErrors);
+        CollectionAssert.AreEqual((await runner.ResolveAsync(definition, default)).Effective, ParameterService.Flatten(roundTrip.Form.Values));
         CollectionAssert.AreEqual(new[] { "1", "2" }, roundTrip.Form.Values["branch"]);
         CollectionAssert.AreEqual(new[] { "" }, roundTrip.Form.Values["blankChoices"]);
         Assert.IsNotNull(result.Attachment);
@@ -74,6 +76,53 @@ public sealed class SubscriptionTests
         var result = await Runner(h).PrepareAsync(Definition("link") with { Parameters = new() { ["blankChoices"] = new(false, [null]) } }, default);
         StringAssert.Contains(result.Link!, "blankChoices%3Aisnull=true");
         Assert.IsNull(result.Attachment);
+    }
+    [TestMethod]
+    public async Task GeneratedQueryPreservesNamesAndOrderedSelectionsAtTheParserLimits()
+    {
+        using var h = new Harness();
+        var runner = Runner(h);
+        var report = await h.Report("One Input");
+        h.Options.MaxParameters = 3;
+        h.Options.MaxOptions = 3;
+        h.Options.MaxReportLinkQueryBytes = 4096;
+        var values = new Dictionary<string, string?[]>(StringComparer.Ordinal)
+        {
+            ["Name"] = ["日本語 + %2F&=", "", "日本語 + %2F&="],
+            ["name"] = [null],
+            [new string('n', 128)] = [new string('a', 2046) + "😀"]
+        };
+        var query = new Uri(runner.Link(report, values)).Query;
+        var parsed = ReportLinkQuery.Parse(query, h.Options);
+        Assert.IsEmpty(parsed.Errors);
+        Assert.AreEqual(values.Count, parsed.Values.Count);
+        foreach (var (name, selected) in values) { CollectionAssert.AreEqual(selected, parsed.Values[name]); }
+
+        values["extra"] = ["fourth input"];
+        Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, values));
+        values.Remove("extra");
+        values["Name"] = ["1", "2", "3", "4"];
+        Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, values));
+    }
+    [TestMethod]
+    public async Task GeneratedQueryRejectsInvalidOrLossySelectionsWithinTheByteBudget()
+    {
+        using var h = new Harness();
+        var runner = Runner(h);
+        var report = await h.Report("One Input");
+        h.Options.MaxReportLinkQueryBytes = 4096;
+        (string Name, string?[] Values)[] invalid =
+        [
+            ("", ["x"]), (new string('n', 129), ["x"]), ("a\u0085b", ["x"]), ("rs:Command", ["Render"]),
+            ("portal:noExecute", ["true"]), ("input:isnull", ["true"]), ("input", []),
+            ("input", [null, ""]), ("input", ["x", null]), ("input", [null, null]),
+            ("input", [new string('a', 2049)]), ("input", ["a\0b"]), ("input", ["\ud800"]), ("\udfff", ["x"])
+        ];
+        foreach (var (name, selections) in invalid)
+        {
+            var error = Assert.Throws<SubscriptionValidationException>(() => runner.Link(report, new() { [name] = selections }));
+            Assert.AreEqual("report-link-inputs", error.Code);
+        }
     }
     [TestMethod]
     public async Task DynamicHiddenDefaultsDisableLinksButAllowAttachments()

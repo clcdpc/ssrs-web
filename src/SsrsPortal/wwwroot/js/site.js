@@ -671,14 +671,19 @@
                     throw new Error("Review the report inputs before copying a link.");
                 }
                 const url = new URL(canonicalUrl, window.location.origin);
+                const unsupported = "These inputs cannot be reproduced in a report link. Use fewer or shorter inputs, or select View report.";
+                const maxNameLength = Number(report.dataset.maxLinkNameLength), maxValueLength = Number(report.dataset.maxLinkValueLength);
+                if (fields.length > Number(report.dataset.maxLinkParameters)) { throw new Error(unsupported); }
                 for (const field of fields) {
-                    const selected = values[field.name];
-                    if (!selected?.length || selected.some(v => v === null) && (selected.length !== 1 || !field.nullable) ||
-                        field.name.includes(":") || field.name.startsWith("portal:")) {
-                        throw new Error("These input selections cannot be represented in a report link.");
+                    const name = field.name, selected = values[name];
+                    if (!name.length || name.length > maxNameLength || /[:\p{Cc}]/u.test(name) || !name.isWellFormed() ||
+                        !selected?.length || selected.length > field.selectionLimit ||
+                        selected.some(v => v === null ? selected.length !== 1 || !field.nullable :
+                            v.length > maxValueLength || v.includes("\0") || !v.isWellFormed())) {
+                        throw new Error(unsupported);
                     }
-                    if (selected[0] === null) { url.searchParams.append(field.name + ":isnull", "true"); }
-                    else { for (const value of selected) { url.searchParams.append(field.name, value); } }
+                    if (selected[0] === null) { url.searchParams.append(name + ":isnull", "true"); }
+                    else { for (const value of selected) { url.searchParams.append(name, value); } }
                 }
                 if (fields.length && noExecute) { url.searchParams.append("portal:noExecute", "true"); }
                 const encoder = new TextEncoder();

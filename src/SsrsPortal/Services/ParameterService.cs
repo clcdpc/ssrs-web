@@ -12,7 +12,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
     private const int MaxSelectionValues = 5000;
     // Leave room below the existing 256 KiB HTTP bound for state/provenance hints.
     private const int MaxSelectionRequestBytes = 224 * 1024;
-    private int SelectionLimit => Math.Min(options.MaxOptions, MaxSelectionValues);
+    internal static int SelectionLimit(PortalOptions portal) => Math.Min(portal.MaxOptions, MaxSelectionValues);
     public async Task<ReportLinkForm> ResolveLinkAsync(CatalogReport report, string query, CancellationToken ct)
     {
         var link = ReportLinkQuery.Parse(query, options);
@@ -210,7 +210,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             return new ParameterField(p.Name, p.Prompt, p.Type, p.State,
                 p.Nullable, p.AllowBlank, p.MultiValue, p.QueryBased, p.Dependencies, current[p.Name],
                 [], p.Options.Length, errors.GetValueOrDefault(p.Name),
-                selectedOptions, HasOptions(p), SelectionLimit,
+                selectedOptions, HasOptions(p), SelectionLimit(options),
                 p.Options.Length > 0 && p.Options.Select(o => o.Value).ToHashSet().SetEquals(current[p.Name]),
                 HasOptions(p) ? ChoicesKey(p, fresh, current) : "", FieldWidth(p));
         }).ToArray();
@@ -291,7 +291,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
         var choices = p.Options.DistinctBy(o => o.Value).ToArray();
         var selected = choices.Select(o => o.Value).ToArray();
         var values = new Dictionary<string, string?[]>(resolved.Form.Values, StringComparer.Ordinal) { [parameter] = selected };
-        if (choices.Length > SelectionLimit || selected.Any(v => v?.Length > 2048) ||
+        if (choices.Length > SelectionLimit(options) || selected.Any(v => v?.Length > 2048) ||
             JsonSerializer.SerializeToUtf8Bytes(new ParameterInput(values, Changed: [parameter], Defaulted: resolved.Form.Defaulted),
                 new JsonSerializerOptions(JsonSerializerDefaults.Web)).Length > MaxSelectionRequestBytes)
         {

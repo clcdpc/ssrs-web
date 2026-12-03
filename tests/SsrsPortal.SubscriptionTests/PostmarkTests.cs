@@ -46,6 +46,18 @@ public sealed class PostmarkTests
         Assert.IsFalse(payload.GetProperty("TextBody").GetString()!.Contains("blind@example.invalid"));
     }
     [TestMethod]
+    [DataRow("St.")]
+    [DataRow("part-")]
+    public async Task PlainTextDelimitsTheFullLink(string value)
+    {
+        using var handler = new Handler(HttpStatusCode.OK, "{\"ErrorCode\":0,\"MessageID\":\"00000000-0000-0000-0000-000000000001\"}");
+        using var http = new HttpClient(handler);
+        var link = "https://portal.example.invalid/report/Test?input=" + value;
+        await new PostmarkDelivery(http, SubscriptionTests.Options).SendAsync(Guid.NewGuid(), SubscriptionTests.Definition("link"),
+            new("Report", link, null), default);
+        CollectionAssert.Contains(handler.Payload.GetProperty("TextBody").GetString()!.Split('\n'), $"Open report: <{link}>");
+    }
+    [TestMethod]
     [DataRow(429, "{}", "TransientRejected")]
     [DataRow(422, "{}", "Rejected")]
     [DataRow(401, "{}", "Rejected")]

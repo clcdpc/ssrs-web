@@ -30,28 +30,30 @@ public sealed class SubscriptionReportRunner(CatalogService catalog, ParameterSe
             // metadata cannot establish that any hidden default is a literal.
             if (resolved.Metadata.Any(p => p.Hidden))
             { throw new SubscriptionValidationException("This report has internal inputs whose defaults cannot be reproduced safely in a link. Choose attachment only."); }
-            link = Link(report, resolved.Form);
+            link = Link(report, resolved.Form.Values);
         }
         return (report, link, resolved.ExecutionValues);
     }
-    private string Link(CatalogReport report, ParameterForm form)
+    internal string Link(CatalogReport report, Dictionary<string, string?[]> values)
     {
-        // Hidden execution semantics were rejected during resolution.
         var pairs = new List<string>();
-        foreach (var field in form.Fields)
+        foreach (var (name, selections) in values)
         {
-            if (field.Name.Contains(':') || field.Name.Any(char.IsControl) || field.Selected.Length == 0 ||
-                field.Selected.Any(v => v == null) && field.Selected.Length != 1)
-            { throw new SubscriptionValidationException("The effective inputs cannot be represented accurately in a report link. Choose attachment only."); }
-            foreach (var value in field.Selected)
+            foreach (var value in selections)
             {
-                pairs.Add(Uri.EscapeDataString(field.Name + (value == null ? ":isnull" : "")) + "=" + Uri.EscapeDataString(value ?? "true"));
+                pairs.Add(Uri.EscapeDataString(name + (value == null ? ":isnull" : "")) + "=" + Uri.EscapeDataString(value ?? "true"));
             }
         }
         var query = string.Join('&', pairs);
         var target = ReportUrl.For(report) + (query.Length == 0 ? "" : "?" + query);
         if (Encoding.UTF8.GetByteCount(query) > portal.MaxReportLinkQueryBytes || Encoding.UTF8.GetByteCount(target) > portal.MaxReportLinkUrlBytes)
         { throw new SubscriptionValidationException("The resolved report link exceeds the configured URL limit. Choose attachment only or fewer inputs."); }
+        var parsed = ReportLinkQuery.Parse(query, portal);
+        if (parsed.Errors.Length > 0 || parsed.Values.Count != values.Count ||
+            values.Any(p => !parsed.Values.TryGetValue(p.Key, out var selected) || !selected.SequenceEqual(p.Value)))
+        {
+            throw new SubscriptionValidationException("These inputs cannot be reproduced in a report link. Choose fewer or shorter inputs, or attachment only.", "report-link-inputs");
+        }
         return options.PortalBaseUrl.TrimEnd('/') + target;
     }
     public async Task<PreparedSubscriptionReport> PrepareAsync(SubscriptionDefinition definition, CancellationToken ct)
