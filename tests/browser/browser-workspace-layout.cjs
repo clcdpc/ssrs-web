@@ -209,6 +209,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const longError = "Choose a current authorized organization before running the report. This deliberately long validation message must remain associated with its input and wrap naturally without moving the command actions or overlapping another control. Reference: synthetic-validation.";
         const validation = async route => { const response = await route.fetch(), json = await response.json(); json.fields[0].error = longError; json.canRun = false; validationStarted(); await validationGate; await route.fulfill({ response, json }); };
         const organization = page.getByLabel("OrganizationID", { exact: true });
+        const beforeValidation = resolutions;
         await page.route("**/parameters", validation); await organization.fill(""); await organization.press("Enter"); await validating;
         assert.equal(await page.locator("#run").isDisabled(), true);
         assert.equal(await page.locator("#fields > .field-error").count(), 0);
@@ -218,6 +219,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         assert.equal(await page.locator("#parameter-controls").isVisible(), true); assert.equal(await page.locator("#run").isEnabled(), true);
         assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
         assert.equal(await organization.evaluate(n => n === document.activeElement), true);
+        assert.equal(resolutions, beforeValidation + 1, "Moving focus during submission does not resolve the same edit again.");
         assert.equal(runs, beforeInvalid);
         const errorBox = await page.locator(".field-error").boundingBox(), runBox = await page.locator("#run").boundingBox();
         assert.ok(errorBox.y >= runBox.y + runBox.height - 1, "Labeled validation follows the stable control/action rows.");
@@ -228,13 +230,30 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         await organization.fill("21"); await organization.press("Tab"); await inputsReady();
         assert.equal(await page.locator("#param-0-error").count(), 0);
         await stableValidationActions(320); await viewport(1440); await stableValidationActions(1440);
-        await organization.fill("22");
-        const submittedEdit = page.waitForRequest(request => request.url().endsWith("/run"));
-        await page.locator("#run").click();
-        assert.deepEqual((await submittedEdit).postDataJSON().values.OrganizationID, ["22"]);
-        await page.locator("#viewer:not([hidden])").waitFor(); await inputsReady();
-        assert.equal(runs, beforeInvalid + 1);
-        await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
+        const numberError = page.locator("#param-0-error");
+        for (const submit of [() => page.locator("#run").click(), () => organization.press("Enter")]) {
+            await open("One Input");
+            const before = [runs, resolutions];
+            await organization.fill("22.5");
+            assert.equal(await numberError.count(), 0, "Native validation stays quiet while editing before submission.");
+            await submit();
+            const nativeMessage = await organization.evaluate(n => n.validationMessage);
+            assert.ok(nativeMessage);
+            assert.equal(await organization.getAttribute("aria-invalid"), "true");
+            assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
+            assert.equal(await numberError.innerText(), "OrganizationID: " + nativeMessage);
+            assert.deepEqual([runs, resolutions], before);
+            await organization.fill("22");
+            assert.equal(await numberError.count(), 0);
+            assert.equal(await organization.getAttribute("aria-invalid"), "false");
+            assert.equal(await page.locator("#status[role=alert]").count(), 0);
+            const submittedEdit = page.waitForRequest(request => request.url().endsWith("/run"));
+            await submit();
+            assert.deepEqual((await submittedEdit).postDataJSON().values.OrganizationID, ["22"]);
+            await page.locator("#viewer:not([hidden])").waitFor(); await inputsReady();
+            assert.deepEqual([runs, resolutions], before.map(count => count + 1));
+            await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
+        }
     } finally { page.off("request", count); }
 
     // Exercise the UI's typed null boundary independently of choice labels;

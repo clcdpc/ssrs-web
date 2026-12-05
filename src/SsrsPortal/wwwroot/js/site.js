@@ -221,7 +221,8 @@
         const entryQuery = report.dataset.linkQuery || "";
         const linkQuery = new URLSearchParams(entryQuery);
         let fields = [], inputsLoaded = false, linkErrors = [], linkInitialization = false;
-        let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false, showLinkValidation = false;
+        let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false;
+        const invalidLinkedFields = new Set();
         let noExecute = linkQuery.getAll("portal:noExecute").some(v => v === "true" || v === "1");
         const dropdownOpeners = new Map();
         let parameterBusy = true, canRun = false, executing = false, paging = false, closing = false, committing = false, toggling = false;
@@ -609,6 +610,7 @@
         const parameterValidationMessage = "Review the highlighted inputs before selecting View report.";
         // Native validation runs before submit and must never focus a hidden input.
         form.addEventListener("invalid", () => {
+            showParameterValidation = true;
             setParametersExpanded(true);
             announce(parameterValidationMessage, true);
         }, true);
@@ -620,7 +622,7 @@
         };
         const pendingChanges = new Set();
         const visibleParameterError = field => showParameterValidation || subscriptionInputs || field.state === "DynamicValuesUnavailable" ||
-            (showLinkValidation && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) ? field.error : null;
+            invalidLinkedFields.has(field.name) ? field.error : null;
         const choicesCache = new Map();
         const cleanups = new Set();
         const disposeChoices = () => {
@@ -696,7 +698,14 @@
                 if (revision !== version) { return; }
                 fields = result.fields;
                 inputsLoaded = true;
-                if (!subscriptionInputs) { showLinkValidation = hasLinkInputs; }
+                if (!subscriptionInputs) {
+                    for (const field of fields) {
+                        if (!field.error) { invalidLinkedFields.delete(field.name); }
+                        else if (hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) {
+                            invalidLinkedFields.add(field.name);
+                        }
+                    }
+                }
                 linkErrors = result.linkErrors || [];
                 values = result.values;
                 defaulted = result.defaulted;
@@ -840,11 +849,26 @@
                 const controlId = "param-" + index;
                 const helpId = controlId + "-help";
                 const errorId = controlId + "-error";
-                const fieldError = visibleParameterError(field);
                 const group = el("div", null, { class: "parameter-field" });
                 const label = el("label", prompt, { for: controlId, id: controlId + "-label" });
                 group.append(label);
                 const help = el("p", "", { id: helpId, class: "field-help" });
+                let control, nullable, error;
+                const renderError = message => {
+                    const descriptions = [help.textContent && helpId, message && errorId].filter(Boolean).join(" ");
+                    for (const input of nullable ? [control, nullable] : [control]) {
+                        if (descriptions) { input.setAttribute("aria-describedby", descriptions); }
+                        else { input.removeAttribute("aria-describedby"); }
+                    }
+                    control.setAttribute("aria-invalid", String(Boolean(message)));
+                    if (!message) { error?.remove(); error = null; return; }
+                    if (!error) {
+                        // CSS places sibling errors after the fields and actions.
+                        error = el("p", null, { id: errorId, class: "field-error" });
+                        root.append(error);
+                    }
+                    error.replaceChildren(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(message));
+                };
                 const selected = () => values[field.name] || [];
                 const update = nextValues => {
                     values[field.name] = nextValues;
@@ -853,7 +877,6 @@
                     dirty();
                     refresh();
                 };
-                let control;
                 group.classList.add("parameter-" + field.width);
                 if (field.hasOptions && !field.multiValue) {
                     group.classList.add("option-select", "single-select");
@@ -1278,7 +1301,6 @@
                     control = el("textarea", null, { id: controlId, rows: "4" });
                     control.value = selected().map(value => value ?? "").join("\n");
                     help.textContent = "Enter one value per line.";
-                    control.addEventListener("change", () => update(control.value === "" && !(field.type === "String" && field.allowBlank) ? [] : control.value.split(/\r?\n/)));
                     group.append(control);
                 } else if (field.type === "Boolean") {
                     control = el("select", null, { id: controlId });
@@ -1297,15 +1319,34 @@
                     if (field.type === "Float" || field.type === "DateTime") { control.step = "any"; }
                     control.value = selected()[0] ?? "";
                     if (preciseDate) { group.classList.replace("parameter-date", "parameter-date-precise"); help.textContent = "Enter an ISO date and time, preserving the precision and timezone shown."; }
-                    control.addEventListener("change", () => update(control.value === "" && !(field.type === "String" && field.allowBlank) ? [] : [control.value]));
                     group.append(control);
                 }
                 if (control.tagName === "TEXTAREA" || (control.tagName === "INPUT" && control.type !== "checkbox")) {
+                    let bufferedText, nativeErrorShown = false;
+                    const textValues = text => {
+                        if (text === "" && !(field.type === "String" && field.allowBlank)) { return []; }
+                        return field.multiValue ? text.split(/\r?\n/) : [text];
+                    };
+                    control.addEventListener("change", () => {
+                        // Blur or redraw can fire change after a submit already sent this edit.
+                        if (pendingTextEdit || control.value !== bufferedText) { update(textValues(control.value)); }
+                    });
+                    control.addEventListener("invalid", () => {
+                        nativeErrorShown = true;
+                        renderError(control.validationMessage);
+                    });
                     // Preserve in-progress typing if an earlier dependency refresh
                     // returns before this field's change/blur event is committed.
                     control.addEventListener("input", () => {
-                        values[field.name] = field.multiValue ? (control.value === "" && !field.allowBlank ? [] : control.value.split(/\r?\n/))
-                            : control.value === "" && !(field.type === "String" && field.allowBlank) ? [] : [control.value];
+                        if (nativeErrorShown) {
+                            const message = control.validationMessage;
+                            renderError(message);
+                            if (!message && !subscriptionInputs && status?.textContent === parameterValidationMessage && !root.querySelector(".field-error")) {
+                                announce("", false, false);
+                            }
+                        }
+                        bufferedText = control.value;
+                        values[field.name] = textValues(bufferedText);
                         defaulted = defaulted.filter(name => name !== field.name);
                         pendingChanges.add(field.name);
                         pendingTextEdit = true;
@@ -1314,18 +1355,12 @@
                         busy(true);
                     });
                 }
-                const descriptions = [];
-                if (help.textContent) { group.append(help); descriptions.push(helpId); }
-                if (fieldError) { descriptions.push(errorId); }
-                if (descriptions.length) { control.setAttribute("aria-describedby", descriptions.join(" ")); }
-                else { control.removeAttribute("aria-describedby"); }
-                control.setAttribute("aria-invalid", String(Boolean(fieldError)));
+                if (help.textContent) { group.append(help); }
                 if (field.nullable) {
-                    const nullable = el("input", null, { type: "checkbox", id: controlId + "-null", "aria-label": prompt + ": No value" });
+                    nullable = el("input", null, { type: "checkbox", id: controlId + "-null", "aria-label": prompt + ": No value" });
                     nullable.checked = selected().length === 1 && selected()[0] === null;
                     control.disabled = nullable.checked || control.getAttribute("aria-busy") === "true";
                     nullable.addEventListener("change", () => update(nullable.checked ? [null] : []));
-                    if (descriptions.length) { nullable.setAttribute("aria-describedby", descriptions.join(" ")); }
                     const nullLabel = el("label", " No value", { for: nullable.id, class: "null-label" });
                     nullLabel.prepend(nullable);
                     const labelRow = el("div", null, { class: "parameter-label-row" });
@@ -1348,13 +1383,7 @@
                     });
                 }
                 root.append(group);
-                if (fieldError) {
-                    // Let CSS flow validation after all controls/actions. Inline
-                    // errors would also push later flex rows and their actions.
-                    const error = el("p", null, { id: errorId, class: "field-error" });
-                    error.append(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(fieldError));
-                    root.append(error);
-                }
+                renderError(visibleParameterError(field));
             }
             if (drawVersion === version) { document.getElementById(active)?.focus(); }
         };
