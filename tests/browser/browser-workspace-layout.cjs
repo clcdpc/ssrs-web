@@ -254,6 +254,18 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
             assert.deepEqual([runs, resolutions], before.map(count => count + 1));
             await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
         }
+        await open("Holds Ratio");
+        await page.getByLabel("Apply collection filter", { exact: true }).selectOption("false"); await inputsReady();
+        const ratio = page.getByLabel("Minimum ratio", { exact: true });
+        await ratio.fill("1"); await ratio.press("e");
+        assert.equal(await ratio.evaluate(n => n.validity.badInput), true);
+        await ratio.press("Enter");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "true");
+        assert.equal(await page.locator("#status[role=alert]").count(), 1);
+        assert.ok(await page.locator("#fields .choice-popup .field-error:empty").count());
+        await ratio.fill("1");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "false");
+        assert.equal(await page.locator("#status[role=alert]").count(), 0, "Empty dropdown feedback does not keep the native warning visible.");
     } finally { page.off("request", count); }
 
     // Exercise the UI's typed null boundary independently of choice labels;

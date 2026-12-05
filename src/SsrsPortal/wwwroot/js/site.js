@@ -1341,7 +1341,7 @@
                         if (nativeErrorShown) {
                             const message = control.validationMessage;
                             renderError(message);
-                            if (!message && !subscriptionInputs && status?.textContent === parameterValidationMessage && !root.querySelector(".field-error")) {
+                            if (!message && !subscriptionInputs && status?.textContent === parameterValidationMessage && !root.querySelector(":scope > .field-error")) {
                                 announce("", false, false);
                             }
                         }
