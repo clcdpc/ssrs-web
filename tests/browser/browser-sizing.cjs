@@ -45,6 +45,8 @@ module.exports = async ({ page, context, scan, inputsReady }) => {
         await page.screenshot({ path: "artifacts/browser/one-input-" + viewport.width + ".png", fullPage: true });
         await page.getByLabel("OrganizationID", { exact: true }).fill("");
         await page.getByLabel("OrganizationID", { exact: true }).press("Tab"); await inputsReady();
+        await page.locator("#run").click();
+        await page.locator("#param-0-error").waitFor();
         const numeric = page.getByLabel("OrganizationID", { exact: true });
         assert.equal(await numeric.getAttribute("aria-invalid"), "true");
         assert.equal(await numeric.evaluate(n => {

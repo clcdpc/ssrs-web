@@ -102,7 +102,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady, multi, sing
         // A deliberate empty selection stays empty until a parent or user changes it.
         await opened(); await all.check(); await all.uncheck(); await commit();
         assert.equal(await trigger.textContent(), "Select Branches⌄");
-        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#run").isEnabled(), true);
         await page.getByLabel("beginDate", { exact: true }).fill("2026-09-02T00:00");
         await page.getByLabel("beginDate", { exact: true }).press("Tab"); await inputsReady();
         assert.equal(await trigger.textContent(), "Select Branches⌄");
