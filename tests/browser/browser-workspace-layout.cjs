@@ -208,19 +208,64 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const validationGate = new Promise(resolve => { releaseValidation = resolve; }), validating = new Promise(resolve => { validationStarted = resolve; });
         const longError = "Choose a current authorized organization before running the report. This deliberately long validation message must remain associated with its input and wrap naturally without moving the command actions or overlapping another control. Reference: synthetic-validation.";
         const validation = async route => { const response = await route.fetch(), json = await response.json(); json.fields[0].error = longError; json.canRun = false; validationStarted(); await validationGate; await route.fulfill({ response, json }); };
-        await page.route("**/parameters", validation); await page.getByLabel("OrganizationID", { exact: true }).fill(""); await page.getByLabel("OrganizationID", { exact: true }).press("Tab"); await validating;
+        const organization = page.getByLabel("OrganizationID", { exact: true });
+        const beforeValidation = resolutions;
+        await page.route("**/parameters", validation); await organization.fill(""); await organization.press("Enter"); await validating;
+        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#fields > .field-error").count(), 0);
+        assert.equal(runs, beforeInvalid);
         await page.locator("#toggle-parameters").click(); releaseValidation(); await inputsReady();
-        assert.equal(await page.locator("#parameter-controls").isVisible(), true); assert.equal(await page.locator("#run").isDisabled(), true); assert.equal(await page.locator("#status").isVisible(), true);
-        assert.equal(await page.getByLabel("OrganizationID", { exact: true }).getAttribute("aria-describedby"), "param-0-error");
+        await page.locator("#status[role=alert]").waitFor();
+        assert.equal(await page.locator("#parameter-controls").isVisible(), true); assert.equal(await page.locator("#run").isEnabled(), true);
+        assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
+        assert.equal(await organization.evaluate(n => n === document.activeElement), true);
+        assert.equal(resolutions, beforeValidation + 1, "Moving focus during submission does not resolve the same edit again.");
+        assert.equal(runs, beforeInvalid);
         const errorBox = await page.locator(".field-error").boundingBox(), runBox = await page.locator("#run").boundingBox();
         assert.ok(errorBox.y >= runBox.y + runBox.height - 1, "Labeled validation follows the stable control/action rows.");
         await stableValidationActions(1440);
         await shot("long-validation-desktop"); await scan("long validation with bottom actions"); await viewport(320, 640); await noOverflow(); await shot("long-validation-mobile"); await scan("long validation mobile");
         await stableValidationActions(320);
         await page.unroute("**/parameters", validation);
-        await page.getByLabel("OrganizationID", { exact: true }).fill("21"); await page.getByLabel("OrganizationID", { exact: true }).press("Tab"); await inputsReady();
+        await organization.fill("21"); await organization.press("Tab"); await inputsReady();
         assert.equal(await page.locator("#param-0-error").count(), 0);
         await stableValidationActions(320); await viewport(1440); await stableValidationActions(1440);
+        const numberError = page.locator("#param-0-error");
+        for (const submit of [() => page.locator("#run").click(), () => organization.press("Enter")]) {
+            await open("One Input");
+            const before = [runs, resolutions];
+            await organization.fill("22.5");
+            assert.equal(await numberError.count(), 0, "Native validation stays quiet while editing before submission.");
+            await submit();
+            const nativeMessage = await organization.evaluate(n => n.validationMessage);
+            assert.ok(nativeMessage);
+            assert.equal(await organization.getAttribute("aria-invalid"), "true");
+            assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
+            assert.equal(await numberError.innerText(), "OrganizationID: " + nativeMessage);
+            assert.deepEqual([runs, resolutions], before);
+            await organization.fill("22");
+            assert.equal(await numberError.count(), 0);
+            assert.equal(await organization.getAttribute("aria-invalid"), "false");
+            assert.equal(await page.locator("#status[role=alert]").count(), 0);
+            const submittedEdit = page.waitForRequest(request => request.url().endsWith("/run"));
+            await submit();
+            assert.deepEqual((await submittedEdit).postDataJSON().values.OrganizationID, ["22"]);
+            await page.locator("#viewer:not([hidden])").waitFor(); await inputsReady();
+            assert.deepEqual([runs, resolutions], before.map(count => count + 1));
+            await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
+        }
+        await open("Holds Ratio");
+        await page.getByLabel("Apply collection filter", { exact: true }).selectOption("false"); await inputsReady();
+        const ratio = page.getByLabel("Minimum ratio", { exact: true });
+        await ratio.fill("1"); await ratio.press("e");
+        assert.equal(await ratio.evaluate(n => n.validity.badInput), true);
+        await ratio.press("Enter");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "true");
+        assert.equal(await page.locator("#status[role=alert]").count(), 1);
+        assert.ok(await page.locator("#fields .choice-popup .field-error:empty").count());
+        await ratio.fill("1");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "false");
+        assert.equal(await page.locator("#status[role=alert]").count(), 0, "Empty dropdown feedback does not keep the native warning visible.");
     } finally { page.off("request", count); }
 
     // Exercise the UI's typed null boundary independently of choice labels;
@@ -255,7 +300,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
             const checkbox = page.getByRole("checkbox", { name: prompt + ": No value", exact: true }), control = page.getByLabel(prompt, { exact: true });
             await checkbox.check(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], [null]); assert.equal(await control.isDisabled(), true);
             await page.locator("#run").click(); await inputsReady(); assert.deepEqual(submitted.values[name], [null]); assert.deepEqual(submitted.values.blank, [""]); assert.ok(!submitted.defaulted.includes(name)); assert.ok(submitted.defaulted.includes("blank"));
-            await checkbox.uncheck(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], []); assert.equal(await control.isEnabled(), true); assert.equal(await page.locator("#run").isDisabled(), true);
+            await checkbox.uncheck(); await inputsReady(); assert.deepEqual(posted.at(-1).values[name], []); assert.equal(await control.isEnabled(), true); assert.equal(await page.locator("#run").isEnabled(), true);
             if (name === "exclusion") { await selectSingle(prompt, "None"); } else { await control.fill(value); await control.press("Tab"); } await inputsReady();
         }
         for (const [label, expected] of [["(Blank)", ""], ["null", "null"], ["Literal None value", "None"], ["None", "none"]]) {

@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 
 module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
-    const { openSingle } = require("./single-choice-helpers.cjs")(page, inputsReady);
+    const { openSingle, selectSingle, single } = require("./single-choice-helpers.cjs")(page, inputsReady);
     const catalog = await (await context.request.get("/api/catalog")).json();
     const url = name => catalog.find(e => e.name === name).reportUrl;
     const token = () => page.evaluate(() => history.state?.ssrsReport?.token ?? null);
@@ -46,10 +46,25 @@ module.exports = async ({ page, context, baseURL, inputsReady, scan }) => {
             assert.ok(await page.locator(".field-error,#status[role=alert]").count(), "Invalid links explain the input problem.");
         }
         await open("Single Choice Showcase", "?branch=2");
-        assert.equal(await page.locator("#run").isDisabled(), true); assert.equal(await token(), null);
+        assert.equal(await page.locator("#run").isEnabled(), true); assert.equal(await token(), null);
+        assert.equal(await page.locator("#fields > .field-error").count(), 0, "A valid link selection does not highlight an unrelated missing input.");
+        await page.locator("#copy-report-link").click();
+        await page.getByText("Review the report inputs before copying a link.", { exact: true }).waitFor();
+        assert.equal(await page.locator("#fields > .field-error").count(), 0);
         await open("Default Showcase", "?branch=2&child=1-false");
-        assert.equal(await token(), null); assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await token(), null); assert.equal(await page.locator("#run").isEnabled(), true);
         assert.match(await page.locator("#fields>.field-error").innerText(), /no longer valid/);
+        const invalidLinkRuns = runs;
+        const linkedEntries = page.getByLabel("Multiple entries", { exact: true });
+        const department = single("Department").locator(".single-trigger");
+        await linkedEntries.fill("Unrelated edit"); await linkedEntries.press("Tab"); await inputsReady();
+        assert.deepEqual(await page.locator("#fields>.field-error").allTextContents(), ["Department: Choose or enter a required value."]);
+        assert.equal(await department.getAttribute("aria-invalid"), "true");
+        await selectSingle("Department", "Department for branch 2");
+        assert.equal(await department.getAttribute("aria-invalid"), "false");
+        await selectSingle("Department", "Select Department…");
+        assert.equal(await page.locator("#fields>.field-error").count(), 0, "A repaired linked field returns to quiet editing.");
+        assert.equal(runs, invalidLinkRuns);
         await open("Default Showcase", "?branch=2&child=2-false"); await ready();
         const defaultInfo = await (await context.request.get("/api/executions/" + await token() + "/info")).json();
         assert.deepEqual(defaultInfo.input.values.child, ["2-false"]);

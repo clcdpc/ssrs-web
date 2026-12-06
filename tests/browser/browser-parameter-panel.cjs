@@ -197,6 +197,11 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
                         ]) {
                             errorIndexes = indexes; errorText = message;
                             await page.locator("#param-" + indexes[0]).focus(); await refreshValidation();
+                            if (state === "first") {
+                                assert.equal((await validationGeometry()).errors.length, 0);
+                                await page.locator("#parameters").evaluate(n => n.requestSubmit());
+                                await page.locator("#param-0-error").waitFor();
+                            }
                             const invalid = await validationGeometry(); assert.equal(invalid.errors.length, indexes.length);
                             assert.ok(invalid.section.height > before.section.height, "Visible validation is allowed to grow the section.");
                             compareValidation(before, invalid, label + " " + state);
@@ -322,9 +327,11 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const all = branches.getByRole("checkbox", { name: "(Select All)", exact: true });
         const cascadeBefore = await validationGeometry();
         await all.check(); await all.uncheck();
-        await toggle().click(); await inputsReady(); await state(true);
-        assert.equal(await branchTrigger.getAttribute("aria-invalid"), "true", "A required empty selection reopens the panel for correction.");
-        assert.equal(await branchTrigger.evaluate(n => n === document.activeElement), true, "Validation focuses the newly visible invalid field.");
+        await toggle().click(); await inputsReady(); await state(false);
+        assert.equal(await branchTrigger.getAttribute("aria-invalid"), "false");
+        await toggle().click(); await page.locator("#run").click();
+        await page.getByText("Branches: Choose or enter a required value.", { exact: true }).waitFor();
+        assert.equal(await branchTrigger.getAttribute("aria-invalid"), "true");
         compareValidation(cascadeBefore, await validationGeometry(), "required multiselect cascade error");
         await branchTrigger.click(); await branches.locator("input[data-option]").last().waitFor();
         await branches.getByRole("checkbox", { name: "Synthetic branch 001", exact: true }).check();

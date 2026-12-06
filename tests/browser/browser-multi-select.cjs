@@ -180,7 +180,8 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const invalidRuns = requests.filter(r => /\/run$/.test(r.url)).length;
         await page.locator("#run").click(); await inputsReady();
         assert.equal(requests.filter(r => /\/run$/.test(r.url)).length, invalidRuns);
-        assert.equal(await page.locator("#run").isDisabled(), true);
+        assert.equal(await page.locator("#run").isEnabled(), true);
+        assert.equal(await material.locator(".multi-trigger").getAttribute("aria-invalid"), "true");
         await open(); await option("Atlas").check(); assert.equal(await page.locator("#run").isEnabled(), true);
         await page.locator("#run").click(); await page.waitForFunction(() => Boolean(history.state?.ssrsReport?.token) && document.querySelector("#run").dataset.executing === "false");
         assert.deepEqual(requests.filter(r => /\/run$/.test(r.url)).at(-1).body.values.materials, ["material-3"]);
@@ -199,6 +200,7 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         const runCount = requests.filter(r => /\/run$/.test(r.url)).length;
         const start = refreshes().length;
         await page.locator("#run").click(); await seen;
+        assert.equal(await page.locator("#run").isDisabled(), true);
         assert.equal(requests.filter(r => /\/run$/.test(r.url)).length, runCount);
         release();
         await page.waitForFunction(() => Boolean(history.state?.ssrsReport?.token) && document.querySelector("#run").dataset.executing === "false"); await page.unroute("**/parameters", delayed);
