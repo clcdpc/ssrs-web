@@ -6,7 +6,7 @@
 
 A failure before the Windows deployment job usually concerns the tagged source, producer job, package contract, shared source pin, release immutability or published digest. Check the hosted job summaries and the [release and toolkit reference](README.md#release-and-toolkit-reference). Keep published assets immutable. If a built release needs new bytes, qualify a new permitted tag.
 
-Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/tools/HostedScratch.ps1)
+Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/ce3d9cdf79b72480c223bddced4c007215a6632a/tools/HostedScratch.ps1)
 
 ## Persistent file logging
 
@@ -53,7 +53,7 @@ Host Validate checks effective access for the configured worker account, includi
 
 Record the failed attempt ID, observed IIS site/pool/worker state, and safe workflow summary. Preserve the protected local deployment records, staged package, verified backup, configuration and keys. Freeze competing IIS, filesystem and deployment changes. Investigate dependency and worker failures before attempting recovery. Unknown helper or worker lifetime, unrecognized live files, or missing/corrupt required backup needs manual reconciliation.
 
-On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use a reviewed, immutably pinned toolkit that supports the recorded host, package and journal formats. Use beta.10 or a reviewed compatible successor for an attempt with a `PreparingRecovery` journal. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json) · [Upstream record formats](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/contracts.md)
+On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use the pinned toolkit or a reviewed, immutably pinned successor that supports the recorded host, package and journal formats. Support for the `PreparingRecovery` journal starts with beta.10. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json) · [Upstream record formats](https://github.com/clcdpc/clc-deployment/blob/ce3d9cdf79b72480c223bddced4c007215a6632a/docs/contracts.md)
 
 ```powershell
 Import-Module $reviewedToolkitManifest
@@ -62,7 +62,7 @@ Restore-ClcIisDeployment -ApplicationId ssrs-web -TargetId $targetId `
     -AttemptId $failedAttemptId -Reason $incidentReference
 ```
 
-For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the protected per-endpoint diagnostics. Check local IIS listener addresses for `LocalConnectionFailure` and the selected certificate and chain for `TlsFailure`. Confirm each intended hostname externally during acceptance. [Upstream local HTTPS diagnostics](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/deployment.md#routine-deployment)
+For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the protected per-endpoint diagnostics. Check local IIS listener addresses for `LocalConnectionFailure` and the selected certificate and chain for `TlsFailure`. Confirm each intended hostname externally during acceptance. [Upstream local HTTPS diagnostics](https://github.com/clcdpc/clc-deployment/blob/ce3d9cdf79b72480c223bddced4c007215a6632a/docs/deployment.md#routine-deployment)
 
 Deployment and recovery check free space on the application and deployment volumes for staging, backup, replacement files and journals as applicable. Requirements are combined when both paths share a volume. Capacity preflight reserves no space. For `Clc.InsufficientStorage`, free the reported capacity on the named volume while preserving the attempt and its evidence.
 
@@ -70,7 +70,7 @@ While `PreparingRecovery` is pending and `before-recovery.json` is absent, corre
 
 Recovery verifies the prior release and backup when replacement could have started, validates the application against current external settings and checks exact readiness and inventory. A failed first installation can recover to an empty, stopped Application with startup disabled. SQL, deliveries, Config, Keys, Logs and the worker profile have their own recovery procedures.
 
-See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/c7934ee1c8dcd47ed07eea4bda9c1d060713ace8/docs/deployment.md#operator-procedure).
+See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/ce3d9cdf79b72480c223bddced4c007215a6632a/docs/deployment.md#operator-procedure).
 
 ### Live IIS acceptance
 

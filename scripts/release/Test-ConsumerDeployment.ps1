@@ -170,7 +170,7 @@ if ($PesterManifest) {
     Import-Module (Resolve-Path -LiteralPath $PesterManifest).Path -Force
     $pester = New-PesterConfiguration
     $pester.Run.Path = @('SharedApplicationRelease', 'SharedReleasePublisher', 'ReleaseApi', 'ReleaseWorkflow',
-        'HostedReleaseExecution', 'Contracts', 'IisConfiguration', 'IisBindings', 'WorkerAccess', 'KeyStoreAccess',
+        'HostedReleaseExecution', 'Contracts', 'Paths', 'IisConfiguration', 'IisBindings', 'WorkerAccess', 'KeyStoreAccess',
         'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging') | ForEach-Object {
         Join-Path $ToolkitRoot "tests/$_.Tests.ps1"
     }

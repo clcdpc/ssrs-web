@@ -68,7 +68,7 @@ The [tag workflow](.github/workflows/release.yml) qualifies and publishes an imm
 
 Initialize with the target and operation. The toolkit defaults both IIS names to `ssrs-web` and discovers readiness from the HTTPS bindings configured after initialization.
 
-The shared workflows and toolkit are pinned to commit `c7934ee1c8dcd47ed07eea4bda9c1d060713ace8`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.10`. [Clc.Deployment v0.1.0-beta.10](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.10)
+The shared workflows and toolkit are pinned to commit `ce3d9cdf79b72480c223bddced4c007215a6632a`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.11`. [Clc.Deployment v0.1.0-beta.11](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.11)
 
 Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
 
