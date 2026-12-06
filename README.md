@@ -46,13 +46,15 @@ Keep generated screenshots, logs, builds, and downloads under ignored `artifacts
 
 Windows CI also starts a private SQL Server Express LocalDB instance with the runner's Windows identity. Both subscription SQL suites create GUID-named fixture databases. Discovery must match each suite's checked-in `*.required-cases.txt` list, including data rows, and each discovered case must pass in the TRX results. A separate CI step verifies both suites' output for the current run before artifact upload. The fixtures use the default MSTest method and data-row names. Update the corresponding list when intentionally adding, renaming, or removing cases. After the Release build, run `./scripts/Test-SubscriptionSql.ps1` to require the same coverage against a local default SQL Server where your Windows account is a SQL sysadmin. Ordinary `dotnet test` reports unavailable SQL fixtures as inconclusive.
 
-To reproduce the Windows contract checks, check out the exact revision in the consumer configuration and set `$toolkit` to that checkout. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json)
+To reproduce the Windows contract checks, set `$toolkit` to a checkout of the pinned revision and `$pesterManifest` to the Pester manifest provisioned by the test tool installer. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json) · [Test tool installer](scripts/release/Initialize-ToolkitTestTools.ps1)
+
+The compatibility suite includes the upstream host preflight and archive regressions. Native IIS preflight requires an elevated PowerShell session on Windows Server 2022 with IIS. The public Preview also requires the supported .NET 10 Hosting Bundle. Consumer runs report unavailable native coverage as **NOT RUN**. The upstream release workflow requires the full native Preview.
 
 ```powershell
 . (Join-Path $toolkit 'tools/HostedScratch.ps1')
 $scratch = New-ClcHostedScratchDirectory
 try {
-    ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit
+    ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit -PesterManifest $pesterManifest
     pwsh -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -OutputDirectory (Join-Path $scratch 'qualification')
     if ($LASTEXITCODE -ne 0) { throw "Package qualification exited with code $LASTEXITCODE." }
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
@@ -68,7 +70,7 @@ The [tag workflow](.github/workflows/release.yml) qualifies and publishes an imm
 
 Initialize with the target and operation. The toolkit defaults both IIS names to `ssrs-web` and discovers readiness from the HTTPS bindings configured after initialization.
 
-The shared workflows and toolkit are pinned to commit `ce3d9cdf79b72480c223bddced4c007215a6632a`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.11`. [Clc.Deployment v0.1.0-beta.11](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.11)
+The shared workflows and toolkit are pinned to commit `072259dce207ac6d9c49e12524c02fe3bf03afe1`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.12`. [Clc.Deployment v0.1.0-beta.12](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.12) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.12)
 
 Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
 

@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: ce3d9cdf79b72480c223bddced4c007215a6632a
+          ref: 072259dce207ac6d9c49e12524c02fe3bf03afe1
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Verify the exact tag and producer source
@@ -156,7 +156,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@ce3d9cdf79b72480c223bddced4c007215a6632a
+    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@072259dce207ac6d9c49e12524c02fe3bf03afe1
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}
@@ -169,7 +169,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-deploy.yml@ce3d9cdf79b72480c223bddced4c007215a6632a
+    uses: clcdpc/clc-deployment/.github/workflows/application-deploy.yml@072259dce207ac6d9c49e12524c02fe3bf03afe1
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}
