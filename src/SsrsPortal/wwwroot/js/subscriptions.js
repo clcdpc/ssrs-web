@@ -92,7 +92,8 @@
             if (opening || editor.open) { return; }
             const generation = ++openGeneration, controller = new AbortController(); openController = controller;
             const current = () => generation === openGeneration && !controller.signal.aborted && editor.open;
-            opening = true; ready = false; scheduleDirty = false; retryInputs.hidden = true; openButton.disabled = true; save.disabled = true; editing = null; form.reset(); message(status, "Loading subscription…");
+            opening = true; ready = false; scheduleDirty = false; retryInputs.hidden = true; retryInputs.disabled = false;
+            openButton.disabled = true; save.disabled = true; editing = null; form.reset(); message(status, "Loading subscription…");
             input("name").value = (report.dataset.reportName + " schedule").slice(0, 150); input("to").value = editor.dataset.initialEmail || "";
             field("start").value = editor.dataset.initialStart; field("end").value = ""; field("zone").value = "America/New_York";
             document.getElementById("subscription-heading").textContent = id ? "Edit subscription" : "Subscribe to report";
@@ -116,10 +117,12 @@
                     field("cron").value = value.cron || "0 8 * * 1-5";
                     for (const checkbox of form.querySelectorAll("input[name=schedule-weekdays]")) { checkbox.checked = (value.weekdays || [1]).includes(Number(checkbox.value)); }
                 }
+                // These controls still hold the report's drafts until the first preview renders.
+                host.inert = true;
                 host.append(parameterControls); scheduleFields(); deliveryState();
                 await window.portalSubscriptionInputs.begin(editing?.definition.parameters, controller.signal);
                 if (!current()) { return; }
-                ready = true;
+                host.inert = false; ready = true;
                 message(status, ""); await preview(); if (current()) { input("name").focus(); }
             } catch (error) { if (current() && error.name !== "AbortError") { message(status, error.message, true); status.focus(); } }
             finally { if (current()) { opening = false; save.disabled = !ready; openButton.disabled = false; } }
@@ -133,10 +136,17 @@
         });
         report.addEventListener("portal:inputs-error", event => { if (editor.open) { ready = false; retryInputs.hidden = false; message(status, event.detail, true); } });
         retryInputs.addEventListener("click", async () => {
+            const generation = openGeneration;
             retryInputs.disabled = true;
-            try { await window.portalSubscriptionInputs.retry(); ready = true; retryInputs.hidden = true; message(status, "Report inputs updated."); }
-            catch (error) { message(status, error.message, true); }
-            finally { retryInputs.disabled = false; save.disabled = !ready; }
+            try {
+                await window.portalSubscriptionInputs.retry();
+                if (generation !== openGeneration) { return; }
+                host.inert = false; ready = true; retryInputs.hidden = true; message(status, "Report inputs updated.");
+            } catch (error) {
+                if (generation === openGeneration) { message(status, error.message, true); }
+            } finally {
+                if (generation === openGeneration) { retryInputs.disabled = false; save.disabled = !ready; }
+            }
         });
         const startEdit = () => {
             const state = window.portalSubscriptionInputs.state();

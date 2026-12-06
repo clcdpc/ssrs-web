@@ -173,6 +173,60 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     assert.equal(await requiredError.isVisible(), true);
     assert.deepEqual(await reportFeedback(), submissionFeedback, "Preview failure, retry and cancellation preserve a prior report submission warning.");
 
+    await page.goto(reportUrl("One Input")); await inputsReady();
+    const number = page.locator("#parameter-controls input[type=number]");
+    const fieldError = page.locator("#parameters .field-error");
+    await number.press("Control+a"); await number.pressSequentially("1e"); await page.locator("#run").click();
+    const numericFeedback = await fieldError.innerText();
+    const assertReportDraft = async () => {
+        await dialog.waitFor({ state: "hidden" }); await inputsReady();
+        assert.deepEqual(await number.evaluate(n => [n.value, n.validity.badInput, n.getAttribute("aria-invalid")]), ["", true, "true"]);
+        assert.equal(await fieldError.innerText(), numericFeedback);
+    };
+    const assertOriginalInputBlocked = async () => {
+        assert.equal(await page.locator("#subscription-save").isDisabled(), true);
+        const blocked = () => number.evaluate(n => n !== document.activeElement && n.validity.badInput);
+        await number.click({ force: true }); await page.keyboard.press("End"); await page.keyboard.type("2");
+        assert.equal(await blocked(), true, "A pointer click cannot edit the original report draft in the subscription editor.");
+        await page.locator("#schedule-zone").press("Tab"); await page.keyboard.type("2");
+        assert.equal(await blocked(), true, "Tab skips the original report input in the subscription editor.");
+    };
+    const previewPattern = "**/api/subscriptions/parameters";
+    const failedPreview = dialog.getByRole("alert").filter({ hasText: previewError });
+    const failPreview = route => route.fulfill({ status: 502, json: { message: previewError } });
+    let releasePreview;
+    const delayedPreview = new Promise(resolve => { releasePreview = resolve; });
+    await page.route(previewPattern, async route => { await delayedPreview; await failPreview(route); }, { times: 1 });
+    const initialPreview = page.waitForRequest(previewPattern);
+    try {
+        await page.locator("#subscribe").click(); await initialPreview;
+        await assertOriginalInputBlocked();
+    } finally { releasePreview(); }
+    await failedPreview.waitFor();
+    await assertOriginalInputBlocked();
+    await scan("Subscription initialization failure with a pending report draft");
+    await page.locator("#subscription-cancel").click(); await assertReportDraft();
+
+    await page.route(previewPattern, failPreview, { times: 1 });
+    await page.locator("#subscribe").click(); await failedPreview.waitFor();
+    await dialog.getByRole("button", { name: "Retry report inputs" }).click(); await settled();
+    const editNumber = async () => {
+        await explicit("OrganizationID"); await number.fill("33"); await number.press("Tab"); await settled();
+        assert.equal(await number.inputValue(), "33");
+    };
+    await editNumber();
+    await page.locator("#subscription-cancel").click(); await assertReportDraft();
+
+    await open(); await editNumber();
+    await page.locator("#subscription-name").fill("Isolated numeric draft");
+    await page.locator("#subscription-to").fill("one@example.invalid");
+    await save();
+    const numericSubscription = (await (await context.request.get("/api/subscriptions")).json()).find(item => item.definition.name === "Isolated numeric draft");
+    assert.deepEqual(numericSubscription?.definition.parameters.OrganizationID, { useDefault: false, values: ["33"] });
+    await assertReportDraft();
+    await number.press("End"); await page.keyboard.type("2");
+    assert.equal(await number.inputValue(), "1e2", "Completing the restored draft confirms its original text is intact.");
+
     // Cancel restores drafts and the same widgets remain usable for manual execution.
     await page.goto(reportUrl("One Input")); await inputsReady(); const initial = await page.getByLabel("OrganizationID", { exact: true }).inputValue();
     await open(); await explicit("OrganizationID"); await group("OrganizationID").locator("input[type=number]").fill("33"); await page.locator("#subscription-name").click(); await settled();
@@ -180,5 +234,5 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     assert.equal(await page.getByLabel("OrganizationID", { exact: true }).inputValue(), initial);
     await page.locator("#run").click(); await page.locator("#viewer:not([hidden])").waitFor(); await scan("Report execution after cancelled subscription");
     const recovery = await require("./browser-subscription-recovery.cjs")({ page, context, baseURL, scan, inputsReady, definition: created.definition, localPast });
-    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", screenshots: 5, ...recovery };
+    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", subscriptionInitializationDraftIsolation: true, screenshots: 5, ...recovery };
 };
