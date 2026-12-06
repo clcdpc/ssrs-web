@@ -170,13 +170,13 @@ if ($PesterManifest) {
     Import-Module (Resolve-Path -LiteralPath $PesterManifest).Path -Force
     $pester = New-PesterConfiguration
     $pester.Run.Path = @('SharedApplicationRelease', 'SharedReleasePublisher', 'ReleaseApi', 'ReleaseWorkflow',
-        'HostedReleaseExecution', 'Contracts', 'Paths', 'IisConfiguration', 'IisBindings', 'WorkerAccess', 'KeyStoreAccess',
-        'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging') | ForEach-Object {
+        'HostedReleaseExecution', 'Contracts', 'Paths', 'HostPreflight', 'IisConfiguration', 'IisBindings',
+        'WorkerAccess', 'KeyStoreAccess', 'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging', 'Archive') | ForEach-Object {
         Join-Path $ToolkitRoot "tests/$_.Tests.ps1"
     }
     $pester.Run.PassThru = $true
     $pester.Output.Verbosity = 'Normal'
     $result = Invoke-Pester -Configuration $pester
     Assert-Contract ($result.Result -ceq 'Passed' -and $result.PassedCount -gt 0 -and
-        $result.SkippedCount -eq 0 -and $result.NotRunCount -eq 0 -and $result.InconclusiveCount -eq 0) 'Upstream synthetic deployment checks did not complete.'
+        $result.SkippedCount -eq 0 -and $result.NotRunCount -eq 0 -and $result.InconclusiveCount -eq 0) 'Upstream deployment checks did not complete.'
 }
