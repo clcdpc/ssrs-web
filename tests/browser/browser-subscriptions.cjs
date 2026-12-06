@@ -8,6 +8,7 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     const dialog = page.locator("#subscription-editor");
     const settled = async () => { await page.waitForFunction(() => document.querySelector("#subscription-parameter-host").getAttribute("aria-busy") === "false"); await page.locator("#subscription-save:not([disabled])").waitFor(); };
     const open = async () => { await page.locator("#subscribe").click(); await page.locator("#subscription-editor[open]").waitFor(); await settled(); };
+    const reportFeedback = () => page.locator("#status").evaluate(n => ({ text: n.textContent, role: n.getAttribute("role"), hidden: n.classList.contains("visually-hidden") }));
     const group = prompt => dialog.locator(".parameter-field").filter({ has: page.getByLabel("Use default for " + prompt, { exact: true }) });
     const explicit = async prompt => { await dialog.getByLabel("Use default for " + prompt, { exact: true }).uncheck(); await settled(); };
     const localPast = () => {
@@ -23,7 +24,9 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     };
     await require("./subscription-divider-assertions.cjs")({ browser, context, baseURL, reportUrl: reportUrl("One Input") });
     await fs.mkdir("artifacts/browser", { recursive: true });
-    await page.goto(reportUrl("Check Ins by Day of Week by Hour")); await inputsReady();
+    await page.goto(reportUrl("Check Ins by Day of Week by Hour") + "?unknown=8"); await inputsReady();
+    const linkFeedback = await reportFeedback();
+    assert.match(linkFeedback.text, /Unknown or unavailable report input: unknown/);
     const originalDate = await page.getByLabel("beginDate", { exact: true }).inputValue();
     await open();
     assert.equal(await dialog.getByLabel("Attachment format", { exact: true }).inputValue(), "pdf");
@@ -78,6 +81,7 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     await scan("Subscription validation recovery"); await page.unroute("**/api/subscriptions");
     await save();
     assert.equal(await page.getByLabel("beginDate", { exact: true }).inputValue(), originalDate, "Saving restores original report drafts");
+    assert.deepEqual(await reportFeedback(), linkFeedback, "Saving preserves the report-link warning.");
     const definitions = await (await context.request.get("/api/subscriptions")).json(); assert.equal(definitions.length, 1);
     const created = definitions[0]; assert.equal(created.definition.delivery, "both");
     assert.deepEqual(created.definition.parameters.branch, { useDefault: false, values: ["1", "2"] });
@@ -136,6 +140,93 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     await page.screenshot({ path: "artifacts/browser/subscriptions-desktop.png", fullPage: true });
     page.once("dialog", confirmation => confirmation.accept()); await row().getByRole("button", { name: "Delete Branches edited", exact: true }).click();
     await page.getByText("Subscription deleted.", { exact: true }).waitFor(); assert.equal((await (await context.request.get("/api/subscriptions")).json()).length, 0);
+    await page.goto(reportUrl("Single Choice Showcase")); await inputsReady();
+    const quietFeedback = await reportFeedback();
+    assert.equal(quietFeedback.hidden, true);
+    const requiredError = page.getByText("Required choice: Choose or enter a required value.", { exact: true });
+    await open(); await dialog.locator(".field-error").filter({ hasText: "Required choice" }).waitFor();
+    await page.locator("#subscription-cancel").click(); await dialog.waitFor({ state: "hidden" });
+    assert.equal(await requiredError.count(), 0);
+    assert.deepEqual(await reportFeedback(), quietFeedback, "Cancelling the subscription leaves an unsubmitted report quiet.");
+
+    await page.locator("#run").click(); await requiredError.waitFor();
+    const submissionFeedback = await reportFeedback();
+    assert.match(submissionFeedback.text, /Review the highlighted inputs/);
+    const previewError = "Synthetic subscription parameter preview failed.";
+    await page.route("**/api/subscriptions/parameters", route => route.fulfill({ status: 502, json: { message: previewError } }), { times: 1 });
+    await page.locator("#subscribe").click();
+    await dialog.getByRole("alert").filter({ hasText: previewError }).waitFor();
+    assert.equal(await page.locator("#subscription-save").isDisabled(), true);
+    assert.deepEqual(await reportFeedback(), submissionFeedback);
+    await dialog.getByRole("button", { name: "Retry report inputs" }).click(); await settled();
+    await requiredError.waitFor();
+    await explicit("Required choice");
+    const choicesError = "Synthetic subscription choice load failed.";
+    await page.route("**/options/required", route => route.fulfill({ status: 502, json: { message: choicesError } }), { times: 1 });
+    await group("Required choice").locator(".single-trigger").click();
+    await dialog.getByText(choicesError, { exact: true }).waitFor();
+    assert.deepEqual(await reportFeedback(), submissionFeedback);
+    await dialog.getByRole("button", { name: "Retry choices" }).click();
+    await dialog.getByRole("option", { name: "Choice A", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape"); await dialog.waitFor({ state: "hidden" });
+    assert.equal(await requiredError.isVisible(), true);
+    assert.deepEqual(await reportFeedback(), submissionFeedback, "Preview failure, retry and cancellation preserve a prior report submission warning.");
+
+    await page.goto(reportUrl("One Input")); await inputsReady();
+    const number = page.locator("#parameter-controls input[type=number]");
+    const fieldError = page.locator("#parameters .field-error");
+    await number.press("Control+a"); await number.pressSequentially("1e"); await page.locator("#run").click();
+    const numericFeedback = await fieldError.innerText();
+    const assertReportDraft = async () => {
+        await dialog.waitFor({ state: "hidden" }); await inputsReady();
+        assert.deepEqual(await number.evaluate(n => [n.value, n.validity.badInput, n.getAttribute("aria-invalid")]), ["", true, "true"]);
+        assert.equal(await fieldError.innerText(), numericFeedback);
+    };
+    const assertOriginalInputBlocked = async () => {
+        assert.equal(await page.locator("#subscription-save").isDisabled(), true);
+        const blocked = () => number.evaluate(n => n !== document.activeElement && n.validity.badInput);
+        await number.click({ force: true }); await page.keyboard.press("End"); await page.keyboard.type("2");
+        assert.equal(await blocked(), true, "A pointer click cannot edit the original report draft in the subscription editor.");
+        await page.locator("#schedule-zone").press("Tab"); await page.keyboard.type("2");
+        assert.equal(await blocked(), true, "Tab skips the original report input in the subscription editor.");
+    };
+    const previewPattern = "**/api/subscriptions/parameters";
+    const failedPreview = dialog.getByRole("alert").filter({ hasText: previewError });
+    const failPreview = route => route.fulfill({ status: 502, json: { message: previewError } });
+    let releasePreview;
+    const delayedPreview = new Promise(resolve => { releasePreview = resolve; });
+    await page.route(previewPattern, async route => { await delayedPreview; await failPreview(route); }, { times: 1 });
+    const initialPreview = page.waitForRequest(previewPattern);
+    try {
+        await page.locator("#subscribe").click(); await initialPreview;
+        await assertOriginalInputBlocked();
+    } finally { releasePreview(); }
+    await failedPreview.waitFor();
+    await assertOriginalInputBlocked();
+    await scan("Subscription initialization failure with a pending report draft");
+    await page.locator("#subscription-cancel").click(); await assertReportDraft();
+
+    await page.route(previewPattern, failPreview, { times: 1 });
+    await page.locator("#subscribe").click(); await failedPreview.waitFor();
+    await dialog.getByRole("button", { name: "Retry report inputs" }).click(); await settled();
+    const editNumber = async () => {
+        await explicit("OrganizationID"); await number.fill("33"); await number.press("Tab"); await settled();
+        assert.equal(await number.inputValue(), "33");
+    };
+    await editNumber();
+    await page.locator("#subscription-cancel").click(); await assertReportDraft();
+
+    await open(); await editNumber();
+    await page.locator("#subscription-name").fill("Isolated numeric draft");
+    await page.locator("#subscription-to").fill("one@example.invalid");
+    await save();
+    const numericSubscription = (await (await context.request.get("/api/subscriptions")).json()).find(item => item.definition.name === "Isolated numeric draft");
+    assert.deepEqual(numericSubscription?.definition.parameters.OrganizationID, { useDefault: false, values: ["33"] });
+    await assertReportDraft();
+    await number.press("End"); await page.keyboard.type("2");
+    assert.equal(await number.inputValue(), "1e2", "Completing the restored draft confirms its original text is intact.");
+
     // Cancel restores drafts and the same widgets remain usable for manual execution.
     await page.goto(reportUrl("One Input")); await inputsReady(); const initial = await page.getByLabel("OrganizationID", { exact: true }).inputValue();
     await open(); await explicit("OrganizationID"); await group("OrganizationID").locator("input[type=number]").fill("33"); await page.locator("#subscription-name").click(); await settled();
@@ -143,5 +234,5 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     assert.equal(await page.getByLabel("OrganizationID", { exact: true }).inputValue(), initial);
     await page.locator("#run").click(); await page.locator("#viewer:not([hidden])").waitFor(); await scan("Report execution after cancelled subscription");
     const recovery = await require("./browser-subscription-recovery.cjs")({ page, context, baseURL, scan, inputsReady, definition: created.definition, localPast });
-    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", screenshots: 5, ...recovery };
+    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", subscriptionInitializationDraftIsolation: true, screenshots: 5, ...recovery };
 };

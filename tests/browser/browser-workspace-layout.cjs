@@ -124,8 +124,17 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         assert.equal(await page.locator(".workspace-feedback").evaluate(n => n.getBoundingClientRect().height), 0);
         assert.equal(await page.locator("#cancel-run").isHidden(), true); await shot(capture + "-desktop");
     }
-    let runs = 0, resolutions = 0;
-    const count = request => { if (/\/run$/.test(request.url())) { runs++; } if (/\/parameters$/.test(request.url())) { resolutions++; } };
+    let runs = 0, resolutions = 0, lastResolution;
+    const count = request => {
+        if (/\/run$/.test(request.url())) { runs++; }
+        if (/\/parameters$/.test(request.url())) { resolutions++; lastResolution = request.postDataJSON(); }
+    };
+    const holdResolution = async () => {
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        await page.route("**/api/reports/*/parameters", async route => { await gate; await route.continue(); }, { times: 1 });
+        return release;
+    };
     page.on("request", count);
     try {
         await open("Check Ins by Day of Week by Hour");
@@ -227,14 +236,24 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
         await shot("long-validation-desktop"); await scan("long validation with bottom actions"); await viewport(320, 640); await noOverflow(); await shot("long-validation-mobile"); await scan("long validation mobile");
         await stableValidationActions(320);
         await page.unroute("**/parameters", validation);
-        await organization.fill("21"); await organization.press("Tab"); await inputsReady();
+        await organization.fill("21");
+        assert.equal(await page.locator("#param-0-error").innerText(), "OrganizationID: " + longError);
+        await organization.press("Tab"); await inputsReady();
         assert.equal(await page.locator("#param-0-error").count(), 0);
         await stableValidationActions(320); await viewport(1440); await stableValidationActions(1440);
         const numberError = page.locator("#param-0-error");
+        const clearNumber = async input => { await input.press("Control+a"); await page.keyboard.press("Backspace"); };
+        const typeNumber = async (input, value) => { await input.press("Control+a"); await input.pressSequentially(value); };
+        const numberIsMalformed = input => input.evaluate(n => n.value === "" && n.validity.badInput);
         for (const submit of [() => page.locator("#run").click(), () => organization.press("Enter")]) {
             await open("One Input");
+            const beforeClear = resolutions;
+            await clearNumber(organization); await page.keyboard.press("Tab"); await inputsReady();
+            assert.equal(resolutions, beforeClear + 1);
+            assert.deepEqual(lastResolution.values.OrganizationID, []);
             const before = [runs, resolutions];
-            await organization.fill("22.5");
+            await organization.pressSequentially("1e");
+            assert.equal(await numberIsMalformed(organization), true);
             assert.equal(await numberError.count(), 0, "Native validation stays quiet while editing before submission.");
             await submit();
             const nativeMessage = await organization.evaluate(n => n.validationMessage);
@@ -243,29 +262,150 @@ module.exports = async ({ page, context, baseURL, scan, inputsReady }) => {
             assert.equal(await organization.getAttribute("aria-describedby"), "param-0-error");
             assert.equal(await numberError.innerText(), "OrganizationID: " + nativeMessage);
             assert.deepEqual([runs, resolutions], before);
-            await organization.fill("22");
+            await page.keyboard.press("Tab"); await settle();
+            assert.equal(await numberIsMalformed(organization), true, "Tab preserves the browser's malformed draft.");
+            assert.equal(await numberError.innerText(), "OrganizationID: " + nativeMessage);
+            assert.equal(await page.locator("#parameters").getAttribute("aria-busy"), "false");
+            assert.equal(await page.locator("#run").evaluate(n => n === document.activeElement), true);
+            assert.deepEqual([runs, resolutions], before, "Leaving a malformed draft does not resolve an empty selection.");
+            await page.keyboard.press("Shift+Tab");
+            assert.equal(await organization.evaluate(n => n === document.activeElement), true);
+            await typeNumber(organization, "22");
+            assert.equal(await organization.inputValue(), "22");
             assert.equal(await numberError.count(), 0);
             assert.equal(await organization.getAttribute("aria-invalid"), "false");
-            assert.equal(await page.locator("#status[role=alert]").count(), 0);
+            assert.equal(await organization.getAttribute("aria-describedby"), null);
+            assert.equal(await page.locator("#status:not(.visually-hidden)").count(), 0);
+            assert.deepEqual([runs, resolutions], before, "Correcting a focused value clears stale feedback before resolution.");
             const submittedEdit = page.waitForRequest(request => request.url().endsWith("/run"));
             await submit();
             assert.deepEqual((await submittedEdit).postDataJSON().values.OrganizationID, ["22"]);
             await page.locator("#viewer:not([hidden])").waitFor(); await inputsReady();
-            assert.deepEqual([runs, resolutions], before.map(count => count + 1));
+            const afterRun = before.map(count => count + 1);
+            assert.deepEqual([runs, resolutions], afterRun);
+            const output = await page.locator("#report-frame").elementHandle();
+            await organization.fill("22.5"); await submit();
+            assert.equal(await organization.getAttribute("aria-invalid"), "true");
+            await typeNumber(organization, "1e"); await submit(); await page.keyboard.press("Tab");
+            assert.equal(await numberIsMalformed(organization), true);
+            assert.equal(await output.evaluate(frame => frame.isConnected && !frame.closest("#viewer").hidden), true);
+            assert.deepEqual([runs, resolutions], afterRun, "Invalid edits leave the displayed report in place.");
+            await clearNumber(organization); await page.keyboard.press("Tab"); await inputsReady();
+            assert.deepEqual(lastResolution.values.OrganizationID, []);
+            assert.equal(await numberIsMalformed(organization), false);
+            assert.match(await numberError.innerText(), /Choose or enter a required value/);
+            assert.deepEqual([runs, resolutions], [afterRun[0], afterRun[1] + 1]);
             await page.locator("#cancel-session").click(); await page.waitForURL(/\/\?folder=/);
         }
-        await open("Holds Ratio");
-        await page.getByLabel("Apply collection filter", { exact: true }).selectOption("false"); await inputsReady();
         const ratio = page.getByLabel("Minimum ratio", { exact: true });
-        await ratio.fill("1"); await ratio.press("e");
-        assert.equal(await ratio.evaluate(n => n.validity.badInput), true);
-        await ratio.press("Enter");
+        const filter = page.getByLabel("Apply collection filter", { exact: true });
+        await open("Holds Ratio");
+        await filter.selectOption("false"); await inputsReady();
+        const beforeRestore = [runs, resolutions];
+        assert.equal(await ratio.inputValue(), "1.5");
+        await typeNumber(ratio, "1e"); await page.keyboard.press("Enter");
         assert.equal(await ratio.getAttribute("aria-invalid"), "true");
         assert.equal(await page.locator("#status[role=alert]").count(), 1);
         assert.ok(await page.locator("#fields .choice-popup .field-error:empty").count());
-        await ratio.fill("1");
+        await typeNumber(ratio, "1.5");
         assert.equal(await ratio.getAttribute("aria-invalid"), "false");
         assert.equal(await page.locator("#status[role=alert]").count(), 0, "Empty dropdown feedback does not keep the native warning visible.");
+        assert.deepEqual([runs, resolutions], beforeRestore);
+        await page.keyboard.press("Tab"); await inputsReady();
+        assert.deepEqual([runs, resolutions], [beforeRestore[0], beforeRestore[1] + 1]);
+        assert.deepEqual(lastResolution.values.ratio, ["1.5"]);
+        assert.deepEqual(lastResolution.changed, ["ratio"]);
+        assert.ok(!lastResolution.defaulted.includes("ratio") && lastResolution.defaulted.includes("start"));
+        const library = page.locator(".single-select").filter({ has: page.locator("label").filter({ hasText: /^Library$/ }) });
+        await library.locator(".single-trigger").click();
+        await library.getByRole("option", { name: "Synthetic library 2", exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+
+        await open("Holds Ratio");
+        const beforeMixed = [runs, resolutions];
+        const fieldErrors = page.locator("#fields > .field-error");
+        const warning = page.locator("#status:not(.visually-hidden)");
+        const ratioControl = await ratio.elementHandle();
+        await typeNumber(ratio, "1e");
+        assert.equal(await fieldErrors.count(), 0);
+        assert.equal(await warning.count(), 0);
+        await page.keyboard.press("Enter");
+        assert.equal(await ratioControl.evaluate(n => n === document.activeElement && n.validity.badInput), true);
+        assert.equal(await ratio.getAttribute("aria-invalid"), "true");
+        assert.equal(await filter.getAttribute("aria-invalid"), "true");
+        assert.match(await filter.evaluate(n => document.getElementById(n.getAttribute("aria-describedby")).textContent), /Choose or enter a required value/);
+        assert.ok((await fieldErrors.allTextContents()).includes("Collections: Complete the earlier dependent inputs first."));
+        assert.deepEqual([runs, resolutions], beforeMixed);
+        await scan("native and resolved parameter validation together");
+        await typeNumber(ratio, "2.5");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "false");
+        assert.equal(await filter.getAttribute("aria-invalid"), "true");
+        const releaseCorrection = await holdResolution();
+        try {
+            await page.keyboard.press("Tab");
+            assert.match(await warning.textContent(), /Review the highlighted inputs/);
+        } finally { releaseCorrection(); }
+        await inputsReady();
+        assert.deepEqual(lastResolution.values.ratio, ["2.5"]);
+        assert.deepEqual(lastResolution.changed, ["ratio"]);
+        assert.equal(await filter.getAttribute("aria-invalid"), "true");
+        assert.match(await warning.textContent(), /Review the highlighted inputs/);
+        assert.deepEqual([runs, resolutions], [beforeMixed[0], beforeMixed[1] + 1]);
+        await typeNumber(ratio, "1e"); await page.keyboard.press("Enter"); await page.keyboard.press("Tab");
+        await filter.selectOption("false"); await inputsReady();
+        assert.deepEqual([runs, resolutions], [beforeMixed[0], beforeMixed[1] + 2]);
+        assert.deepEqual(lastResolution.changed, ["applyCollectionFilter"]);
+        assert.deepEqual(lastResolution.values.ratio, ["2.5"]);
+        assert.equal(await numberIsMalformed(ratio), true, "Resolving another field preserves the browser's malformed draft.");
+        assert.equal(await ratio.getAttribute("aria-invalid"), "true");
+        assert.equal(await filter.getAttribute("aria-invalid"), "false");
+        assert.match(await warning.textContent(), /Review the highlighted inputs/);
+        await scan("malformed numeric draft after another parameter resolves");
+        await page.locator("#run").click();
+        assert.deepEqual([runs, resolutions], [beforeMixed[0], beforeMixed[1] + 2], "Resolving other fields cannot execute the last valid number.");
+        await typeNumber(ratio, "2.5"); await page.keyboard.press("Tab"); await inputsReady();
+        assert.deepEqual([runs, resolutions], [beforeMixed[0], beforeMixed[1] + 3]);
+        assert.equal(await fieldErrors.count(), 0);
+        assert.equal(await warning.count(), 0);
+        assert.equal(runs, beforeMixed[0]);
+
+        await open("One Input");
+        const run = page.locator("#run");
+        const toggle = page.locator("#toggle-parameters");
+        const beforeTabs = [runs, resolutions];
+        for (const [value, moveAgain] of [["22", false], ["23", true]]) {
+            const release = await holdResolution();
+            let destination = "run";
+            try {
+                await organization.fill(value);
+                await page.keyboard.press("Tab");
+                assert.equal(await run.isDisabled(), true);
+                assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+                if (moveAgain) {
+                    await page.keyboard.press("Tab");
+                    destination = await page.evaluate(() => document.activeElement.id);
+                    assert.ok(destination && destination !== "run");
+                }
+            } finally { release(); }
+            await inputsReady();
+            assert.equal(await page.evaluate(() => document.activeElement.id), destination);
+            if (!moveAgain) {
+                await page.keyboard.press("Tab");
+                assert.equal(await toggle.evaluate(n => n === document.activeElement), true);
+            }
+        }
+        assert.deepEqual([runs, resolutions], [beforeTabs[0], beforeTabs[1] + 2]);
+
+        const releaseSubmission = await holdResolution();
+        try {
+            await typeNumber(organization, "24"); await page.keyboard.press("Enter");
+            assert.equal(await run.isDisabled(), true);
+            await typeNumber(organization, "1e");
+        } finally { releaseSubmission(); }
+        await inputsReady();
+        assert.equal(await numberIsMalformed(organization), true);
+        assert.equal(await organization.getAttribute("aria-invalid"), "true");
+        assert.deepEqual([runs, resolutions], [beforeTabs[0], beforeTabs[1] + 3], "A pending submission cannot run after the number becomes malformed.");
     } finally { page.off("request", count); }
 
     // Exercise the UI's typed null boundary independently of choice labels;
