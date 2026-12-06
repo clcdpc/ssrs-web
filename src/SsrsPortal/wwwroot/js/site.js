@@ -222,6 +222,7 @@
         const linkQuery = new URLSearchParams(entryQuery);
         let fields = [], inputsLoaded = false, linkErrors = [], linkInitialization = false;
         let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false;
+        let runFocusRevision;
         const invalidLinkedFields = new Set();
         let noExecute = linkQuery.getAll("portal:noExecute").some(v => v === "true" || v === "1");
         const dropdownOpeners = new Map();
@@ -608,18 +609,24 @@
         };
         toggle.addEventListener("click", () => setParametersExpanded(!parametersExpanded()));
         const parameterValidationMessage = "Review the highlighted inputs before selecting View report.";
-        // Native validation runs before submit and must never focus a hidden input.
-        form.addEventListener("invalid", () => {
-            showParameterValidation = true;
-            setParametersExpanded(true);
-            announce(parameterValidationMessage, true);
-        }, true);
+        const parameterErrorRenderers = [];
         const revealInvalidParameters = () => {
             if (!parametersExpanded()) {
                 setParametersExpanded(true);
                 parameterControls.querySelector('[aria-invalid="true"]:not(:disabled)')?.focus();
             }
         };
+        const showReportParameterErrors = () => {
+            showParameterValidation = true;
+            for (const render of parameterErrorRenderers) { render(); }
+            revealInvalidParameters();
+            announce(linkErrors.length ? linkErrors.join(" ") : parameterValidationMessage, true);
+        };
+        // Native validation runs before submit and must never focus a hidden input.
+        form.addEventListener("invalid", () => {
+            setParametersExpanded(true);
+            showReportParameterErrors();
+        }, true);
         const pendingChanges = new Set();
         const visibleParameterError = field => showParameterValidation || subscriptionInputs || field.state === "DynamicValuesUnavailable" ||
             invalidLinkedFields.has(field.name) ? field.error : null;
@@ -633,8 +640,13 @@
             cleanups.clear();
         };
         const handlesDropdownClose = target => target?.closest?.(".choice-trigger,#run,#toggle-parameters,#copy-report-link");
+        const forgetRunFocus = () => { runFocusRevision = undefined; };
+        document.addEventListener("focusin", forgetRunFocus);
+        document.addEventListener("keydown", forgetRunFocus, true);
+        window.addEventListener("blur", forgetRunFocus);
         let dropdownPointerTarget;
         document.addEventListener("pointerdown", event => {
+            forgetRunFocus();
             dropdownPointerTarget = handlesDropdownClose(event.target);
             // These commands close explicitly, then wait for resolution. Closing
             // on their pointerdown would disable/remove the click target first.
@@ -669,14 +681,18 @@
             const revision = ++version;
             const subscriptionContext = subscriptionInputs;
             pendingTextEdit = false;
-            if (subscriptionInputs) { subscriptionInputs.failure = null; }
+            if (subscriptionContext) { subscriptionContext.failure = null; }
             canRun = false;
             disposeChoices();
             controller?.abort();
             controller = new AbortController();
             busy(true);
-            document.getElementById("diagnostic-details")?.remove();
-            announce(initial ? "Loading report inputs…" : "Updating report inputs…", false, false);
+            if (!subscriptionContext) {
+                document.getElementById("diagnostic-details")?.remove();
+                if (!linkErrors.length && status?.textContent !== parameterValidationMessage) {
+                    announce(initial ? "Loading report inputs…" : "Updating report inputs…", false, false);
+                }
+            }
             try {
                 let result;
                 let hasLinkInputs = false;
@@ -687,7 +703,7 @@
                     noExecute = link.noExecute;
                     hasLinkInputs = link.hasParameters;
                     autoExecute = link.hasParameters && !link.noExecute && !result.linkErrors?.length;
-                } else if (subscriptionInputs) {
+                } else if (subscriptionContext) {
                     result = await request("/api/subscriptions/parameters", {
                         name: "Input preview", reportPath: report.dataset.reportPath, recipients: { to: [], cc: [], bcc: [] }, delivery: "attachment", format: "pdf",
                         schedule: { kind: "once", startLocal: "2026-01-01T00:00:00" }, parameters: subscriptionSelection()
@@ -698,37 +714,48 @@
                 if (revision !== version) { return; }
                 fields = result.fields;
                 inputsLoaded = true;
-                if (!subscriptionInputs) {
+                if (!subscriptionContext) {
                     for (const field of fields) {
                         if (!field.error) { invalidLinkedFields.delete(field.name); }
                         else if (hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) {
                             invalidLinkedFields.add(field.name);
                         }
                     }
+                    linkErrors = result.linkErrors || [];
                 }
-                linkErrors = result.linkErrors || [];
                 values = result.values;
                 defaulted = result.defaulted;
                 pendingChanges.clear();
                 await draw(result);
                 if (revision !== version) { return; }
-                if (!subscriptionInputs) { parametersResolved = true; }
                 canRun = result.canRun;
-                const showWarning = !canRun && (Boolean(subscriptionInputs) || showParameterValidation || fields.some(visibleParameterError));
-                // Keep a useful live announcement without a routine visible banner.
-                if (showWarning && !subscriptionInputs) { revealInvalidParameters(); }
-                if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
-                if (linkErrors.length) { announce(linkErrors.join(" "), true); }
+                if (!subscriptionContext) {
+                    parametersResolved = true;
+                    const showWarning = !canRun && (showParameterValidation || fields.some(visibleParameterError));
+                    if (showWarning) { revealInvalidParameters(); }
+                    if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
+                    if (linkErrors.length) { announce(linkErrors.join(" "), true); }
+                }
             } catch (error) {
                 if (revision === version && error.name !== "AbortError") {
-                    if (!subscriptionContext) { parametersResolved = false; }
-                    showFailure(error);
-                    if (subscriptionInputs && subscriptionInputs === subscriptionContext) {
-                        subscriptionInputs.failure = error.message; report.dispatchEvent(new CustomEvent("portal:inputs-error", { detail: error.message }));
+                    if (subscriptionContext) {
+                        subscriptionContext.failure = error.message;
+                        report.dispatchEvent(new CustomEvent("portal:inputs-error", { detail: error.message }));
+                    } else {
+                        parametersResolved = false;
+                        showFailure(error);
                     }
                 }
             } finally {
-                if (revision === version) { busy(false); }
+                if (revision === version) {
+                    busy(false);
+                    if (runFocusRevision === revision) {
+                        forgetRunFocus();
+                        if (!run.disabled && parametersExpanded() && !subscriptionInputs && document.activeElement === document.body && document.hasFocus()) {
+                            run.focus({ preventScroll: true });
+                        }
+                    }
+                }
             }
         };
         copyLink.addEventListener("click", async () => {
@@ -842,6 +869,7 @@
             const active = document.activeElement?.id;
             disposeChoices();
             dropdownOpeners.clear();
+            parameterErrorRenderers.length = 0;
             const root = document.getElementById("fields");
             root.replaceChildren();
             for (const [index, field] of result.fields.entries()) {
@@ -853,7 +881,7 @@
                 const label = el("label", prompt, { for: controlId, id: controlId + "-label" });
                 group.append(label);
                 const help = el("p", "", { id: helpId, class: "field-help" });
-                let control, nullable, error;
+                let control, nullable, error, nativeErrorShown = false;
                 const renderError = message => {
                     const descriptions = [help.textContent && helpId, message && errorId].filter(Boolean).join(" ");
                     for (const input of nullable ? [control, nullable] : [control]) {
@@ -869,6 +897,7 @@
                     }
                     error.replaceChildren(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(message));
                 };
+                const renderValidation = () => renderError((nativeErrorShown && control.validationMessage) || visibleParameterError(field));
                 const selected = () => values[field.name] || [];
                 const update = nextValues => {
                     values[field.name] = nextValues;
@@ -982,11 +1011,11 @@
                             if (focusChoices && document.activeElement === search) { list.focus(); }
                         } catch (error) {
                             if (opened && group.isConnected && current === revision && error.name !== "AbortError") {
-                                loading.textContent = "Unable to load choices. Retry.";
+                                loading.textContent = subscriptionInputs ? error.message : "Unable to load choices. Retry.";
                                 choicesChanged = Boolean(error.choicesChanged);
                                 retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
                                 retry.hidden = false;
-                                showFailure(error);
+                                if (!subscriptionInputs) { showFailure(error); }
                             }
                         } finally { if (opened && current === revision) { list.setAttribute("aria-busy", "false"); } }
                     };
@@ -1222,7 +1251,7 @@
                                 retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
                                 loading.textContent = "";
                                 retry.hidden = false;
-                                showFailure(error);
+                                if (!subscriptionInputs) { showFailure(error); }
                             }
                         } finally {
                             if (opened && current === revision) { list.setAttribute("aria-busy", "false"); sync(); }
@@ -1322,26 +1351,34 @@
                     group.append(control);
                 }
                 if (control.tagName === "TEXTAREA" || (control.tagName === "INPUT" && control.type !== "checkbox")) {
-                    let bufferedText, nativeErrorShown = false;
+                    let bufferedText;
                     const textValues = text => {
                         if (text === "" && !(field.type === "String" && field.allowBlank)) { return []; }
                         return field.multiValue ? text.split(/\r?\n/) : [text];
                     };
+                    const commitText = () => {
+                        bufferedText = control.value;
+                        update(textValues(bufferedText));
+                    };
                     control.addEventListener("change", () => {
                         // Blur or redraw can fire change after a submit already sent this edit.
-                        if (pendingTextEdit || control.value !== bufferedText) { update(textValues(control.value)); }
+                        if (pendingTextEdit || control.value !== bufferedText) { commitText(); }
+                    });
+                    control.addEventListener("blur", event => {
+                        if (pendingTextEdit) { commitText(); }
+                        // Tab can target View report just before committing the edit disables it.
+                        if (event.relatedTarget === run && parameterBusy && run.disabled) { runFocusRevision = version; }
                     });
                     control.addEventListener("invalid", () => {
                         nativeErrorShown = true;
-                        renderError(control.validationMessage);
+                        renderValidation();
                     });
                     // Preserve in-progress typing if an earlier dependency refresh
                     // returns before this field's change/blur event is committed.
                     control.addEventListener("input", () => {
                         if (nativeErrorShown) {
-                            const message = control.validationMessage;
-                            renderError(message);
-                            if (!message && !subscriptionInputs && status?.textContent === parameterValidationMessage && !root.querySelector(":scope > .field-error")) {
+                            renderValidation();
+                            if (!subscriptionInputs && canRun && status?.textContent === parameterValidationMessage && !root.querySelector(":scope > .field-error")) {
                                 announce("", false, false);
                             }
                         }
@@ -1383,7 +1420,8 @@
                     });
                 }
                 root.append(group);
-                renderError(visibleParameterError(field));
+                parameterErrorRenderers.push(renderValidation);
+                renderValidation();
             }
             if (drawVersion === version) { document.getElementById(active)?.focus(); }
         };
@@ -1397,7 +1435,7 @@
                 signal?.throwIfAborted();
                 if (executing || toggling || closing || !inputsLoaded) { throw new Error("Wait for the report inputs to finish loading."); }
                 if (saved && Object.keys(saved).some(name => !fields.some(field => field.name === name))) { throw new Error("This report's inputs changed. Recreate the subscription to remove unavailable settings."); }
-                const snapshot = { values: structuredClone(values), defaulted: [...defaulted], fields: structuredClone(fields), canRun, linkErrors: [...linkErrors] };
+                const snapshot = { values: structuredClone(values), defaulted: [...defaulted], fields: structuredClone(fields), canRun };
                 subscriptionInputs = { defaults: new Set(), explicit: Object.create(null), snapshot };
                 for (const field of fields) {
                     const selection = saved?.[field.name];
@@ -1419,7 +1457,7 @@
                 activeDropdown?.close(false); ++version; controller?.abort();
                 const snapshot = subscriptionInputs?.snapshot; subscriptionInputs = null;
                 if (snapshot) {
-                    values = snapshot.values; defaulted = snapshot.defaulted; fields = snapshot.fields; canRun = snapshot.canRun; linkErrors = snapshot.linkErrors;
+                    values = snapshot.values; defaulted = snapshot.defaulted; fields = snapshot.fields; canRun = snapshot.canRun;
                     pendingTextEdit = false; pendingChanges.clear(); await draw(snapshot);
                 }
                 busy(false);
@@ -1451,12 +1489,7 @@
             await settleParameters();
             if (parameterBusy || !parametersResolved || executing || toggling || closing || subscriptionInputs) { return; }
             if (!canRun) {
-                if (!showParameterValidation) {
-                    showParameterValidation = true;
-                    await draw({ fields });
-                }
-                revealInvalidParameters();
-                announce(linkErrors.length ? linkErrors.join(" ") : parameterValidationMessage, true);
+                showReportParameterErrors();
                 return;
             }
             if (!form.reportValidity()) { return; }
