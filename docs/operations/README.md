@@ -8,17 +8,17 @@ This is the application administration and configuration reference. Use authoriz
 
 ## Host setup
 
-Use Windows Server 2022 x64, IIS and the .NET 10 Hosting Bundle/ANCM 20. Repair the bundle if IIS was installed afterward. [Microsoft's IIS hosting guide](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/iis/?view=aspnetcore-10.0) covers component installation. Keep the generated release `web.config`; disable detailed errors, routine stdout logging and request/body tracing.
+Use Windows Server 2022 x64, IIS with Application Initialization (`Web-AppInit`) and the .NET 10 Hosting Bundle/ANCM 20. Repair the bundle if IIS was installed afterward. Keep the generated release `web.config` and disable detailed errors, routine stdout logging and request/body tracing. [Microsoft IIS hosting guide](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/iis/?view=aspnetcore-10.0)
 
-Use the unbound scaffold and stopped pool created by [Initialize Deployment Host](../clc-deployment.md#5-preview-and-initialize-iis). Retain x64, Integrated pipeline, No Managed Code, one worker, disabled overlapping recycling and profile loading. Configure all intended HTTPS bindings with explicit DNS hostnames and matching certificates. Use SNI where names share an address and port. In IIS Manager, use the server-level **Configuration Editor** for `system.applicationHost/applicationPools` and edit the dedicated pool's `environmentVariables` collection. Set `ASPNETCORE_ENVIRONMENT` or `DOTNET_ENVIRONMENT` to `Production` on both targets. Resolve conflicting runtime overrides before validation. Leave both startup flags disabled until deployment verifies readiness.
+Fresh commissioning sets `ASPNETCORE_ENVIRONMENT` and `DOTNET_ENVIRONMENT` to `Production` on the dedicated pool for both targets. It uses x64, Integrated pipeline, No Managed Code, one worker, disabled overlapping recycling and profile loading. It can also apply the approved HTTPS bindings and IIS pool credentials. Retain these settings, resolve conflicting runtime overrides, and leave both startup flags disabled until first deployment verifies readiness. On an existing host, inspect the effective settings and apply any needed changes through administrator maintenance. [Initialize Deployment Host](../clc-deployment.md#5-preview-and-initialize-iis)
 
-Use the approved AD application account outside local Administrators, including indirect membership. Infrastructure configures its credentials and logon rights. Grant [runtime directory access](#post-initialization-ntfs-permissions) after initialization. The distinct runner service account requires an enabled elevated local Administrators token for protected IIS and file deployment. Keep administrative ownership of protected paths and grant management access through Administrators and SYSTEM.
+Use the approved AD application account outside local Administrators, including indirect membership. Infrastructure supplies the account and logon rights. Fresh commissioning provisions the account's directory grants and can configure its encrypted IIS credentials. The distinct runner service account requires an enabled elevated local Administrators token for protected IIS and file deployment. Keep administrative ownership of protected paths and grant management access through Administrators and SYSTEM. [Runtime directory access](#post-initialization-ntfs-permissions)
 
-Enable IIS Anonymous authentication so ASP.NET Core handles Entra OIDC. Allow outbound HTTPS to SSRS and Entra discovery/token endpoints. SOAP uses process credentials (`UseDefaultCredentials`), without redirects or TLS bypass. Grant the AD account minimum read-properties/view/execute access to roots, ancestors, reports and required linked targets, data sources and subreports. SSRS controls definitions/credentials; Entra identity is never delegated to SSRS. SQL connectivity is conditional on enabled monitoring/subscriptions; delivery also needs Postmark access.
+Verify the commissioned site allows IIS Anonymous Authentication so ASP.NET Core handles Entra OIDC. Allow outbound HTTPS to SSRS and Entra discovery/token endpoints. SOAP uses process credentials (`UseDefaultCredentials`) and requires a trusted TLS endpoint. Grant the AD account minimum read-properties/view/execute access to roots, ancestors, reports and required linked targets, data sources and subreports. SSRS controls definitions and credentials. Enable SQL connectivity for monitoring or subscriptions as applicable. Delivery also needs Postmark access.
 
 Use the approved portal hostname/certificate and `AllowedHosts`. Production enables HSTS/HTTPS redirection. In-process IIS handles trusted server forwarding; added forwarding trusts framework loopback allowlists for one hop. Review explicit trust for any additional proxy without clearing allowlists. Test final-topology redirects/callbacks. Omit IIS `cs-uri-query` and protect proxy queries too; logs/traces must not capture callbacks, bodies or report links.
 
-Infrastructure must set a site-specific parent policy in protected `applicationHost.config`, outside replaceable content. Substitute the **actual selected site**, retaining the exact value and attribute lock:
+Fresh commissioning sets the site-specific parent policy in protected `applicationHost.config`, outside replaceable content. For manual maintenance on an existing host, use the **actual selected site** in this policy.
 
 ```xml
 <location path="REPLACE_WITH_ACTUAL_SITE" overrideMode="Allow">
@@ -28,7 +28,7 @@ Infrastructure must set a site-specific parent policy in protected `applicationH
 </location>
 ```
 
-The tagged publish removes the child `shutdownTimeLimit` so the application inherits the locked site policy. Confirm this policy before validation and preserve any prior site separately when planning a cutover. Shared-configuration redirection requires an absent or exactly false `enabled` value (case-insensitive). `configSource` and unsupported layouts are refused. Enabled subscriptions additionally require Application Initialization, preload, AlwaysRunning, idle timeout zero and at least 90 seconds of pool shutdown grace. The budgets remain ANCM60/Host45/Hangfire30. [Deployed-host subscription provisioning](subscriptions.md#deployed-host-subscription-provisioning)
+The qualified publish removes the child `shutdownTimeLimit` so the application inherits the locked site policy during deployment and recovery. The ordinary local publish retains its explicit value. Confirm the effective site policy before validation and preserve any prior site separately when planning a cutover. Shared-configuration redirection requires an absent or exactly false `enabled` value (case-insensitive). Use inline ANCM configuration. Fresh commissioning configures Application Initialization, preload, AlwaysRunning, idle timeout zero and 90 seconds of pool shutdown grace. The shutdown budgets are 60 seconds for ANCM, 45 for the application host and 30 for Hangfire. [Deployed-host subscription provisioning](subscriptions.md#deployed-host-subscription-provisioning) · [Upstream ANCM lock checks](https://github.com/clcdpc/clc-deployment/blob/0c195d9a85ffd37346e10fb7baf5e8fc560d956b/docs/deployment.md#routine-deployment)
 
 Tune portal/SSRS deadlines and capacity only after synthetic load and approved live performance tests. Portal cancellation stops local requests/state, not remote SSRS server jobs. Pool recycling clears report executions. Local readiness does not establish remote service or live application acceptance.
 
@@ -96,18 +96,23 @@ Replace every literal `REPLACE_ME` with the approved portal hostname, HTTPS SSRS
 
 ### Post-initialization NTFS permissions
 
-In elevated Windows administration, inspect Security > Advanced on the existing native ProgramData `clc-ssrs-web` root and each initialized directory. Confirm administrative ownership, protected parents and expected inheritance. Review the ACL of any existing child files before making grants. Apply only the required inheritable ACE to the actual IIS worker account on each named directory. Preserve reviewed Administrators/SYSTEM entries.
+Fresh commissioning grants these defaults to the expected IIS worker SID, including when IIS credential configuration is deferred. Administrators and SYSTEM retain ownership and inheritable Full Control.
 
-| Directory | Runtime access |
+| Directory | Commissioned runtime grant |
 | --- | --- |
+| `clc-ssrs-web` root | Traverse on this folder only |
 | Application | Read and Execute on this folder, subfolders and files |
 | Config | Read and Execute on this folder, subfolders and files |
-| Keys | Modify as required for key creation and rotation |
-| Logs | Modify as required for file creation, rollover and retention |
+| Keys | Modify on this folder, subfolders and files |
+| Logs | Modify on this folder, subfolders and files |
 | Inbox | No runtime write access |
 | Deployment | No runtime write access |
 
-Use Effective Access to check the account and its groups, including parent traversal and any child ACL exceptions. Protect the root and all ancestors from runtime replacement, write, ownership and DACL changes. The runtime account stays outside local Administrators. Stop and investigate unexpected ownership, broad write access, existing configuration or reparse points before changing permissions. Use host **Validate** to confirm the resulting layout and runtime access.
+Host **Validate** accepts effective minimum access through the resolved worker SID, its groups, inheritance and applicable IIS logon context. Application requires read and execute, including replacement content. Config requires directory read and traverse and read access to `application.json`. Logs needs Modify with inheritance for new content. Keys requires directory list and traverse, creating and publishing a key, and reading existing and new key files. Additional read grants, equivalent access and extra log writers are allowed. [Toolkit runtime access policy](https://github.com/clcdpc/clc-deployment/blob/0c195d9a85ffd37346e10fb7baf5e8fc560d956b/docs/contracts.md#runtime-access-policy)
+
+The elevated runner trusts Application, Config, Inbox and Deployment. Keep them, their protected parents and native IIS configuration under administrative ownership and write control. Keep the worker outside local Administrators and preserve the restricted Keys ACL. Validate reports a deployment trust-boundary violation separately from missing worker access.
+
+For an existing host or exceptional provisioning, use **Security → Advanced → Effective Access** in elevated Windows administration. Review group and deny entries, ownership, inherited permissions and existing child files. Apply only the manual corrections required for the diagnosed finding, preserving Administrators/SYSTEM entries. Repeat read-only **Validate**.
 
 ### Persistent Data Protection keys
 
@@ -216,19 +221,19 @@ Test tenant removal plus recycle. Test role deassignment after sign-out/new sign
 
 Repository tag protections limit who can create release tags and keep tags fixed. Stable releases also require protected `master` ancestry. The tag workflow builds at the exact tagged source on a hosted runner and uploads a qualified package. The pinned shared publisher verifies its producer and package and publishes an immutable GitHub Release. The pinned shared deploy workflow verifies the published digest and routes DEV and stable releases by target label. Beta and RC publish only. DEV uses the Production ASP.NET Core runtime. [Tag workflow](../../.github/workflows/release.yml)
 
-The consumer uses contract 3, requires toolkit contract 3 and produces contract-3 packages. Shared workflows, initialization and compatibility checks use commit `85161d8398e4938954eb0d0b90ca824c9ac5ccb4` of Clc.Deployment. The toolkit uses distribution format 4. The locked `Clc.Deployment.AspNetCore` `0.1.0-beta.13` companion uses validation and readiness protocol 1. [Consumer configuration](../../.clc/release.json) · [Toolkit release](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.13) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.13)
+The consumer uses contract 3, requires toolkit contract 3 and produces contract-3 packages. Shared workflows, commissioning and compatibility checks use commit `0c195d9a85ffd37346e10fb7baf5e8fc560d956b` of Clc.Deployment. The toolkit uses distribution format 4. The locked `Clc.Deployment.AspNetCore` `0.1.0-beta.14` companion uses validation and readiness protocol 1. [Consumer configuration](../../.clc/release.json) · [Toolkit release](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.14) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.14)
 
 The downloadable toolkit is stamped with the release version. SSRS package manifests record the builder's exact source commit and the module version committed at that revision.
 
 SSRS Web qualifies the application with its ordinary .NET and npm locks. The deployable Windows publish uses `src/SsrsPortal/packages.release.lock.json`. The pinned SDK resolves the lock from the Release restore graph. Qualification hashes it before the locked restore, verifies the bytes afterward and publishes using that restored graph. The package records the verified digest in `build.dependencyLockSha256`. [Release qualification](../../scripts/release/Publish-QualifiedPortal.ps1)
 
-Publication verifies the package job's run ID, run attempt and uploaded artifact ID. Deployment uses the identity returned by publication and independently verifies the release and artifact. Retry failed jobs to keep the successful producer's original identity and artifact. A full rerun embeds a new producer attempt and produces different package bytes. If an immutable release already exists and the original artifact has expired or a rebuild is required, use a new authorized tag. [Pinned prequalified workflow example](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/examples/shared-prequalified-build.yml)
+Publication verifies the package job's run ID, run attempt and uploaded artifact ID. Deployment uses the identity returned by publication and independently verifies the release and artifact. Retry failed jobs to keep the successful producer's original identity and artifact. A full rerun embeds a new producer attempt and produces different package bytes. If an immutable release already exists and the original artifact has expired or a rebuild is required, use a new authorized tag. [Pinned prequalified workflow example](https://github.com/clcdpc/clc-deployment/blob/0c195d9a85ffd37346e10fb7baf5e8fc560d956b/docs/examples/shared-prequalified-build.yml)
 
 The deployment engine obtains an exclusive lock, validates the application and exact package identity, records intent, and verifies a backup before replacing managed Application files. On success it verifies readiness and the final inventory before recording current state. A lower tag or different bytes under a recorded tag are rejected. An exact package retry can run the full lifecycle if no attempt is pending. Recovery retains the release ordering high-water mark.
 
 Keep the safe Actions summary and the corresponding local attempt evidence. The native ProgramData `clc-ssrs-web\Deployment` directory holds local host, state and attempt records. A pending attempt requires investigation and may require [explicit recovery](troubleshooting.md#deployment-failure-and-explicit-recovery). Protect Config, Keys, Logs and any SQL state with their normal backup procedures.
 
-See the [upstream six-command contract](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/contracts.md) and [repository verification](../../README.md#verification). Record live results using the [commissioning acceptance checks](../clc-deployment.md#9-verify-live-application-acceptance).
+Record live results using the commissioning acceptance checks. [Upstream six-command contract](https://github.com/clcdpc/clc-deployment/blob/0c195d9a85ffd37346e10fb7baf5e8fc560d956b/docs/contracts.md) · [Repository verification](../../README.md#verification) · [Commissioning acceptance checks](../clc-deployment.md#9-verify-live-application-acceptance)
 
 ## Catalog cache operations
 

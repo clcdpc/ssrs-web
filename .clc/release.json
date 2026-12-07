@@ -4,12 +4,21 @@
   "repository": "clcdpc/ssrs-web",
   "integrationBranch": "master",
   "devRuntimeEnvironment": "Production",
+  "commissioning": {
+    "ancmShutdownSeconds": 60,
+    "lockAncmShutdown": true,
+    "poolShutdownSeconds": 90,
+    "poolIdleSeconds": 0,
+    "poolStartMode": "AlwaysRunning",
+    "preloadEnabled": true,
+    "applicationInitializationEnabled": true
+  },
   "producer": {
     "workflowPath": ".github/workflows/release.yml",
     "job": "package"
   },
   "requiredToolkitContractVersion": 3,
   "orchestration": {
-    "sharedRevision": "85161d8398e4938954eb0d0b90ca824c9ac5ccb4"
+    "sharedRevision": "0c195d9a85ffd37346e10fb7baf5e8fc560d956b"
   }
 }
