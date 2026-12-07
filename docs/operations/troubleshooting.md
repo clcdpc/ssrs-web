@@ -6,7 +6,7 @@
 
 A failure before the Windows deployment job usually concerns the tagged source, producer job, package contract, shared source pin, release immutability or published digest. Check the hosted job summaries and the [release and toolkit reference](README.md#release-and-toolkit-reference). Keep published assets immutable. If a built release needs new bytes, qualify a new permitted tag.
 
-Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/tools/HostedScratch.ps1)
+Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/tools/HostedScratch.ps1)
 
 ## Persistent file logging
 
@@ -43,7 +43,9 @@ Use one IIS worker and **disable overlapped recycling** (`recycling.disallowOver
 
 Use the [SSRS Web Deployment and Commissioning Guide](../clc-deployment.md) for Preview, Initialize and read-only Validate. If the host shell cannot start, check `pwsh` resolution under the runner service's identity and effective PATH. [Runner service verification](../clc-deployment.md#4-verify-the-runner-service)
 
-For a blocked Preview, use the toolkit's sanitized code and message in the workflow summary. Beta.12 handles the native IIS hard links and Hosting Bundle directory streams observed during the DEVWEB pilot. For a remaining `Clc.UnsafePath`, `Clc.IisUnavailable` or `Clc.HostingUnavailable`, inspect the resource and prerequisite named in the finding. `Clc.ExistingResources` means existing files or IIS resources lack a matching completed initialization record. Preserve them for separate operator reconciliation. [Upstream Preview troubleshooting](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/setup-guide.md#investigate-a-blocked-preview)
+For a blocked Preview, use the toolkit's sanitized code and message in the workflow summary. Beta.12 added support for the native IIS hard links and Hosting Bundle directory streams observed during the DEVWEB pilot. For `Clc.UnsafePath`, `Clc.IisUnavailable` or `Clc.HostingUnavailable`, inspect the resource and prerequisite named in the finding. [Upstream Preview troubleshooting](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/setup-guide.md#investigate-a-blocked-preview)
+
+After an Initialize failure, check the local scaffold and both deployment records. `Clc.ExistingResources` means existing files or IIS resources lack a matching completed initialization record. Preserve the resources for operator reconciliation. Beta.13 allows `Unknown` or `Unavailable` only for the fresh unbound site's runtime state during initialization when the other safety checks pass. After configuring the site, resolve any indeterminate runtime state before validation, deployment or recovery. [DEVWEB reconciliation](../clc-deployment.md#reconcile-a-failed-devweb-initialization) · [Upstream failed initialization procedure](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/setup-guide.md#reconcile-a-failed-fresh-initialization)
 
 Check hosting stderr first when application.json is missing or invalid: bootstrap runs before configured logging and is stderr-only. Parser/binder failures identify the file/section without secret-bearing JSON inner exceptions. After logging registration, Logs retains useful sanitized hosting/dependency failure chains; the outer fatal handler avoids rendering an already logged exception twice and exposes only a sanitized exception to hosting. Check normal IIS/Application event/hosting output for failures before managed code runs (Hosting Bundle/ANCM), or before host/log-directory selection. If Logs is unavailable, safe fallback output reports the logging failure. Fix permissions, locks or free space before restarting.
 
@@ -55,7 +57,7 @@ Host Validate checks effective access for the configured worker account, includi
 
 Record the failed attempt ID, observed IIS site/pool/worker state, and safe workflow summary. Preserve the protected local deployment records, staged package, verified backup, configuration and keys. Freeze competing IIS, filesystem and deployment changes. Investigate dependency and worker failures before attempting recovery. Unknown helper or worker lifetime, unrecognized live files, or missing/corrupt required backup needs manual reconciliation.
 
-On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use the pinned toolkit or a reviewed, immutably pinned successor that supports the recorded host, package and journal formats. Support for the `PreparingRecovery` journal starts with beta.10. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json) · [Upstream record formats](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/contracts.md)
+On the affected server, open an elevated stable x64 PowerShell session at version 7.6.6 or newer within 7.x. Use the pinned toolkit or a reviewed, immutably pinned successor that supports the recorded host, package and journal formats. Support for the `PreparingRecovery` journal starts with beta.10. Set the variables to the actual module manifest path, target ID, configured IIS identity, unresolved attempt ID and a nonsecret incident reference. [Consumer pin](../../.clc/release.json) · [Upstream record formats](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/contracts.md)
 
 ```powershell
 Import-Module $reviewedToolkitManifest
@@ -64,7 +66,7 @@ Restore-ClcIisDeployment -ApplicationId ssrs-web -TargetId $targetId `
     -AttemptId $failedAttemptId -Reason $incidentReference
 ```
 
-For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the protected per-endpoint diagnostics. Check local IIS listener addresses for `LocalConnectionFailure` and the selected certificate and chain for `TlsFailure`. Confirm each intended hostname externally during acceptance. [Upstream local HTTPS diagnostics](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/deployment.md#routine-deployment)
+For binding findings, check every hostname, port, SNI setting, certificate and competing site. For readiness failures, inspect the protected per-endpoint diagnostics. Check local IIS listener addresses for `LocalConnectionFailure` and the selected certificate and chain for `TlsFailure`. Confirm each intended hostname externally during acceptance. [Upstream local HTTPS diagnostics](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/deployment.md#routine-deployment)
 
 Deployment and recovery check free space on the application and deployment volumes for staging, backup, replacement files and journals as applicable. Requirements are combined when both paths share a volume. Capacity preflight reserves no space. For `Clc.InsufficientStorage`, free the reported capacity on the named volume while preserving the attempt and its evidence.
 
@@ -72,7 +74,7 @@ While `PreparingRecovery` is pending and `before-recovery.json` is absent, corre
 
 Recovery verifies the prior release and backup when replacement could have started, validates the application against current external settings and checks exact readiness and inventory. A failed first installation can recover to an empty, stopped Application with startup disabled. SQL, deliveries, Config, Keys, Logs and the worker profile have their own recovery procedures.
 
-See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/deployment.md#operator-procedure).
+See the pinned [upstream operator procedure](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/deployment.md#operator-procedure).
 
 ### Live IIS acceptance
 

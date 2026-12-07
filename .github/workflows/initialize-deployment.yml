@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 072259dce207ac6d9c49e12524c02fe3bf03afe1
+          ref: 85161d8398e4938954eb0d0b90ca824c9ac5ccb4
           persist-credentials: false
       - name: Run the requested upstream host operation
         shell: pwsh
