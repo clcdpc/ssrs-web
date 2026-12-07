@@ -4,11 +4,9 @@ Commission DEV first, then repeat the procedure on the dedicated Production serv
 
 Live commissioning and application acceptance remain open. Use the checks in [phase 9](#9-verify-live-application-acceptance) to record the results as you complete them.
 
-Clc.Deployment beta.12 supports legitimate native Windows hard links and accepts existing alternate data streams on trusted Windows and Hosting Bundle resources and unrelated IIS directories. Managed storage still rejects named streams and files with multiple hard links. All policies check native identity and reject explicit stream-qualified paths and unsafe redirection. Initialization returns one structured result, including a blocked Preview. Existing compatible provisioning and deployment records remain valid. [Toolkit filesystem and host contracts](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/contracts.md#filesystem-policies)
+The toolkit supports legitimate native Windows hard links and accepts existing alternate data streams on trusted Windows and Hosting Bundle resources and unrelated IIS directories. Managed storage still rejects named streams and files with multiple hard links. All policies check native identity and reject explicit stream-qualified paths and unsafe redirection. Initialization returns one structured result, including a blocked Preview. Existing compatible provisioning and deployment records remain valid. [Toolkit filesystem and host contracts](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/contracts.md#filesystem-policies)
 
-After the pin update merges, run **Initialize Deployment Host** from protected `master` with **DEV**, **Preview**, and both name overrides blank. Verify the checkout in the job log against the [consumer pin](../.clc/release.json). While the manual DEVWEB installation remains present, expect `Clc.ExistingResources` for `clc-ssrs-web`. The toolkit requires a matching completed initialization record to reuse existing resources. The operator must reconcile the namespace separately and preserve configuration, logs, keys, application files and IIS settings. [Upstream commissioning guidance](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/setup-guide.md#investigate-a-blocked-preview)
-
-After reconciliation, rerun [Preview and Initialize](#5-preview-and-initialize-iis) and review the planned scaffold before creating the stopped, unbound site and pool. Complete [IIS, permissions and application configuration](#6-configure-the-application-and-iis) and confirm `ssrs-web-dev` sets `CLC_RUNTIME_ACCOUNT` to the actual IIS worker identity. Run [Validate](#7-validate-the-deployment-host) from protected `master` and resolve findings before using an [authorized, unused DEV tag](#8-preflight-and-deploy-an-authorized-release) above any recorded sequence. Verify readiness and complete the [live acceptance checks](#9-verify-live-application-acceptance).
+The beta.12 DEVWEB pilot left a partial IIS and filesystem scaffold after Preview succeeded and Initialize failed. Before retrying, follow the [failed initialization procedure](#reconcile-a-failed-devweb-initialization). Once the operator reconciles the scaffold and protected `master` contains the beta.13 pin, run Preview and Initialize with **DEV** and both overrides blank. Complete IIS and application configuration, and confirm that `CLC_RUNTIME_ACCOUNT` in `ssrs-web-dev` matches the dedicated IIS worker, `clcdpc\ssrs-web`. Resolve validation findings before the first managed DEV deployment.
 
 ## 1. Verify GitHub configuration
 
@@ -130,23 +128,29 @@ Start with the verified runner online. On a fresh server the IIS site and pool b
 4. Select **Preview**.
 5. Leave both name overrides blank for the normal installation. Supply `site-name` or `pool-name` independently if the new site or pool needs a different name. An explicit name on an existing host must match the recorded value.
 6. Run **Preview**.
-7. Review the job identity from phase 4 and the run summary. Preview is read-only.
+7. Review the job identity from phase 4 and the run summary. Verify the toolkit checkout against the [consumer pin](../.clc/release.json). Preview is read-only.
 
-   - `Preview` reports the planned paths, stopped unbound IIS resources and pool settings. Proceed to **Initialize**.
+   - `Preview` reports the planned paths and settings for the unbound site and stopped pool. Proceed to **Initialize**.
    - `AlreadyInitialized` means the inputs match the existing recorded host. Verify its site, pool and root. Continue with configuration review, or use phase 7 to validate an already deployed host.
    - `Blocked` or a failed run requires review of the findings and local evidence before proceeding. Preserve any existing IIS resources, files and records while the administrator reconciles the conflict.
 
-8. For a fresh host, run **Initialize** from protected `master` with the same target and any overrides used for Preview. Expect `InitializedNeedsConfiguration`. A matching repeat reports `AlreadyInitialized`. Preserve any partial scaffold if initialization fails.
+8. For a fresh host, run **Initialize** from protected `master` with the same target and any overrides used for Preview. Expect `InitializedNeedsConfiguration`. Matching repeats of Preview and Initialize report `AlreadyInitialized`. Preserve any partial scaffold if initialization fails.
 9. Verify the fresh scaffold on the host before adding configuration.
 
     - The site root points to `Application` in the native ProgramData `clc-ssrs-web` directory and uses the dedicated pool.
-    - `Application`, `Config`, `Keys`, `Logs`, `Inbox` and `Deployment` exist as siblings. `Deployment` contains the host and initial state records.
-    - The site and pool are stopped, both automatic startup flags are disabled and the site has zero bindings.
+    - `Application`, `Config`, `Keys`, `Logs`, `Inbox` and `Deployment` exist as siblings. `Deployment` contains `host.json` and `state.json`. The host record's `siteId` matches the actual IIS site ID.
+    - The pool reports `Stopped`, both automatic startup flags are disabled, and there are zero bindings and workers. Beta.13 accepts `Unknown` or `Unavailable` for the newly created unbound site's runtime state when the remaining initialization checks pass. Ordinary validation, deployment and recovery require a confirmed runtime state.
     - The pool uses `ApplicationPoolIdentity` until configured. It has No Managed Code, Integrated pipeline, x64, one worker, Load User Profile enabled and overlapping recycling disabled.
+
+### Reconcile a failed DEVWEB initialization
+
+The failed pilot run created `C:\ProgramData\clc-ssrs-web` and the `ssrs-web` IIS site and pool. The site ID was 29, the site had zero bindings, both startup flags were disabled and the pool was stopped. Both deployment records were absent. The prior installation was preserved at `C:\ProgramData\clc-ssrs-web.manual`. Recheck these observations on the host before remediation. [Failed pilot run](https://github.com/clcdpc/ssrs-web/actions/runs/47717331744)
+
+Use the upstream read-only inspection to confirm that both records are still absent and the six directories are empty, administratively owned and free of links or named streams. Verify the site and pool belong to the failed fresh initialization, the site has zero bindings, both startup flags are disabled, and the pool is stopped with zero workers. Check IIS mappings for any unrelated application using the pool or failed namespace. Confirm the `.manual` backup is intact. `Clc.ExistingResources` blocks initialization over a partial scaffold. Preserve the resources until the DEVWEB owner confirms ownership and explicitly authorizes reconciliation. [Upstream failed initialization procedure](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/setup-guide.md#reconcile-a-failed-fresh-initialization)
 
 ## 6. Configure the application and IIS
 
-Keep the site and pool stopped with both automatic startup flags disabled through first-deployment validation. Basic portal operation requires the following IIS, configuration, Data Protection, Entra, SSRS and file logging settings.
+Keep the pool stopped and both automatic startup flags disabled through first-deployment validation. Confirm that the site reports `Stopped` after configuring the HTTPS bindings. Basic portal operation requires the following IIS, configuration, Data Protection, Entra, SSRS and file logging settings.
 
 ### Configure IIS
 
@@ -330,7 +334,7 @@ Use the version format for the target you validated. For an upgrade, choose a ve
 9. Verify publication succeeded and the GitHub Release for that tag is marked **Immutable**. Record the published `release.zip` SHA-256 digest. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 10. Verify the shared deployment ran unattended on the Windows runner named for the intended host and returned `Deployed`. For a failure, preserve the run summary and consult [explicit recovery](operations/troubleshooting.md#deployment-failure-and-explicit-recovery).
 11. Confirm the site and pool are **Started**, one worker is running and both automatic startup flags are enabled. The deployment checks exact readiness before enabling startup and again afterward. [Release and toolkit reference](operations/README.md#release-and-toolkit-reference)
-12. Review the verified and unsuccessful counts. At each startup check the toolkit probes `/health/ready` on eligible local IIS addresses while keeping the binding's hostname, port, HTTP Host header, TLS SNI and normal certificate validation. Public DNS, proxies, Cloudflare and other servers cannot satisfy this local check. Every binding must pass structural and certificate checks. Deployment requires at least one exact response for this application, release, source commit, runtime environment and configuration revision, with a single worker. Check external access and sign-in for each intended hostname in phase 9. [Toolkit readiness and capacity checks](https://github.com/clcdpc/clc-deployment/blob/072259dce207ac6d9c49e12524c02fe3bf03afe1/docs/deployment.md#routine-deployment)
+12. Review the verified and unsuccessful counts. At each startup check the toolkit probes `/health/ready` on eligible local IIS addresses while keeping the binding's hostname, port, HTTP Host header, TLS SNI and normal certificate validation. Public DNS, proxies, Cloudflare and other servers cannot satisfy this local check. Every binding must pass structural and certificate checks. Deployment requires at least one exact response for this application, release, source commit, runtime environment and configuration revision, with a single worker. Check external access and sign-in for each intended hostname in phase 9. [Toolkit readiness and capacity checks](https://github.com/clcdpc/clc-deployment/blob/85161d8398e4938954eb0d0b90ca824c9ac5ccb4/docs/deployment.md#routine-deployment)
 
     Administrators can add or remove aliases between attempts. Validate the new configuration before the next release. Existing v1 host records keep their original identity and historical URL. Older tagged workflows retain their old toolkit and single-binding requirements.
 
@@ -338,7 +342,7 @@ Use the version format for the target you validated. For an upgrade, choose a ve
 
 Record these milestones as they occur:
 
-1. **Host initialized.** Retain the initialization summaries and local IIS and storage observations. Verify Preview left IIS and storage untouched and the fresh scaffold was stopped and unbound.
+1. **Host initialized.** Retain the initialization summaries and local IIS and storage observations. Verify Preview left IIS and storage untouched, then confirm both records and the unbound scaffold checks from phase 5.
 2. **Host validated.** Retain the `ReadyForFirstDeployment` summary and the evidence for runtime permissions and stopped IIS resources.
 3. **First deployment successful.** Retain the release digest, attempt ID, actual IIS startup and exact HTTPS readiness result from phase 8.
 4. **Live application acceptance completed.** Record the evidence for each applicable check below.

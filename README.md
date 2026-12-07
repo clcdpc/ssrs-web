@@ -48,7 +48,7 @@ Windows CI also starts a private SQL Server Express LocalDB instance with the ru
 
 To reproduce the Windows contract checks, set `$toolkit` to a checkout of the pinned revision and `$pesterManifest` to the Pester manifest provisioned by the test tool installer. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json) · [Test tool installer](scripts/release/Initialize-ToolkitTestTools.ps1)
 
-The compatibility suite includes the upstream host preflight and archive regressions. Native IIS preflight requires an elevated PowerShell session on Windows Server 2022 with IIS. The public Preview also requires the supported .NET 10 Hosting Bundle. Consumer runs report unavailable native coverage as **NOT RUN**. The upstream release workflow requires the full native Preview.
+The compatibility suite includes the upstream host preflight, IIS lifecycle and archive regressions. Native IIS preflight requires an elevated PowerShell session on Windows Server 2022 with IIS. The public Preview also requires the supported .NET 10 Hosting Bundle. Consumer runs report unavailable native coverage as **NOT RUN**. The upstream release workflow requires native Preview and actual native Initialize on its disposable IIS runner.
 
 ```powershell
 . (Join-Path $toolkit 'tools/HostedScratch.ps1')
@@ -70,7 +70,7 @@ The [tag workflow](.github/workflows/release.yml) qualifies and publishes an imm
 
 Initialize with the target and operation. The toolkit defaults both IIS names to `ssrs-web` and discovers readiness from the HTTPS bindings configured after initialization.
 
-The shared workflows and toolkit are pinned to commit `072259dce207ac6d9c49e12524c02fe3bf03afe1`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.12`. [Clc.Deployment v0.1.0-beta.12](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.12) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.12)
+The shared workflows and toolkit are pinned to commit `85161d8398e4938954eb0d0b90ca824c9ac5ccb4`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.13`. [Clc.Deployment v0.1.0-beta.13](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.13) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.13)
 
 Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
 
