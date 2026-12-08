@@ -19,6 +19,9 @@ on:
       pool-name:
         description: Optional IIS application pool name override
         type: string
+      https-bindings:
+        description: Optional HTTPS binding JSON array override
+        type: string
 permissions: {}
 jobs:
   admit:
@@ -31,22 +34,37 @@ jobs:
         id: admission
         shell: bash
         env:
+          APPLICATION_ID: ssrs-web
+          CONSUMER_REPOSITORY: clcdpc/ssrs-web
           REF_PROTECTED: ${{ github.ref_protected }}
           TARGET: ${{ inputs.target }}
           OPERATION: ${{ inputs.operation }}
+          # The admit job runs without an environment, so these flags see only broader scopes.
+          BROAD_RUNTIME_ACCOUNT: ${{ vars.CLC_RUNTIME_ACCOUNT != '' }}
+          BROAD_HTTPS_BINDINGS: ${{ vars.CLC_HTTPS_BINDINGS != '' }}
         run: |
-          if [[ "$GITHUB_REPOSITORY" != 'clcdpc/ssrs-web' ||
+          if [[ "$GITHUB_REPOSITORY" != "$CONSUMER_REPOSITORY" ||
                 "$GITHUB_EVENT_NAME" != 'workflow_dispatch' ||
-                "$GITHUB_REF" != 'refs/heads/master' ||
-                "$REF_PROTECTED" != 'true' ||
-                "$GITHUB_WORKFLOW_REF" != 'clcdpc/ssrs-web/.github/workflows/initialize-deployment.yml@refs/heads/master' ||
+                "$GITHUB_REF" != 'refs/heads/master' || "$REF_PROTECTED" != 'true' ||
+                "$GITHUB_WORKFLOW_REF" != "$CONSUMER_REPOSITORY/.github/workflows/initialize-deployment.yml@refs/heads/master" ||
                 "$GITHUB_WORKFLOW_SHA" != "$GITHUB_SHA" ]]; then
-            echo '::error::Select the protected master branch of clcdpc/ssrs-web.'
+            echo '::error::Select the protected master commissioning workflow.'
+            exit 1
+          fi
+          broader_variables=()
+          if [[ "$BROAD_RUNTIME_ACCOUNT" == 'true' ]]; then
+            broader_variables+=(CLC_RUNTIME_ACCOUNT)
+          fi
+          if [[ "$BROAD_HTTPS_BINDINGS" == 'true' ]]; then
+            broader_variables+=(CLC_HTTPS_BINDINGS)
+          fi
+          if (( ${#broader_variables[@]} > 0 )); then
+            echo "::error::Remove repository and organization definitions for ${broader_variables[*]}. Configure those variables exclusively in the ordinary target environment."
             exit 1
           fi
           case "$TARGET" in
-            DEV) target_id=ssrs-web-dev ;;
-            Production) target_id=ssrs-web-production ;;
+            DEV) target_id="$APPLICATION_ID-dev" ;;
+            Production) target_id="$APPLICATION_ID-production" ;;
             *) echo '::error::Select DEV or Production.'; exit 1 ;;
           esac
           case "$OPERATION" in
@@ -57,78 +75,50 @@ jobs:
 
   host:
     needs: admit
-    environment: ${{ needs.admit.outputs.target-id }}
+    environment:
+      name: ${{ needs.admit.outputs.target-id }}
+      deployment: false
     runs-on: [self-hosted, Windows, X64, "${{ needs.admit.outputs.target-id }}"]
-    timeout-minutes: 15
     concurrency:
       group: clc-application-${{ github.repository }}-${{ needs.admit.outputs.target-id }}
       cancel-in-progress: false
+      queue: max
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          repository: clcdpc/clc-deployment
-          ref: 85161d8398e4938954eb0d0b90ca824c9ac5ccb4
+          ref: ${{ github.sha }}
+          path: consumer
           persist-credentials: false
-      - name: Run the requested upstream host operation
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: clcdpc/clc-deployment
+          ref: b79819b374c525e52498df7c93386f5df93824b8
+          path: machinery
+          persist-credentials: false
+      - name: Verify stable PowerShell on the runner
         shell: pwsh
-        env:
-          CLC_TARGET_ID: ${{ needs.admit.outputs.target-id }}
-          CLC_OPERATION: ${{ inputs.operation }}
-          CLC_SITE_NAME: ${{ inputs.site-name }}
-          CLC_POOL_NAME: ${{ inputs.pool-name }}
-          CLC_RUNTIME_ACCOUNT: ${{ vars.CLC_RUNTIME_ACCOUNT }}
         run: |
           $version = $PSVersionTable.PSVersion
           if ($version.Major -ne 7 -or $version -lt [semver]'7.6.6' -or $version.PreReleaseLabel) {
             throw 'The runner service PATH must select stable PowerShell 7.6.6 or later within 7.x.'
           }
-          Import-Module ./src/Clc.Deployment/Clc.Deployment.psd1
-          $target = @{ ApplicationId = 'ssrs-web'; TargetId = $env:CLC_TARGET_ID }
-          if ($env:CLC_OPERATION -ceq 'Validate' -and [string]::IsNullOrWhiteSpace($env:CLC_RUNTIME_ACCOUNT)) {
-            throw 'Set CLC_RUNTIME_ACCOUNT in the selected GitHub environment before validation.'
-          }
-          try {
-            if ($env:CLC_OPERATION -ceq 'Validate') {
-              $result = Test-ClcDeploymentHost @target -ExpectedRuntimeAccount $env:CLC_RUNTIME_ACCOUNT -RuntimeEnvironment Production
-              $success = $result.ready
-            } else {
-              if ($env:CLC_SITE_NAME) { $target.SiteName = $env:CLC_SITE_NAME }
-              if ($env:CLC_POOL_NAME) { $target.ApplicationPoolName = $env:CLC_POOL_NAME }
-              $result = Initialize-ClcDeploymentHost @target -Operation $env:CLC_OPERATION
-              $success = $result.status -cin @('Preview', 'InitializedNeedsConfiguration', 'AlreadyInitialized')
-            }
-          } catch {
-            $code = $_.FullyQualifiedErrorId.Split(',')[0]
-            $message = 'Host operation failed. Inspect the local host and the commissioning guide.'
-            if ($code -cmatch '^Clc\.[A-Za-z0-9]+$') {
-              $message = "Host operation failed ($code). Inspect the local host and the commissioning guide."
-            }
-            @('## Host operation failed', '', $message) >> $env:GITHUB_STEP_SUMMARY
-            throw $message
-          }
-          $summary = @("## $env:CLC_OPERATION · $env:CLC_TARGET_ID", '', "Status: $($result.status)")
-          if ($result.status -ceq 'Preview') {
-            # Report relative paths and the intended IIS settings without raw host evidence.
-            $rootName = [IO.Path]::GetFileName($result.root)
-            $paths = $result.planned | Where-Object { [IO.Path]::IsPathFullyQualified($_) } | ForEach-Object {
-              $relative = [IO.Path]::GetRelativePath($result.root, $_)
-              if ($relative -ceq '.') { $rootName } else { Join-Path $rootName $relative }
-            }
-            $summary += @('', 'Under native ProgramData:', '') + @($paths | ForEach-Object { "- $_" })
-            $summary += @('', 'Create the requested IIS site and pool stopped, with automatic startup disabled and zero bindings.',
-              'Pool settings: No Managed Code, Integrated, x64, one worker, Load User Profile, no overlapping recycling.')
-          }
-          if ($env:CLC_OPERATION -ceq 'Validate' -and $result.siteState -and $result.poolState) {
-            $summary += "IIS site: $($result.siteState). Pool: $($result.poolState). Valid HTTPS bindings: $($result.validBindings) of $($result.configuredBindings)."
-          }
-          foreach ($finding in $result.findings) {
-            $summary += "- $($finding.code): $($finding.message)"
-          }
-          foreach ($action in $result.administratorActions) {
-            $summary += "- $action"
-          }
-          $summary | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-          Write-Output $summary
-          if (-not $success) { throw "Host operation returned $($result.status). Review the findings above." }
+      - name: Run the pinned host operation
+        shell: pwsh
+        env:
+          CLC_TARGET: ${{ inputs.target }}
+          CLC_TARGET_ID: ${{ needs.admit.outputs.target-id }}
+          CLC_OPERATION: ${{ inputs.operation }}
+          CLC_SITE_NAME: ${{ inputs.site-name }}
+          CLC_POOL_NAME: ${{ inputs.pool-name }}
+          CLC_HTTPS_OVERRIDE: ${{ inputs.https-bindings }}
+          CLC_RUNTIME_ACCOUNT: ${{ vars.CLC_RUNTIME_ACCOUNT }}
+          CLC_HTTPS_BINDINGS: ${{ vars.CLC_HTTPS_BINDINGS }}
+        run: |
+          & ./machinery/tools/release/Invoke-ClcHostCommissioning.ps1 `
+            -ConfigurationPath (Join-Path $PWD 'consumer/.clc/release.json') `
+            -Target $env:CLC_TARGET -TargetId $env:CLC_TARGET_ID -Operation $env:CLC_OPERATION `
+            -SiteName $env:CLC_SITE_NAME -ApplicationPoolName $env:CLC_POOL_NAME `
+            -HttpsBindingsOverride $env:CLC_HTTPS_OVERRIDE
