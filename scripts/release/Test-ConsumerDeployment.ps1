@@ -15,6 +15,7 @@ function Assert-Contract([bool] $Condition, [string] $Message) {
 
 $configPath = Join-Path $repository '.clc/release.json'
 $pin = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).orchestration.sharedRevision
+Assert-Contract ($pin -ceq 'b79819b374c525e52498df7c93386f5df93824b8') 'Use the released beta.15 toolkit commit.'
 $head = git -C $ToolkitRoot rev-parse HEAD
 Assert-Contract ($LASTEXITCODE -eq 0 -and $head -ceq $pin) 'The toolkit checkout must match the orchestration pin.'
 . (Join-Path $ToolkitRoot 'tools/release/Workflow.Common.ps1')
@@ -30,7 +31,21 @@ Assert-Contract ($config.Contains('commissioning') -and $config.commissioning.an
     $config.commissioning.preloadEnabled -and $config.commissioning.applicationInitializationEnabled) 'Wrong SSRS Web commissioning defaults.'
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $repository 'src/SsrsPortal/SsrsPortal.csproj')
 $companion = $project.SelectNodes("/Project/ItemGroup/PackageReference[@Include='Clc.Deployment.AspNetCore']")
-Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq '[0.1.0-beta.14]') 'Pin the exact beta.14 companion package.'
+$companionVersion = '0.1.0-beta.15'
+$companionHash = 'MKDB8keRzTnnkaaRFd7sfxcvFLuj1r1sgJ0hQCG7TDdxw9gQA3HYi9Z6IQBPrY63tAabdYazReY4m5j/mupv/w=='
+Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq "[$companionVersion]") "Pin the exact $companionVersion companion package."
+foreach ($lockPath in @(
+    'src/SsrsPortal/packages.lock.json'
+    'src/SsrsPortal/packages.release.lock.json'
+    'tests/SsrsPortal.BrowserChecks/packages.lock.json'
+    'tests/SsrsPortal.SubscriptionTests/packages.lock.json'
+    'tests/SsrsPortal.Tests/packages.lock.json'
+)) {
+    $lock = Get-Content -Raw -LiteralPath (Join-Path $repository $lockPath) | ConvertFrom-Json -AsHashtable
+    $package = $lock.dependencies['net10.0']['Clc.Deployment.AspNetCore']
+    Assert-Contract ($null -ne $package -and $package.resolved -ceq $companionVersion -and
+        $package.contentHash -ceq $companionHash) "$lockPath must resolve the official $companionVersion companion package."
+}
 
 $release = Get-Content -Raw -LiteralPath (Join-Path $repository $config.producer.workflowPath)
 $init = (Get-Content -Raw -LiteralPath (Join-Path $repository '.github/workflows/initialize-deployment.yml')) -replace '\r\n', [char]10
@@ -78,8 +93,11 @@ Assert-Contract ($publication -cnotmatch 'github\.run_(?:id|attempt)' -and
     $package.Contains('CLC_LOCK_SHA256: ${{ steps.qualify.outputs.lock_sha256 }}') -and
     $package.Contains('-DependencyLockSha256 $env:CLC_LOCK_SHA256')) 'A release retry must use the original producer and its recorded lock evidence.'
 Assert-Contract ($upstreamDeployment -cmatch "(?m)^    if: needs\.route\.outputs\.deploy == 'true'\r?$") 'Artifact-only releases must skip the deployment host job.'
-foreach ($workflow in @($release, $verify, $upstreamPublication, $upstreamDeployment)) {
-    Assert-Contract (-not $workflow.Contains('CLC_RUNTIME_PASSWORD')) 'Only protected commissioning may consume the runtime password.'
+Assert-Contract ($upstreamDeployment -cmatch '(?m)^    environment: \$\{\{ needs\.route\.outputs\.environment \}\}\r?$' -and
+    $upstreamDeployment -cnotmatch '(?m)^\s+deployment:') 'Tagged deployments must keep ordinary environment deployment records.'
+Assert-Contract ($verify -cnotmatch 'self-hosted|application-deploy\.yml') 'PR verification must use only GitHub-hosted runners.'
+foreach ($workflow in @($release, $init, $verify, $upstreamPublication, $upstreamDeployment)) {
+    Assert-Contract ($workflow -cnotmatch 'CLC_RUNTIME_PASSWORD|RuntimeCredential') 'Keep IIS credentials out of GitHub workflows.'
 }
 
 $dispatch = $init.Substring(0, $init.IndexOf('permissions:'))
@@ -93,12 +111,21 @@ foreach ($name in @('site-name', 'pool-name', 'https-bindings')) {
     Assert-Contract ($dispatch -cmatch "(?m)^      ${name}:\n        description: .+\n        type: string$") "Expected the optional $name override."
 }
 
+$admitJob = [regex]::Match($init, '(?ms)^  admit:\n(.*?)(?=^  host:)').Groups[1].Value
+Assert-Contract ($admitJob -cmatch '(?m)^    runs-on: ubuntu-latest$' -and
+    $admitJob -cnotmatch '(?m)^    (environment|permissions):' -and
+    $admitJob -cmatch '(?m)^          APPLICATION_ID: ssrs-web$' -and
+    $admitJob -cmatch '(?m)^          CONSUMER_REPOSITORY: clcdpc/ssrs-web$' -and
+    $admitJob.Contains('BROAD_RUNTIME_ACCOUNT: ${{ vars.CLC_RUNTIME_ACCOUNT != '''' }}') -and
+    $admitJob.Contains('BROAD_HTTPS_BINDINGS: ${{ vars.CLC_HTTPS_BINDINGS != '''' }}') -and
+    [regex]::Matches($admitJob, '\bvars\.').Count -eq 2 -and
+    $admitJob -cnotmatch 'inputs\.https-bindings') 'Hosted admission must see only the two broader variable presence flags.'
 $hostJob = [regex]::Match($init, '(?ms)^  host:\n.*\z')
 Assert-Contract ($hostJob.Success -and $hostJob.Value -cmatch '(?m)^    needs: admit$' -and
-    $hostJob.Value -cmatch '(?m)^    environment: \$\{\{ needs\.admit\.outputs\.target-id \}\}-commissioning$' -and
+    $hostJob.Value -cmatch '(?m)^    environment:\n      name: \$\{\{ needs\.admit\.outputs\.target-id \}\}\n      deployment: false$' -and
     $hostJob.Value.Contains('runs-on: [self-hosted, Windows, X64, "${{ needs.admit.outputs.target-id }}"]') -and
     $init -cmatch '(?m)^permissions: \{\}$' -and
-    $hostJob.Value -cmatch '(?m)^    permissions:\n      contents: read\n    steps:$') 'Commissioning must use the admitted target runner and its protected environment with read-only access.'
+    $hostJob.Value -cmatch '(?m)^    permissions:\n      contents: read\n    steps:$') 'Commissioning must use the admitted target runner and ordinary environment without a deployment record.'
 $queuePattern = '(?m)^    concurrency:\n(?:^      [^\n]+\n)+'
 $initQueue = [regex]::Match($hostJob.Value, $queuePattern)
 $deployQueue = [regex]::Match(($upstreamDeployment -replace '\r\n', [char]10), $queuePattern)
@@ -119,10 +146,7 @@ $expectedWrapper = [regex]::Match($example, $wrapperPattern)
 $actualWrapper = [regex]::Match($hostJob.Value, $wrapperPattern)
 Assert-Contract ($expectedWrapper.Success -and $actualWrapper.Success -and
     $actualWrapper.Value.TrimEnd() -ceq $expectedWrapper.Value.TrimEnd() -and
-    $actualWrapper.Value.Contains("inputs.operation != 'Validate' && secrets.CLC_RUNTIME_PASSWORD || ''") -and
-    [regex]::Matches($init, 'secrets\.').Count -eq 1 -and
-    [regex]::Matches($init, 'CLC_RUNTIME_PASSWORD').Count -eq 2 -and
-    $init -cnotmatch 'upload-artifact|Invoke-ClcIisDeployment|Restore-ClcIisDeployment|Invoke-Expression') 'Use the pinned commissioning wrapper with all overrides and the step-only, password-free Validate path.'
+    $init -cnotmatch 'secrets[.\[]|upload-artifact|Invoke-ClcIisDeployment|Restore-ClcIisDeployment|Invoke-Expression') 'Use the pinned commissioning wrapper with all overrides and keep credentials on the host.'
 Import-Module (Join-Path $ToolkitRoot 'src/Clc.Deployment/Clc.Deployment.psd1') -Force
 $initialize = Get-Command Initialize-ClcDeploymentHost
 $required = @($initialize.ParameterSets[0].Parameters | Where-Object IsMandatory | ForEach-Object Name | Sort-Object)
@@ -148,7 +172,7 @@ foreach ($case in @(
 }
 
 # Execute the actual hosted job's admission script without scheduling a host.
-$block = [regex]::Match($init.Replace("`r`n", "`n"), '(?ms)^        run: \|\n(?<script>(?:^ {10}[^\n]*\n)+)')
+$block = [regex]::Match($admitJob, '(?m)^        run: \|\n(?<script>(?: {10}[^\n]*\n)+)')
 Assert-Contract $block.Success 'The hosted admission script could not be found.'
 $bash = if ($IsWindows) {
     Get-Command git -All -CommandType Application | ForEach-Object {
@@ -164,19 +188,22 @@ $scriptPath = Join-Path $work 'admit.sh'
 $outputPath = Join-Path $work 'output'
 [IO.File]::WriteAllText($scriptPath, [regex]::Replace($block.Groups['script'].Value, '(?m)^ {10}', ''))
 $defaults = @{
+    APPLICATION_ID = 'ssrs-web'; CONSUMER_REPOSITORY = 'clcdpc/ssrs-web'
     GITHUB_REPOSITORY = 'clcdpc/ssrs-web'; GITHUB_EVENT_NAME = 'workflow_dispatch'; GITHUB_REF = 'refs/heads/master'
     GITHUB_WORKFLOW_REF = 'clcdpc/ssrs-web/.github/workflows/initialize-deployment.yml@refs/heads/master'
     GITHUB_WORKFLOW_SHA = ('1' * 40); GITHUB_SHA = ('1' * 40); REF_PROTECTED = 'true'
     TARGET = 'DEV'; OPERATION = 'Preview'; GITHUB_OUTPUT = $outputPath
 }
-foreach ($case in @(
+$admissionCases = @(
     @{ env = @{}; expected = 'ssrs-web-dev' }
     @{ env = @{ TARGET = 'Production' }; expected = 'ssrs-web-production' }
     @{ env = @{ OPERATION = 'Initialize' }; expected = 'ssrs-web-dev' }
     @{ env = @{ OPERATION = 'Initialize'; TARGET = 'Production' }; expected = 'ssrs-web-production' }
     @{ env = @{ OPERATION = 'Validate' }; expected = 'ssrs-web-dev' }
     @{ env = @{ OPERATION = 'Validate'; TARGET = 'Production' }; expected = 'ssrs-web-production' }
+    @{ env = @{ CLC_HTTPS_OVERRIDE = '[]' }; expected = 'ssrs-web-dev' }
     @{ env = @{ GITHUB_REF = 'refs/heads/untrusted' }; expected = '' }
+    @{ env = @{ GITHUB_REF = 'refs/tags/master' }; expected = '' }
     @{ env = @{ GITHUB_EVENT_NAME = 'pull_request' }; expected = '' }
     @{ env = @{ GITHUB_REPOSITORY = 'example/ssrs-web' }; expected = '' }
     @{ env = @{ GITHUB_WORKFLOW_REF = 'clcdpc/ssrs-web/.github/workflows/other.yml@refs/heads/master' }; expected = '' }
@@ -184,29 +211,53 @@ foreach ($case in @(
     @{ env = @{ REF_PROTECTED = 'false' }; expected = '' }
     @{ env = @{ TARGET = 'ssrs-web-production' }; expected = '' }
     @{ env = @{ OPERATION = 'Restore' }; expected = '' }
-)) {
+    @{ env = @{}; broader = @{ CLC_RUNTIME_ACCOUNT = 'fixture-account' }; rejected = 'CLC_RUNTIME_ACCOUNT'; expected = '' }
+    @{ env = @{}; broader = @{ CLC_HTTPS_BINDINGS = '[{"hostname":"fixture.example.org"}]' }; rejected = 'CLC_HTTPS_BINDINGS'; expected = '' }
+    @{ env = @{}; broader = @{ CLC_RUNTIME_ACCOUNT = 'fixture-account'; CLC_HTTPS_BINDINGS = '[]' }
+        rejected = 'CLC_RUNTIME_ACCOUNT CLC_HTTPS_BINDINGS'; expected = '' }
+    @{ env = @{ OPERATION = 'Initialize' }; broader = @{ CLC_RUNTIME_ACCOUNT = " `t " }; rejected = 'CLC_RUNTIME_ACCOUNT'; expected = '' }
+    @{ env = @{ OPERATION = 'Validate' }; broader = @{ CLC_HTTPS_BINDINGS = " `t " }; rejected = 'CLC_HTTPS_BINDINGS'; expected = '' }
+    @{ env = @{ CLC_HTTPS_OVERRIDE = '[]' }; broader = @{ CLC_HTTPS_BINDINGS = '[{"hostname":"fixture.example.org"}]' }
+        rejected = 'CLC_HTTPS_BINDINGS'; expected = '' }
+)
+foreach ($case in $admissionCases) {
     [IO.File]::WriteAllText($outputPath, '')
     $start = [Diagnostics.ProcessStartInfo]::new($bash)
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
-    $start.ArgumentList.Add($scriptPath.Replace('\', '/'))
+    $start.RedirectStandardError = $true
+    $null = $start.Environment.Remove('BASH_ENV')
+    foreach ($argument in @('--noprofile', '--norc', '-e', '-o', 'pipefail', $scriptPath.Replace('\', '/'))) {
+        $start.ArgumentList.Add($argument)
+    }
     foreach ($key in $defaults.Keys) { $start.Environment[$key] = $defaults[$key] }
     foreach ($key in $case.env.Keys) { $start.Environment[$key] = $case.env[$key] }
+    $broader = $case['broader'] ?? @{}
+    $start.Environment['BROAD_RUNTIME_ACCOUNT'] = ([string]$broader['CLC_RUNTIME_ACCOUNT'] -cne '').ToString().ToLowerInvariant()
+    $start.Environment['BROAD_HTTPS_BINDINGS'] = ([string]$broader['CLC_HTTPS_BINDINGS'] -cne '').ToString().ToLowerInvariant()
     $process = [Diagnostics.Process]::Start($start)
     try {
-        $detail = $process.StandardOutput.ReadToEnd()
-        $process.WaitForExit()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(10000)) {
+            $process.Kill($true)
+            throw 'Commissioning admission fixture timed out.'
+        }
+        $detail = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
         $output = [IO.File]::ReadAllText($outputPath).TrimEnd()
         if ($case.expected) {
             Assert-Contract ($process.ExitCode -eq 0 -and $output -ceq "target-id=$($case.expected)") "Expected host admission: $detail"
         } else {
-            Assert-Contract ($process.ExitCode -ne 0 -and -not $output) 'A rejected dispatch scheduled a host.'
+            Assert-Contract ($process.ExitCode -eq 1 -and -not $output) 'A rejected dispatch must exit without a host route.'
+            if ($case['rejected']) {
+                Assert-Contract ($detail.TrimEnd() -ceq "::error::Remove repository and organization definitions for $($case.rejected). Configure those variables exclusively in the ordinary target environment.") 'Broader variable rejection must identify the variable names without disclosing values.'
+            }
         }
     } finally {
         $process.Dispose()
     }
 }
-Write-Output 'Consumer configuration, routing and hosted commissioning admission checks passed.'
+Write-Output "Consumer configuration, routing and $($admissionCases.Count) hosted commissioning admission fixtures passed."
 
 if ($PesterManifest) {
     Import-Module (Resolve-Path -LiteralPath $PesterManifest).Path -Force

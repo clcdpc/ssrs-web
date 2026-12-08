@@ -19,8 +19,8 @@
       },
       "Clc.Deployment.AspNetCore": {
         "type": "Transitive",
-        "resolved": "0.1.0-beta.14",
-        "contentHash": "M1g299WrBNDqtJZ0xiPE98EnF3Ya4iviiicBKzS6EXCQCZK6UW8xTR+IcXSBbc7296DX7W3rIg4HaZmZt0bADw=="
+        "resolved": "0.1.0-beta.15",
+        "contentHash": "MKDB8keRzTnnkaaRFd7sfxcvFLuj1r1sgJ0hQCG7TDdxw9gQA3HYi9Z6IQBPrY63tAabdYazReY4m5j/mupv/w=="
       },
       "Clc.Logging": {
         "type": "Transitive",
@@ -662,7 +662,7 @@
         "dependencies": {
           "AngleSharp": "[1.8.4, )",
           "Clc.Configuration": "[0.1.0-beta.5, 0.1.0-beta.5]",
-          "Clc.Deployment.AspNetCore": "[0.1.0-beta.14, 0.1.0-beta.14]",
+          "Clc.Deployment.AspNetCore": "[0.1.0-beta.15, 0.1.0-beta.15]",
           "Clc.Logging": "[0.1.0-beta.2, 0.1.0-beta.2]",
           "Cronos": "[0.13.0, )",
           "Dapper": "[2.1.89, )",

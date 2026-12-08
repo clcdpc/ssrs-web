@@ -19,6 +19,6 @@
   },
   "requiredToolkitContractVersion": 3,
   "orchestration": {
-    "sharedRevision": "0c195d9a85ffd37346e10fb7baf5e8fc560d956b"
+    "sharedRevision": "b79819b374c525e52498df7c93386f5df93824b8"
   }
 }
