@@ -15,7 +15,7 @@ function Assert-Contract([bool] $Condition, [string] $Message) {
 
 $configPath = Join-Path $repository '.clc/release.json'
 $pin = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).orchestration.sharedRevision
-Assert-Contract ($pin -ceq 'b79819b374c525e52498df7c93386f5df93824b8') 'Use the released beta.15 toolkit commit.'
+Assert-Contract ($pin -ceq '015f57e2f41a736b23c0cb80b76c86a48dfa5116') 'Use the released beta.16 toolkit commit.'
 $head = git -C $ToolkitRoot rev-parse HEAD
 Assert-Contract ($LASTEXITCODE -eq 0 -and $head -ceq $pin) 'The toolkit checkout must match the orchestration pin.'
 . (Join-Path $ToolkitRoot 'tools/release/Workflow.Common.ps1')
@@ -31,8 +31,8 @@ Assert-Contract ($config.Contains('commissioning') -and $config.commissioning.an
     $config.commissioning.preloadEnabled -and $config.commissioning.applicationInitializationEnabled) 'Wrong SSRS Web commissioning defaults.'
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $repository 'src/SsrsPortal/SsrsPortal.csproj')
 $companion = $project.SelectNodes("/Project/ItemGroup/PackageReference[@Include='Clc.Deployment.AspNetCore']")
-$companionVersion = '0.1.0-beta.15'
-$companionHash = 'MKDB8keRzTnnkaaRFd7sfxcvFLuj1r1sgJ0hQCG7TDdxw9gQA3HYi9Z6IQBPrY63tAabdYazReY4m5j/mupv/w=='
+$companionVersion = '0.1.0-beta.16'
+$companionHash = 'oUAeYaki1PpE568oQvMiZK/5wvDDGuIMPlo2z03eKy62XrRcDXcUFsIb4lH+waTkBg4ZYm4rhvedkp13s+g4Hg=='
 Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq "[$companionVersion]") "Pin the exact $companionVersion companion package."
 foreach ($lockPath in @(
     'src/SsrsPortal/packages.lock.json'
