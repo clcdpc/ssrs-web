@@ -1,6 +1,6 @@
 # SSRS Web Deployment and Commissioning Guide
 
-Commission DEV first, then repeat the procedure on the dedicated Production server. Each host has its own runner, configuration, permissions and deployment state. The runner service uses a deployment account with an enabled local Administrators token. The IIS pool uses a separate approved AD service account.
+Commission DEV first, then repeat the procedure on the dedicated Production server. Each host has its own runner, configuration, permissions and deployment state. The runner service uses a deployment account with an enabled local Administrators token. A separate, least-privilege, nonadministrator AD service account is recommended for the IIS pool.
 
 Live beta.16 host validation, deployment and application acceptance remain open. Record results using the [live acceptance checks](#9-verify-live-application-acceptance).
 
@@ -198,7 +198,9 @@ After the beta.16 integration PR merges into protected `master`, open **Actions 
 gh workflow run initialize-deployment.yml --repo clcdpc/ssrs-web --ref master -f target=DEV -f operation=Validate
 ```
 
-Matching host records and IIS resources can proceed directly to read-only **Validate**. Preserve the managed ProgramData tree, records, IIS site and pool, bindings, runtime identity and credentials, ACLs, ownership, external configuration and Data Protection keys. Review any findings, correct the reported prerequisites through approved administrator maintenance and repeat **Validate** until DEVWEB reports `ReadyForFirstDeployment`. A previously deployed host reports `ReadyForDeployment` when ready.
+Matching host records and IIS resources can proceed directly to read-only **Validate**. During adoption, preserve the managed ProgramData tree, records, IIS site and pool, bindings, runtime identity and credentials, ACLs, ownership, external configuration and Data Protection keys. Review any findings, correct the reported prerequisites through approved administrator maintenance and repeat **Validate** until DEVWEB reports `ReadyForFirstDeployment`. A previously deployed host reports `ReadyForDeployment` when ready.
+
+The host administrator can make separately authorized ACL and ownership corrections through normal maintenance. On DEVWEB, the administrator can review effective access to `Deployment\host.json` locally in light of the earlier beta.15 trust-boundary finding. [NTFS permissions guidance](operations/README.md#post-initialization-ntfs-permissions)
 
 Keep the site and pool stopped with automatic startup disabled until the first successful managed deployment. Follow phases 8 and 9 for the separately authorized DEV release and live acceptance. [Upstream existing-host procedure](https://github.com/clcdpc/clc-deployment/blob/015f57e2f41a736b23c0cb80b76c86a48dfa5116/docs/setup-guide.md#existing-managed-hosts)
 
@@ -286,7 +288,7 @@ Leave `CatalogMonitor:Enabled` and `Subscriptions:Enabled` false until their pre
 3. Select **Validate**.
 4. Leave the overrides blank. Validate reads the recorded site and pool and uses `CLC_RUNTIME_ACCOUNT` from the selected target environment.
 5. Run the workflow.
-6. Review the summary. For a first deployment, expect `ReadyForFirstDeployment` with the site and pool stopped. A previously deployed host that passes returns `ReadyForDeployment`.
+6. Review the summary. For a first deployment, expect `ReadyForFirstDeployment` with the site and pool stopped. A previously deployed host that passes returns `ReadyForDeployment`. These results establish functional readiness under the toolkit's documented checks. The host administrator assesses whether existing permissions and account privileges are appropriate. [NTFS permissions guidance](operations/README.md#post-initialization-ntfs-permissions)
 7. Resolve findings and repeat **Validate**. If it reports `RecoveryRequired`, review the pending attempt through the [explicit recovery procedure](operations/troubleshooting.md#deployment-failure-and-explicit-recovery).
 
 Validate is read-only. It checks the recorded site and pool, configured worker identity, all configured HTTPS bindings and certificates, competing bindings, nonempty external configuration file up to 4 MiB, effective worker and key-store permissions, hosting environment and deployment state. It checks prerequisites for IIS configuration writes and publication of application files and deployment records. A first-deployment pass requires both startup flags disabled. Verifying the configured credentials can log on requires IIS to start the worker during the first managed deployment. Deployment also validates application configuration and checks Data Protection and logging. Live acceptance covers Entra sign-in, SSRS execution and any enabled SQL or delivery services. [Runtime permissions](operations/troubleshooting.md#startup-troubleshooting-and-deployment)
