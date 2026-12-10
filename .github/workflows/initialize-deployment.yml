@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 015f57e2f41a736b23c0cb80b76c86a48dfa5116
+          ref: fe620b8043ae87c0da33ddf066fefd16a478d6bc
           path: machinery
           persist-credentials: false
       - name: Verify stable PowerShell on the runner

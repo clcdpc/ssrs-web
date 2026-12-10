@@ -16,9 +16,9 @@
       },
       "Clc.Deployment.AspNetCore": {
         "type": "Direct",
-        "requested": "[0.1.0-beta.16, 0.1.0-beta.16]",
-        "resolved": "0.1.0-beta.16",
-        "contentHash": "oUAeYaki1PpE568oQvMiZK/5wvDDGuIMPlo2z03eKy62XrRcDXcUFsIb4lH+waTkBg4ZYm4rhvedkp13s+g4Hg=="
+        "requested": "[0.1.0-beta.17, 0.1.0-beta.17]",
+        "resolved": "0.1.0-beta.17",
+        "contentHash": "ABxCzrVfLjp7cJDZjoyp+xZl3drK7u/dkpOyM8R27ZoE+bivoi0eyjBgl7C/h+GldgGz+GjqbJq/VGXTFxIj4w=="
       },
       "Clc.Logging": {
         "type": "Direct",
