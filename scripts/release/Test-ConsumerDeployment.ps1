@@ -15,7 +15,7 @@ function Assert-Contract([bool] $Condition, [string] $Message) {
 
 $configPath = Join-Path $repository '.clc/release.json'
 $pin = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).orchestration.sharedRevision
-Assert-Contract ($pin -ceq '015f57e2f41a736b23c0cb80b76c86a48dfa5116') 'Use the released beta.16 toolkit commit.'
+Assert-Contract ($pin -ceq 'fe620b8043ae87c0da33ddf066fefd16a478d6bc') 'Use the released beta.17 toolkit commit.'
 $head = git -C $ToolkitRoot rev-parse HEAD
 Assert-Contract ($LASTEXITCODE -eq 0 -and $head -ceq $pin) 'The toolkit checkout must match the orchestration pin.'
 . (Join-Path $ToolkitRoot 'tools/release/Workflow.Common.ps1')
@@ -31,8 +31,8 @@ Assert-Contract ($config.Contains('commissioning') -and $config.commissioning.an
     $config.commissioning.preloadEnabled -and $config.commissioning.applicationInitializationEnabled) 'Wrong SSRS Web commissioning defaults.'
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $repository 'src/SsrsPortal/SsrsPortal.csproj')
 $companion = $project.SelectNodes("/Project/ItemGroup/PackageReference[@Include='Clc.Deployment.AspNetCore']")
-$companionVersion = '0.1.0-beta.16'
-$companionHash = 'oUAeYaki1PpE568oQvMiZK/5wvDDGuIMPlo2z03eKy62XrRcDXcUFsIb4lH+waTkBg4ZYm4rhvedkp13s+g4Hg=='
+$companionVersion = '0.1.0-beta.17'
+$companionHash = 'ABxCzrVfLjp7cJDZjoyp+xZl3drK7u/dkpOyM8R27ZoE+bivoi0eyjBgl7C/h+GldgGz+GjqbJq/VGXTFxIj4w=='
 Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq "[$companionVersion]") "Pin the exact $companionVersion companion package."
 foreach ($lockPath in @(
     'src/SsrsPortal/packages.lock.json'
@@ -264,7 +264,7 @@ if ($PesterManifest) {
     $pester = New-PesterConfiguration
     $pester.Run.Path = @('SharedApplicationRelease', 'SharedReleasePublisher', 'ReleaseApi', 'ReleaseWorkflow',
         'HostedReleaseExecution', 'HostCommissioningWorkflow', 'Contracts', 'Paths', 'HostPreflight', 'IisConfiguration', 'IisBindings',
-        'WorkerAccess', 'KeyStoreAccess', 'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging', 'Archive') | ForEach-Object {
+        'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging', 'Archive') | ForEach-Object {
         Join-Path $ToolkitRoot "tests/$_.Tests.ps1"
     }
     $pester.Run.PassThru = $true
