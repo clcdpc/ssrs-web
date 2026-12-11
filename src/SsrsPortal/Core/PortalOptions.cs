@@ -1,3 +1,5 @@
+using SsrsPortal.Configuration;
+
 namespace SsrsPortal.Core;
 
 public sealed class PortalOptions
@@ -32,11 +34,13 @@ public sealed class PortalOptions
     {
         if (Diagnostics is null || (Diagnostics.ShowDetailsInBrowser && !development))
         {
-            throw new InvalidOperationException("Portal:Diagnostics:ShowDetailsInBrowser requires Development and is forbidden in Production or Staging.");
+            throw ConfigurationDiagnostics.Error("Portal.Diagnostics.ShowDetailsInBrowser.MustBeFalse",
+                "Portal:Diagnostics:ShowDetailsInBrowser requires Development and is forbidden in Production or Staging.");
         }
         if ((UseMock || TestAuth) && !development)
         {
-            throw new InvalidOperationException("Synthetic SOAP and test authentication require Development.");
+            throw ConfigurationDiagnostics.Error("Portal.UseMockOrTestAuth.MustBeFalse",
+                "Synthetic SOAP and test authentication require Development.");
         }
         if (TestAuth && !UseMock)
         {
@@ -80,7 +84,8 @@ public sealed class PortalOptions
             !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) ||
             !string.IsNullOrEmpty(uri.Fragment) || uri.AbsolutePath.TrimEnd('/') != "/ReportServer")
         {
-            throw new InvalidOperationException("Portal:ReportServer must be an HTTPS origin with /ReportServer and no credentials/query/fragment.");
+            throw ConfigurationDiagnostics.Error("Portal.ReportServer.Invalid",
+                "Portal:ReportServer must be an HTTPS origin with /ReportServer and no credentials/query/fragment.");
         }
         return uri;
     }
@@ -128,7 +133,8 @@ public static class ConfigurationContract
         {
             if (HasKey((IConfigurationRoot)configuration, key))
             {
-                throw new InvalidOperationException($"Obsolete configuration {key} must be removed. Configure allowed tenants, ReportViewer and the explicit GlobalBlocklist policy.");
+                throw ConfigurationDiagnostics.Error(key.Replace(':', '.') + ".Remove",
+                    $"Obsolete configuration {key} must be removed. Configure allowed tenants, ReportViewer and the explicit GlobalBlocklist policy.");
             }
         }
     }

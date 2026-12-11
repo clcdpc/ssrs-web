@@ -271,8 +271,7 @@ app.Use(async (context, next) =>
 app.UseForwardedHeaders();
 // Handle deployment readiness before redirects and authentication so the probe is anonymous,
 // cookie-free, and independent of the incoming staff authentication cookie.
-app.UseClcDeploymentReadiness(deploymentIdentity, app.Environment.EnvironmentName,
-    () => settings.Deployment.ConfigurationRevision, readiness);
+app.UseClcDeploymentReadiness(deploymentIdentity, app.Environment.EnvironmentName, readiness);
 if (!app.Environment.IsDevelopment())
 {
     app.UseHsts();

@@ -20,34 +20,60 @@ using SsrsPortal.Tests;
 
 namespace SsrsPortal.SubscriptionTests;
 
+internal sealed record ValidatorResponse(int ValidationContractVersion, bool Valid, string? Diagnostic)
+{
+    internal static ValidatorResponse Read(string output) => JsonSerializer.Deserialize<ValidatorResponse>(output, JsonSerializerOptions.Web)!;
+}
+
 [TestClass]
 public sealed class DeploymentCompatibilityTests
 {
     private static Assembly Identity => typeof(DeploymentCompatibilityTests).Assembly;
 
-    private static TestConfigurationFile Config(string keys)
+    private static TestConfigurationFile Config(string? keys = null)
     {
         var file = new TestConfigurationFile();
         file.Document["Portal"]!["UseMock"] = false;
         file.Document["Portal"]!["TestAuth"] = false;
         file.Document["Entra"]!["ClientSecret"] = "SECRET_SENTINEL";
-        file.Document["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "test-001" };
-        file.Document["DataProtection"] = new JsonObject { ["KeyStoreCompatibilityId"] = PersistentKeyOptions.CompatibilityId, ["KeyRingPath"] = keys };
+        if (keys is not null) { file.Document["DataProtection"] = new JsonObject { ["KeyRingPath"] = keys }; }
         file.Save();
         return file;
     }
+
+    private static ValidatorResponse Validate(string[] arguments, string? expectedPath = null)
+    {
+        using var output = new StringWriter();
+        var handled = expectedPath is null
+            ? DeploymentContract.TryRun(arguments, Identity, output, out var exitCode)
+            : ClcDeploymentValidator.TryRun(arguments, request => DeploymentContract.ValidateRequest(request, Identity, expectedPath), output, out exitCode);
+        Assert.IsTrue(handled);
+        var response = ValidatorResponse.Read(output.ToString());
+        Assert.AreEqual(response.Valid ? 0 : 1, exitCode);
+        return response;
+    }
+
+    private static ValidatorResponse ValidateFile(string path) =>
+        Validate(["--validate-deployment", "--configuration-path", path, "--environment", "Production"], path);
 
     [TestMethod]
     public void ValidatorRejectsArgumentsAndSyntheticIdentityWithExactBoundedSecretFreeOutput()
     {
         using var output = new StringWriter();
-        Assert.AreEqual(1, DeploymentContract.Run(["--validate-deployment", "SECRET_SENTINEL"], output));
+        Assert.IsTrue(DeploymentContract.TryRun(["--validate-deployment", "SECRET_SENTINEL"], typeof(Program).Assembly, output, out var exitCode));
+        Assert.AreEqual(1, exitCode);
         using var document = JsonDocument.Parse(output.ToString());
-        CollectionAssert.AreEquivalent(new[] { "validationContractVersion", "valid", "applicationId", "releaseId", "sourceCommit",
-            "runtimeEnvironment", "configurationRevision", "keyStoreCompatibilityId", "errorCodes" }, document.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "validationContractVersion", "valid", "diagnostic" },
+            document.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.AreEqual(2, document.RootElement.GetProperty("validationContractVersion").GetInt32());
         Assert.IsLessThan(8192, System.Text.Encoding.UTF8.GetByteCount(output.ToString()));
         Assert.IsFalse(output.ToString().Contains("SECRET", StringComparison.Ordinal));
         Assert.IsFalse(document.RootElement.GetProperty("valid").GetBoolean());
+        using var syntheticOutput = new StringWriter();
+        Assert.IsTrue(DeploymentContract.TryRun(["--validate-deployment", "--configuration-path", Path.GetTempPath(), "--environment", "Production"],
+            typeof(Program).Assembly, syntheticOutput, out exitCode));
+        Assert.AreEqual(1, exitCode);
+        Assert.AreEqual("ReleaseIdentity.Invalid", ValidatorResponse.Read(syntheticOutput.ToString()).Diagnostic);
     }
 
     [TestMethod]
@@ -56,19 +82,19 @@ public sealed class DeploymentCompatibilityTests
     [DataRow("SECRET_SENTINEL")]
     public void UnsupportedEnvironmentNeverLoadsConfiguration(string environment)
     {
-        var result = DeploymentContract.Validate(["--validate-deployment", "--configuration-path", "missing", "--data-protection-root", "missing", "--environment", environment], Identity);
-        CollectionAssert.Contains(result.ErrorCodes, "UnsupportedEnvironment");
+        var result = Validate(["--validate-deployment", "--configuration-path", Path.GetTempPath(), "--environment", environment]);
+        Assert.AreEqual("InvalidValidationArguments", result.Diagnostic);
         Assert.IsFalse(JsonSerializer.Serialize(result).Contains("SECRET", StringComparison.Ordinal));
     }
 
     [TestMethod]
     public void ConventionalPathCannotBeOverriddenAndDuplicatesAreRefused()
     {
-        var result = DeploymentContract.Validate(["--validate-deployment", "--configuration-path", Path.Combine(Path.GetTempPath(), "application.json"),
-            "--data-protection-root", Path.GetTempPath(), "--environment", "Production"], Identity);
-        CollectionAssert.Contains(result.ErrorCodes, "ConfigurationPathMismatch");
-        result = DeploymentContract.Validate(["--validate-deployment", "--environment", "Production", "--environment", "Staging", "--data-protection-root", "x"], Identity);
-        CollectionAssert.Contains(result.ErrorCodes, "InvalidArguments");
+        var path = Path.Combine(Path.GetTempPath(), "application.json");
+        var result = Validate(["--validate-deployment", "--configuration-path", path, "--environment", "Production"]);
+        Assert.AreEqual("ConfigurationPath.Mismatch", result.Diagnostic);
+        result = Validate(["--validate-deployment", "--configuration-path", path, "--environment", "Production", "--environment", "Staging"]);
+        Assert.AreEqual("InvalidValidationArguments", result.Diagnostic);
     }
 
     [TestMethod]
@@ -76,11 +102,9 @@ public sealed class DeploymentCompatibilityTests
     {
         var root = Path.Combine(Path.GetTempPath(), "ssrs-readonly-preflight-" + Guid.NewGuid().ToString("N"));
         var path = Path.Combine(root, "Config", "application.json");
-        var keys = Path.Combine(root, "Keys");
-        var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", path,
-            "--data-protection-root", keys, "--environment", "Production"], Identity, path);
+        var result = ValidateFile(path);
         Assert.IsFalse(result.Valid);
-        CollectionAssert.Contains(result.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+        Assert.AreEqual("ConfigurationFile.Missing", result.Diagnostic);
         Assert.IsFalse(Directory.Exists(root), "Deployment validation must leave a missing ProgramData fixture absent.");
     }
 
@@ -91,7 +115,7 @@ public sealed class DeploymentCompatibilityTests
         var start = new System.Diagnostics.ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
         var buildConfiguration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         foreach (var argument in new[] { Path.Combine(repository, $"src/SsrsPortal/bin/{buildConfiguration}/net10.0/SsrsPortal.dll"),
-            "--validate-deployment", "--configuration-path", "SECRET_SENTINEL", "--data-protection-root", "SECRET_SENTINEL", "--environment", "Production" })
+            "--validate-deployment", "--configuration-path", "SECRET_SENTINEL", "--environment", "Production" })
         { start.ArgumentList.Add(argument); }
         start.Environment["SsrsPortal__TestConfigurationFile"] = "SECRET_SENTINEL";
         start.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:1";
@@ -115,7 +139,6 @@ public sealed class DeploymentCompatibilityTests
     [DataRow("{\"Portal\":{\"ReportServer\":42}}")]
     [DataRow("{\"Portal\":{\"Diagnostics\":null}}")]
     [DataRow("{\"Unused\":[[{\"Key\":\"one\",\"key\":\"two\"}]]}")]
-    [DataRow("{\"Deployment:ConfigurationRevision\":\"SECRET_SENTINEL\"}")]
     public void SharedLoaderRejectsInvalidStructureWithoutEchoingInput(string json)
     {
         using var file = new TestConfigurationFile();
@@ -134,94 +157,148 @@ public sealed class DeploymentCompatibilityTests
     {
         using var file = new TestConfigurationFile();
         File.WriteAllText(file.Path, "{\"AllowedHosts\":" + value + "}");
-        var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", file.Path,
-            "--data-protection-root", Path.Combine(Path.GetTempPath(), "unused-key-root"), "--environment", "Production"], Identity, file.Path);
+        var result = ValidateFile(file.Path);
         Assert.IsFalse(result.Valid);
-        CollectionAssert.Contains(result.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
-        Assert.IsLessThan(8192, JsonSerializer.Serialize(result, DeploymentContract.Json).Length);
+        Assert.AreEqual("AllowedHosts.Invalid", result.Diagnostic);
     }
 
     [TestMethod]
     [DoNotParallelize]
     public void ValidatorAndNormalStartupRejectAmbientBootstrapConflictsBeforeReadingTheSuccessFixture()
     {
-        if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("A usable Windows DPAPI fixture is required."); }
-        var root = Path.Combine(Path.GetTempPath(), "ssrs-ambient-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        using var config = Config(root);
-        try
+        using var config = Config();
+        Assert.IsTrue(ValidateFile(config.Path).Valid, "The success fixture must pass before introducing ambient conflicts.");
+        var conflicts = new Dictionary<string, string>
         {
-            using (var provider = KeyProvider(root))
-            { _ = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector("fixture").Protect("fixture-cookie"); }
-            var arguments = new[] { "--validate-deployment", "--configuration-path", config.Path,
-                "--data-protection-root", root, "--environment", "Production" };
-            Assert.IsTrue(DeploymentContract.ValidateCore(arguments, Identity, config.Path).Valid,
-                "The conventional success fixture must pass before ambient conflicts are introduced.");
-
-            var conflicts = new Dictionary<string, string>
+            ["SsrsPortal__TestConfigurationFile"] = config.Path,
+            ["SsrsPortal__TestConfigurationFile__Nested"] = "sentinel",
+            ["Entra__GroupId"] = "sentinel",
+            ["Entra__GroupId__0"] = "sentinel",
+            ["Entra__TenantId"] = "sentinel",
+            ["Entra:TenantId"] = "sentinel",
+            ["Portal__ApprovedReports__0"] = "sentinel",
+            ["ASPNETCORE_SsrsPortal__TestConfigurationFile"] = config.Path,
+            ["DOTNET_SsrsPortal__TestConfigurationFile__Nested"] = "sentinel",
+            ["ASPNETCORE_Entra__GroupId"] = "sentinel",
+            ["DOTNET_Entra__TenantId__0"] = "sentinel"
+        };
+        foreach (var conflict in conflicts)
+        {
+            Environment.SetEnvironmentVariable(conflict.Key, conflict.Value);
+            try
             {
-                ["SsrsPortal__TestConfigurationFile"] = config.Path,
-                ["SsrsPortal__TestConfigurationFile__Nested"] = "sentinel",
-                ["Entra__GroupId"] = "sentinel",
-                ["Entra__GroupId__0"] = "sentinel",
-                ["Entra__TenantId"] = "sentinel",
-                ["Entra:TenantId"] = "sentinel",
-                ["Portal__ApprovedReports__0"] = "sentinel",
-                ["ASPNETCORE_SsrsPortal__TestConfigurationFile"] = config.Path,
-                ["DOTNET_SsrsPortal__TestConfigurationFile__Nested"] = "sentinel",
-                ["ASPNETCORE_Entra__GroupId"] = "sentinel",
-                ["DOTNET_Entra__TenantId__0"] = "sentinel"
-            };
-            foreach (var conflict in conflicts)
-            {
-                Environment.SetEnvironmentVariable(conflict.Key, conflict.Value);
-                try
-                {
-                    var result = DeploymentContract.ValidateCore(arguments, Identity, config.Path);
-                    Assert.IsFalse(result.Valid, conflict.Key);
-                    CollectionAssert.Contains(result.ErrorCodes, "AmbiguousConfigurationSource", conflict.Key);
+                var result = ValidateFile(config.Path);
+                Assert.IsFalse(result.Valid, conflict.Key);
+                Assert.AreEqual("ConfigurationSource.Ambiguous", result.Diagnostic, conflict.Key);
 
-                    var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production", Args = [] });
-                    try { Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.AddTo(builder)); }
-                    finally { ((IDisposable)builder.Configuration).Dispose(); }
-                }
-                finally { Environment.SetEnvironmentVariable(conflict.Key, null); }
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production", Args = [] });
+                try { Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.AddTo(builder)); }
+                finally { ((IDisposable)builder.Configuration).Dispose(); }
             }
+            finally { Environment.SetEnvironmentVariable(conflict.Key, null); }
         }
-        finally { Directory.Delete(root, true); }
     }
 
     [TestMethod]
-    public void SharedOptionsValidateRevisionCompatibilitySubscriptionsAndDevelopmentIsolationWithoutServices()
+    public void ExistingConfigurationUsesConventionalKeysAndAcceptsRetiredSettings()
     {
-        using var file = Config(Path.GetTempPath());
-        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
-        { Assert.AreEqual("test-001", ApplicationConfiguration.Read(configuration, false).Deployment.ConfigurationRevision); }
-        file.Document["Deployment"]!["ConfigurationRevision"] = "test-002"; file.Save();
-        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
-        { Assert.AreEqual("test-002", ApplicationConfiguration.Read(configuration, false).Deployment.ConfigurationRevision); }
-        foreach (var edit in new Action[]
+        using var file = Config();
+        var conventionalKeys = Path.Combine(ProgramDataPath.Paths.ApplicationDataDirectory, "Keys");
+        var explicitKeys = Path.Combine(Path.GetTempPath(), "existing-keys");
+        file.Document["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "REPLACE_ME" };
+        foreach (var (settings, expected) in new (JsonObject? Settings, string Expected)[]
         {
-            () => file.Document["Deployment"]!["ConfigurationRevision"] = "SECRET bad revision",
-            () => file.Document["DataProtection"]!["KeyStoreCompatibilityId"] = "wrong",
-            () => file.Document["Portal"]!["UseMock"] = true,
-            () => { file.Document["Subscriptions"] = new JsonObject { ["Enabled"] = true, ["ConnectionString"] = "SECRET_SENTINEL" }; }
+            (null, conventionalKeys),
+            (new JsonObject(), conventionalKeys),
+            (new JsonObject { ["KeyStoreCompatibilityId"] = "REPLACE_ME" }, conventionalKeys),
+            (new JsonObject { ["KeyRingPath"] = explicitKeys }, explicitKeys),
+            (new JsonObject { ["keyringpath"] = explicitKeys, ["keystorecompatibilityid"] = "REPLACE_ME" }, explicitKeys)
         })
         {
-            using var valid = Config(Path.GetTempPath());
-            var before = file.Document.DeepClone();
-            edit(); file.Save();
+            if (settings is not null) { file.Document["DataProtection"] = settings; }
+            file.Save();
+            var result = ValidateFile(file.Path);
+            Assert.IsTrue(result.Valid, result.Diagnostic);
             using var configuration = ExternalConfigurationLoader.Load(file.Path);
-            var error = Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(configuration, false));
-            Assert.IsFalse(error.ToString().Contains("SECRET", StringComparison.Ordinal));
-            file.Document.Clear(); foreach (var entry in before.AsObject()) { file.Document[entry.Key] = entry.Value?.DeepClone(); }
+            Assert.AreEqual(expected, ApplicationConfiguration.Read(configuration, development: false).Keys.KeyRingPath);
         }
+    }
+
+    [TestMethod]
+    [DataRow("KeyRingDirectory", false)]
+    [DataRow("SECRET_FIELD_SENTINEL", true)]
+    public void ValidatorAndStartupRejectUnknownDataProtectionSettings(string name, bool explicitPath)
+    {
+        using var file = Config(explicitPath ? Path.Combine(Path.GetTempPath(), "existing-keys") : null);
+        file.Document["DataProtection"] ??= new JsonObject();
+        file.Document["DataProtection"]![name] = "SECRET_VALUE_SENTINEL";
+        file.Save();
+        var result = ValidateFile(file.Path);
+        Assert.IsFalse(result.Valid);
+        Assert.AreEqual("DataProtection.UnknownSetting", result.Diagnostic);
+        var failure = Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.Load(file.Path));
+        Assert.AreEqual(result.Diagnostic, ConfigurationDiagnostics.Code(failure));
+        StringAssert.Contains(failure.Message, "Use KeyRingPath");
+        Assert.IsFalse(failure.ToString().Contains("SECRET_", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("false")]
+    [DataRow("42")]
+    [DataRow("{}")]
+    [DataRow("[]")]
+    public void ValidatorAndStartupRejectNonStringKeyRingPaths(string json)
+    {
+        using var file = Config();
+        file.Document["DataProtection"] = new JsonObject { ["KeyRingPath"] = JsonNode.Parse(json) };
+        file.Save();
+        var result = ValidateFile(file.Path);
+        Assert.IsFalse(result.Valid);
+        Assert.AreEqual("ConfigurationFile.Invalid", result.Diagnostic);
+        Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.Load(file.Path));
+    }
+
+    [TestMethod]
+    [DataRow("Application/", true, true)]
+    [DataRow("Application/Keys", true, true)]
+    [DataRow(".", true, true)]
+    [DataRow("Application/./Keys/../Keys", true, true)]
+    [DataRow("aPPlication/Keys", true, false)]
+    [DataRow("Application-Keys", false, false)]
+    public void ValidatorChecksKeyPathAgainstTheManagedApplication(string relativePath, bool windowsOverlap, bool unixOverlap)
+    {
+        var keyPath = Path.Combine(ProgramDataPath.Paths.ApplicationDataDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        using var file = Config(keyPath);
+        var result = ValidateFile(file.Path);
+        var overlaps = OperatingSystem.IsWindows() ? windowsOverlap : unixOverlap;
+        Assert.AreEqual(!overlaps, result.Valid);
+        Assert.AreEqual(overlaps ? "DataProtection.KeyRingPath.OverlapsApplication" : null, result.Diagnostic);
+    }
+
+    [TestMethod]
+    public void ValidatorAndStartupConfigurationRejectBrowserDiagnosticsInProduction()
+    {
+        using var file = Config();
+        file.Document["Portal"]!["Diagnostics"] = new JsonObject { ["ShowDetailsInBrowser"] = true };
+        file.Save();
+        var invalid = ValidateFile(file.Path);
+        Assert.IsFalse(invalid.Valid);
+        Assert.AreEqual("Portal.Diagnostics.ShowDetailsInBrowser.MustBeFalse", invalid.Diagnostic);
+        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
+        {
+            var failure = Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(configuration, development: false));
+            StringAssert.Contains(failure.Message, "Portal:Diagnostics:ShowDetailsInBrowser");
+        }
+        file.Document["Portal"]!["Diagnostics"]!["ShowDetailsInBrowser"] = false;
+        file.Save();
+        Assert.IsTrue(ValidateFile(file.Path).Valid);
     }
 
     [TestMethod]
     public void DisabledOptionalMonitorAndSubscriptionNullStringsRetainPureValidationSemantics()
     {
-        using var file = Config(Path.GetTempPath());
+        using var file = Config();
         file.Document["Portal"]!["UseMock"] = true;
         file.Document["Portal"]!["TestAuth"] = true;
         file.Document["Entra"]!["ClientSecret"] = null;
@@ -249,7 +326,6 @@ public sealed class DeploymentCompatibilityTests
     [TestMethod]
     public void ValidatorPreservesPriorBinderSemanticsForOptionalSubsystemSections()
     {
-        if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("Production validation requires the Windows persistent-key contract."); }
         var fixtures = new (string Section, string Json)[]
         {
             ("CatalogMonitor", "{\"Enabled\":null}"),
@@ -260,96 +336,65 @@ public sealed class DeploymentCompatibilityTests
         };
         foreach (var fixture in fixtures)
         {
-            var root = Path.Combine(Path.GetTempPath(), "ssrs-optional-binder-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            try
-            {
-                using var file = Config(root);
-                file.Document[fixture.Section] = JsonNode.Parse(fixture.Json);
-                file.Save();
-                using (var provider = KeyProvider(root))
-                { _ = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector("fixture").Protect("fixture-cookie"); }
-
-                using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
-                var prior = ApplicationConfiguration.Read(priorConfiguration, development: false);
-                using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
-                var current = ApplicationConfiguration.Read(currentConfiguration, development: false);
-                Assert.AreEqual(prior.Monitor.Enabled, current.Monitor.Enabled, fixture.Json);
-                Assert.AreEqual(prior.Monitor.IntervalSeconds, current.Monitor.IntervalSeconds, fixture.Json);
-                Assert.AreEqual(prior.Monitor.CommandTimeoutSeconds, current.Monitor.CommandTimeoutSeconds, fixture.Json);
-                Assert.AreEqual(prior.Monitor.ConnectionString, current.Monitor.ConnectionString, fixture.Json);
-                Assert.AreEqual(prior.Subscriptions.Enabled, current.Subscriptions.Enabled, fixture.Json);
-                Assert.AreEqual(prior.Subscriptions.Workers, current.Subscriptions.Workers, fixture.Json);
-                Assert.AreEqual(prior.Subscriptions.PostmarkServerToken, current.Subscriptions.PostmarkServerToken, fixture.Json);
-
-                var arguments = new[] { "--validate-deployment", "--configuration-path", file.Path,
-                    "--data-protection-root", root, "--environment", "Production" };
-                Assert.IsTrue(DeploymentContract.ValidateCore(arguments, Identity, file.Path).Valid, fixture.Json);
-            }
-            finally { Directory.Delete(root, true); }
+            using var file = Config();
+            file.Document[fixture.Section] = JsonNode.Parse(fixture.Json);
+            file.Save();
+            using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
+            var prior = ApplicationConfiguration.Read(priorConfiguration, development: false);
+            using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
+            var current = ApplicationConfiguration.Read(currentConfiguration, development: false);
+            Assert.AreEqual(prior.Monitor.Enabled, current.Monitor.Enabled, fixture.Json);
+            Assert.AreEqual(prior.Monitor.IntervalSeconds, current.Monitor.IntervalSeconds, fixture.Json);
+            Assert.AreEqual(prior.Monitor.CommandTimeoutSeconds, current.Monitor.CommandTimeoutSeconds, fixture.Json);
+            Assert.AreEqual(prior.Monitor.ConnectionString, current.Monitor.ConnectionString, fixture.Json);
+            Assert.AreEqual(prior.Subscriptions.Enabled, current.Subscriptions.Enabled, fixture.Json);
+            Assert.AreEqual(prior.Subscriptions.Workers, current.Subscriptions.Workers, fixture.Json);
+            Assert.AreEqual(prior.Subscriptions.PostmarkServerToken, current.Subscriptions.PostmarkServerToken, fixture.Json);
+            Assert.IsTrue(ValidateFile(file.Path).Valid, fixture.Json);
         }
 
-        foreach (var fixture in new (string Section, string Json)[]
+        foreach (var fixture in new (string Section, string Json, string Diagnostic)[]
         {
-            ("CatalogMonitor", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}"),
-            ("Subscriptions", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}"),
-            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":16000}"),
-            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":null}")
+            ("CatalogMonitor", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}", "CatalogMonitor.Invalid"),
+            ("Subscriptions", "{\"Enabled\":true,\"ConnectionString\":\"invalid\"}", "Subscriptions.Invalid"),
+            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":16000}", "Subscriptions.MaxLinkCharacters.Remove"),
+            ("Subscriptions", "{\"Enabled\":false,\"MaxLinkCharacters\":null}", "Subscriptions.MaxLinkCharacters.Remove")
         })
         {
-            var root = Path.Combine(Path.GetTempPath(), "ssrs-invalid-optional-binder-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            try
-            {
-                using var file = Config(root);
-                file.Document[fixture.Section] = JsonNode.Parse(fixture.Json);
-                file.Save();
-                using (var provider = KeyProvider(root))
-                { _ = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector("fixture").Protect("fixture-cookie"); }
-                using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
-                Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(priorConfiguration, development: false));
-                using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
-                Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(currentConfiguration, development: false));
-                var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", file.Path,
-                    "--data-protection-root", root, "--environment", "Production"], Identity, file.Path);
-                Assert.IsFalse(result.Valid);
-                CollectionAssert.Contains(result.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
-            }
-            finally { Directory.Delete(root, true); }
+            using var file = Config();
+            file.Document[fixture.Section] = JsonNode.Parse(fixture.Json);
+            file.Save();
+            using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
+            Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(priorConfiguration, development: false));
+            using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
+            Assert.Throws<InvalidOperationException>(() => ApplicationConfiguration.Read(currentConfiguration, development: false));
+            var result = ValidateFile(file.Path);
+            Assert.IsFalse(result.Valid);
+            Assert.AreEqual(fixture.Diagnostic, result.Diagnostic);
         }
     }
 
     [TestMethod]
     public void SupportedBomEncodingsPreservePriorBinderAndDeploymentValidationSemanticsWithoutRewrites()
     {
-        if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("Production validation requires the Windows persistent-key contract."); }
-        var root = Path.Combine(Path.GetTempPath(), "ssrs-bom-validation-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        try
+        using var file = Config();
+        var json = File.ReadAllText(file.Path);
+        foreach (var encoding in BomEncodings())
         {
-            using var file = Config(root);
-            using (var provider = KeyProvider(root))
-            { _ = provider.GetRequiredService<IDataProtectionProvider>().CreateProtector("fixture").Protect("fixture-cookie"); }
-            var json = File.ReadAllText(file.Path);
-            foreach (var encoding in BomEncodings())
-            {
-                var encoded = EncodeWithPreamble(json, encoding);
-                File.WriteAllBytes(file.Path, encoded);
-                using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
-                var prior = ApplicationConfiguration.Read(priorConfiguration, development: false);
-                using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
-                var current = ApplicationConfiguration.Read(currentConfiguration, development: false);
-                Assert.AreEqual(prior.Portal.ReportServer, current.Portal.ReportServer, encoding.WebName);
-                Assert.AreEqual(prior.Entra.ClientId, current.Entra.ClientId, encoding.WebName);
-                Assert.AreEqual(prior.Monitor.IntervalSeconds, current.Monitor.IntervalSeconds, encoding.WebName);
-                Assert.AreEqual(prior.Subscriptions.Workers, current.Subscriptions.Workers, encoding.WebName);
-                var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", file.Path,
-                    "--data-protection-root", root, "--environment", "Production"], Identity, file.Path);
-                Assert.IsTrue(result.Valid, string.Join(',', result.ErrorCodes));
-                CollectionAssert.AreEqual(encoded, File.ReadAllBytes(file.Path));
-            }
+            var encoded = EncodeWithPreamble(json, encoding);
+            File.WriteAllBytes(file.Path, encoded);
+            using var priorConfiguration = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(file.Path, optional: false, reloadOnChange: false).Build();
+            var prior = ApplicationConfiguration.Read(priorConfiguration, development: false);
+            using var currentConfiguration = ExternalConfigurationLoader.Load(file.Path);
+            var current = ApplicationConfiguration.Read(currentConfiguration, development: false);
+            Assert.AreEqual(prior.Portal.ReportServer, current.Portal.ReportServer, encoding.WebName);
+            Assert.AreEqual(prior.Entra.ClientId, current.Entra.ClientId, encoding.WebName);
+            Assert.AreEqual(prior.Monitor.IntervalSeconds, current.Monitor.IntervalSeconds, encoding.WebName);
+            Assert.AreEqual(prior.Subscriptions.Workers, current.Subscriptions.Workers, encoding.WebName);
+            var result = ValidateFile(file.Path);
+            Assert.IsTrue(result.Valid, result.Diagnostic);
+            CollectionAssert.AreEqual(encoded, File.ReadAllBytes(file.Path));
         }
-        finally { Directory.Delete(root, true); }
     }
 
     [TestMethod]
@@ -357,18 +402,16 @@ public sealed class DeploymentCompatibilityTests
     {
         foreach (var failureKind in new[] { "utf8-truncated", "utf8-invalid", "utf16le-surrogate", "utf16be-surrogate", "utf32le-truncated", "utf32be-invalid-scalar" })
         {
-            using var file = Config(Path.Combine(Path.GetTempPath(), "unused-encoding-key-root"));
+            using var file = Config();
             var bytes = MalformedEncoding(failureKind);
             File.WriteAllBytes(file.Path, bytes);
             var before = File.ReadAllBytes(file.Path);
             var error = Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.Load(file.Path));
             Assert.IsFalse(error.ToString().Contains("SECRET_ENCODING_SENTINEL", StringComparison.Ordinal));
 
-            var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", file.Path,
-                "--data-protection-root", Path.Combine(Path.GetTempPath(), "unused-encoding-key-root"), "--environment", "Production"], Identity, file.Path);
+            var result = ValidateFile(file.Path);
             Assert.IsFalse(result.Valid, failureKind);
-            CollectionAssert.Contains(result.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
-            Assert.IsFalse(JsonSerializer.Serialize(result, DeploymentContract.Json).Contains("SECRET_ENCODING_SENTINEL", StringComparison.Ordinal));
+            Assert.AreEqual("ConfigurationFile.Invalid", result.Diagnostic);
             CollectionAssert.AreEqual(before, File.ReadAllBytes(file.Path));
         }
     }
@@ -388,14 +431,16 @@ public sealed class DeploymentCompatibilityTests
     }
 
     [TestMethod]
-    public async Task StartedReadinessWritesExactSuccessfulHttpContract()
+    [DataRow("Production")]
+    [DataRow("Staging")]
+    public async Task StartedReadinessWritesExactSuccessfulHttpContract(string environment)
     {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production", Args = [] });
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, Args = [] });
         builder.WebHost.UseTestServer();
         var state = new DeploymentReadinessGate();
         var identity = ClcApplicationIdentity.ReadFromAssembly(Identity, "ssrs-web");
         await using var app = builder.Build();
-        app.UseClcDeploymentReadiness(identity, "Production", () => "test-001", state);
+        app.UseClcDeploymentReadiness(identity, app.Environment.EnvironmentName, state);
         state.MarkReady();
         await app.StartAsync();
         using var client = app.GetTestClient();
@@ -405,9 +450,14 @@ public sealed class DeploymentCompatibilityTests
         Assert.IsTrue(response.Headers.CacheControl?.NoStore);
         Assert.IsFalse(response.Headers.Contains("Set-Cookie"));
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        CollectionAssert.AreEquivalent(new[] { "readinessContractVersion", "status", "applicationId", "releaseId", "sourceCommit", "runtimeEnvironment", "configurationRevision" },
+        CollectionAssert.AreEquivalent(new[] { "readinessContractVersion", "status", "applicationId", "releaseId", "sourceCommit", "runtimeEnvironment" },
             document.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.AreEqual(2, document.RootElement.GetProperty("readinessContractVersion").GetInt32());
+        Assert.AreEqual("ready", document.RootElement.GetProperty("status").GetString());
+        Assert.AreEqual("ssrs-web", document.RootElement.GetProperty("applicationId").GetString());
         Assert.AreEqual("ssrs-web-test-001", document.RootElement.GetProperty("releaseId").GetString());
+        Assert.AreEqual(identity.SourceCommit, document.RootElement.GetProperty("sourceCommit").GetString());
+        Assert.AreEqual(environment, document.RootElement.GetProperty("runtimeEnvironment").GetString());
         await app.StopAsync();
     }
 
@@ -418,7 +468,7 @@ public sealed class DeploymentCompatibilityTests
         var lifetime = new TestHostApplicationLifetime();
         using var services = new ServiceCollection().AddSingleton<IHostApplicationLifetime>(lifetime).BuildServiceProvider();
         var builder = new ApplicationBuilder(services);
-        builder.UseClcDeploymentReadiness(ClcApplicationIdentity.ReadFromAssembly(Identity, "ssrs-web"), "Production", () => "test-001", gate);
+        builder.UseClcDeploymentReadiness(ClcApplicationIdentity.ReadFromAssembly(Identity, "ssrs-web"), "Production", gate);
         var pipeline = builder.Build();
 
         var beforeChecks = await ReadinessResponse(pipeline, services);
@@ -434,6 +484,14 @@ public sealed class DeploymentCompatibilityTests
         var started = await ReadinessResponse(pipeline, services);
         Assert.AreEqual(StatusCodes.Status200OK, started.StatusCode);
         Assert.IsTrue(started.NoStore);
+
+        var wrongIdentity = new ApplicationBuilder(services);
+        wrongIdentity.UseClcDeploymentReadiness(ClcApplicationIdentity.ReadFromAssembly(typeof(Program).Assembly, "ssrs-web"), "Production", gate);
+        Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, (await ReadinessResponse(wrongIdentity.Build(), services)).StatusCode);
+
+        var wrongEnvironment = new ApplicationBuilder(services);
+        wrongEnvironment.UseClcDeploymentReadiness(ClcApplicationIdentity.ReadFromAssembly(Identity, "ssrs-web"), "Development", gate);
+        Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, (await ReadinessResponse(wrongEnvironment.Build(), services)).StatusCode);
 
         lifetime.StopApplication();
         var stopping = await ReadinessResponse(pipeline, services);
@@ -681,11 +739,7 @@ public sealed class DeploymentCompatibilityTests
             document.Save(keyPath);
             var afterMutation = Snapshot(root);
 
-            string[] arguments = ["--validate-deployment", "--configuration-path", config.Path,
-                "--data-protection-root", root, "--environment", "Production"];
-            var validation = DeploymentContract.ValidateCore(arguments, Identity, config.Path);
-            Assert.IsFalse(validation.Valid);
-            CollectionAssert.Contains(validation.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+            Assert.IsTrue(ValidateFile(config.Path).Valid);
             AssertSnapshot(afterMutation, root);
 
             using var runtime = KeyProvider(root);
@@ -775,7 +829,7 @@ public sealed class DeploymentCompatibilityTests
     }
 
     [TestMethod]
-    public void WindowsValidationReadsUnusableCiphertextAsMetadataOnlyButRuntimeRejectsItBeforeProtect()
+    public void WindowsValidatorLeavesUnusableKeysForRuntimeChecks()
     {
         if (!OperatingSystem.IsWindows()) { Assert.Inconclusive("Windows DPAPI runtime check required."); }
         var root = Path.Combine(Path.GetTempPath(), "ssrs-unusable-ciphertext-" + Guid.NewGuid().ToString("N"));
@@ -792,9 +846,7 @@ public sealed class DeploymentCompatibilityTests
             keyDocument.Save(keyPath);
             var before = Snapshot(root);
 
-            var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", config.Path,
-                "--data-protection-root", root, "--environment", "Production"], Identity, config.Path);
-            Assert.IsTrue(result.Valid, "Validate-only is metadata-only and must not decrypt under the deployment identity.");
+            Assert.IsTrue(ValidateFile(config.Path).Valid, "The validator leaves retained keys to the runtime identity.");
             AssertSnapshot(before, root);
 
             using var runtime = KeyProvider(root);
@@ -903,11 +955,8 @@ public sealed class DeploymentCompatibilityTests
             { PersistentKeys.VerifyUsable(first, root, AppContext.BaseDirectory); cookie = first.GetRequiredService<IDataProtectionProvider>().CreateProtector("cookie-test").Protect("secret-cookie"); }
             var before = Directory.GetFiles(root).ToDictionary(p => p, File.ReadAllBytes);
             using var config = Config(root);
-            Assert.AreEqual("test-001", DeploymentContract.ValidateConfiguration(config.Path, root, AppContext.BaseDirectory));
-            var result = DeploymentContract.ValidateCore(["--validate-deployment", "--configuration-path", config.Path,
-                "--data-protection-root", root, "--environment", "Production"], Identity, config.Path);
+            var result = ValidateFile(config.Path);
             Assert.IsTrue(result.Valid);
-            Assert.AreEqual("test-001", result.ConfigurationRevision);
             CollectionAssert.AreEquivalent(before.Keys.ToArray(), Directory.GetFiles(root));
             foreach (var file in before) { CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key)); }
             using (var second = Provider())

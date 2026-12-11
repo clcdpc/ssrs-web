@@ -16,7 +16,6 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SsrsPortal.Configuration;
-using ValidationResponse = Clc.Deployment.AspNetCore.DeploymentValidationResponse;
 
 namespace SsrsPortal.SubscriptionTests;
 
@@ -73,7 +72,6 @@ public sealed class ProgramDeploymentIntegrationTests
         Assert.AreEqual("clc-ssrs-web", ReleaseTarget.DirectoryName(CreateIdentityAssembly("ssrs-web", tag.Replace('.', '-'), SyntheticReleaseSourceCommit, "Release", tag, target)));
         Assert.AreEqual("clc-ssrs-web", Program.ApplicationDirectoryName);
         Assert.AreEqual("clc-ssrs-web", PersistentKeyOptions.ApplicationName);
-        Assert.AreEqual("ssrs-web-dpapi-user-v1", PersistentKeyOptions.CompatibilityId);
     }
 
     [TestMethod]
@@ -229,9 +227,9 @@ public sealed class ProgramDeploymentIntegrationTests
             Assert.IsFalse(Directory.Exists(configDirectory), "Path discovery must not bootstrap configuration.");
             Assert.IsFalse(Directory.Exists(logDirectory), "Path discovery must not initialize logging.");
 
-            var missingValidation = await RunValidator(publish, configPath, keyDirectory);
+            var missingValidation = await RunValidator(publish, configPath);
             Assert.IsFalse(missingValidation.Valid, "Read-only preflight must reject missing configuration.");
-            CollectionAssert.Contains(missingValidation.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+            Assert.AreEqual("ConfigurationFile.Missing", missingValidation.Diagnostic);
             Assert.IsFalse(Directory.Exists(configDirectory), "Read-only preflight must not bootstrap configuration.");
             Assert.IsFalse(Directory.Exists(keyDirectory), "Read-only preflight must not create keys.");
 
@@ -263,40 +261,49 @@ public sealed class ProgramDeploymentIntegrationTests
             StringAssert.Contains(placeholders.StandardError, "Application startup or hosting failed");
             Assert.IsFalse(Directory.Exists(logDirectory), "Failures before configured logging must remain stderr-only without replay files.");
 
-            Directory.CreateDirectory(keyDirectory);
-            var configuration = AcceptanceConfiguration(keyDirectory);
+            var configuration = AcceptanceConfiguration();
             var configurationText = configuration.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             var configurationBytes = Encoding.UTF8.GetBytes(configurationText);
             File.WriteAllText(configPath, configurationText);
             LocalFileSystemPolicy.RequireLocalPhysicalPath(configPath, "Synthetic conventional configuration");
-            LocalFileSystemPolicy.RequireLocalPhysicalPath(keyDirectory, "Synthetic persistent key ring");
-
-            var directValidation = InvokePublishedValidation(Path.Combine(publish, "SsrsPortal.dll"), configPath, keyDirectory);
-            Assert.IsTrue(directValidation.Valid, "Published in-process validation errors: " + string.Join(',', directValidation.ErrorCodes));
-            Assert.IsTrue(directValidation.RunValid, "Published Run returned: " + directValidation.RunReleaseId);
+            var directValidation = InvokePublishedValidation(Path.Combine(publish, "SsrsPortal.dll"), configPath);
+            Assert.IsTrue(directValidation.Valid, directValidation.Diagnostic);
             var toolkitEnvironmentValidation = InToolkitMinimalEnvironment(() =>
-                InvokePublishedValidation(Path.Combine(publish, "SsrsPortal.dll"), configPath, keyDirectory));
-            Assert.IsTrue(toolkitEnvironmentValidation.Valid, "Minimal-environment direct validation errors: " + string.Join(',', toolkitEnvironmentValidation.ErrorCodes));
-            Assert.IsTrue(toolkitEnvironmentValidation.RunValid, "Minimal-environment Run returned: " + toolkitEnvironmentValidation.RunReleaseId);
+                InvokePublishedValidation(Path.Combine(publish, "SsrsPortal.dll"), configPath));
+            Assert.IsTrue(toolkitEnvironmentValidation.Valid, toolkitEnvironmentValidation.Diagnostic);
 
+            var success = await RunValidator(publish, configPath);
+            Assert.IsTrue(success.Valid, success.Diagnostic);
+
+            var keyConfiguration = configuration.DeepClone().AsObject();
+            var keySettings = new JsonObject { ["KeyRingDirectory"] = keyDirectory };
+            keyConfiguration["DataProtection"] = keySettings;
+            File.WriteAllText(configPath, keyConfiguration.ToJsonString());
+            var unknownKeySetting = await RunValidator(publish, configPath);
+            Assert.AreEqual("DataProtection.UnknownSetting", unknownKeySetting.Diagnostic);
+            var unknownKeyStartup = await RunPublishedArguments(publish, []);
+            Assert.AreNotEqual(0, unknownKeyStartup.ExitCode);
+            StringAssert.Contains(unknownKeyStartup.StandardError, "Remove unrecognized settings from DataProtection");
+
+            keySettings.Remove("KeyRingDirectory");
+            var managedApplication = Path.Combine(root!, "Application");
+            keySettings["KeyRingPath"] = Path.Combine(managedApplication, "Keys");
+            var overlappingConfiguration = Encoding.UTF8.GetBytes(keyConfiguration.ToJsonString());
+            File.WriteAllBytes(configPath, overlappingConfiguration);
+            var overlap = await RunValidator(publish, configPath);
+            Assert.AreEqual("DataProtection.KeyRingPath.OverlapsApplication", overlap.Diagnostic);
+            CollectionAssert.AreEqual(overlappingConfiguration, File.ReadAllBytes(configPath));
+            Assert.IsFalse(Directory.Exists(managedApplication), "Staged validation must leave the installed application path untouched.");
+            File.WriteAllBytes(configPath, configurationBytes);
+            Assert.IsFalse(Directory.Exists(keyDirectory), "Configuration validation must not create or require a key directory.");
+            Directory.CreateDirectory(keyDirectory);
+            LocalFileSystemPolicy.RequireLocalPhysicalPath(keyDirectory, "Synthetic persistent key ring");
             var emptyKeys = FileInventory(keyDirectory);
-            var success = await RunValidator(publish, configPath, keyDirectory);
-            AssertValidation(success, valid: true, releaseId, sourceCommit, "integration-001");
 
-            // Keep legacy path probes inside the owned fixture. Validation must reject them before any file access.
+            // Validation must reject a nonconventional configuration path before any file access.
             var legacyRoot = Path.Combine(artifacts, "clc-" + targetId);
-            var legacyConfig = await RunValidator(publish, Path.Combine(legacyRoot, "Config", "application.json"), keyDirectory);
-            CollectionAssert.Contains(legacyConfig.ErrorCodes, "ConfigurationPathMismatch");
-            var legacyKeyDirectory = Path.Combine(legacyRoot, "Keys");
-            Directory.CreateDirectory(legacyKeyDirectory);
-            try
-            {
-                File.WriteAllText(configPath, AcceptanceConfiguration(legacyKeyDirectory).ToJsonString());
-                var legacyKeys = await RunValidator(publish, configPath, legacyKeyDirectory);
-                CollectionAssert.Contains(legacyKeys.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
-            }
-            finally { File.WriteAllBytes(configPath, configurationBytes); }
-            Assert.AreEqual(0, Directory.GetFileSystemEntries(legacyKeyDirectory).Length);
+            var legacyConfig = await RunValidator(publish, Path.Combine(legacyRoot, "Config", "application.json"));
+            Assert.AreEqual("ConfigurationPath.Mismatch", legacyConfig.Diagnostic);
             AssertInventory(emptyKeys, keyDirectory);
             Assert.IsFalse(Directory.Exists(logDirectory), "Validate-only must not initialize file logging.");
 
@@ -304,17 +311,17 @@ public sealed class ProgramDeploymentIntegrationTests
             {
                 var encoded = EncodeWithPreamble(configurationText, encoding);
                 File.WriteAllBytes(configPath, encoded);
-                var bomValidation = await RunValidator(publish, configPath, keyDirectory);
-                AssertValidation(bomValidation, valid: true, releaseId, sourceCommit, "integration-001");
+                var bomValidation = await RunValidator(publish, configPath);
+                Assert.IsTrue(bomValidation.Valid, bomValidation.Diagnostic);
                 CollectionAssert.AreEqual(encoded, File.ReadAllBytes(configPath), encoding.WebName + " validation must leave source bytes unchanged.");
                 AssertInventory(emptyKeys, keyDirectory);
                 Assert.IsFalse(Directory.Exists(logDirectory), "Validate-only encoding detection must not initialize logging.");
             }
             var malformedUtf8 = EncodeWithPreamble(configurationText, new UTF8Encoding(true, true)).Append((byte)0xff).ToArray();
             File.WriteAllBytes(configPath, malformedUtf8);
-            var malformedEncodingValidation = await RunValidator(publish, configPath, keyDirectory);
-            AssertValidation(malformedEncodingValidation, valid: false, releaseId, sourceCommit, "unavailable");
-            CollectionAssert.Contains(malformedEncodingValidation.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+            var malformedEncodingValidation = await RunValidator(publish, configPath);
+            Assert.IsFalse(malformedEncodingValidation.Valid);
+            Assert.AreEqual("ConfigurationFile.Invalid", malformedEncodingValidation.Diagnostic);
             CollectionAssert.AreEqual(malformedUtf8, File.ReadAllBytes(configPath));
             AssertInventory(emptyKeys, keyDirectory);
             Assert.IsFalse(Directory.Exists(logDirectory), "Malformed validate-only encoding must not initialize logging.");
@@ -326,27 +333,26 @@ public sealed class ProgramDeploymentIntegrationTests
                 Assert.AreEqual(1, intentResult.ExitCode);
                 Assert.AreEqual("", intentResult.StandardError);
                 Assert.IsLessThan(8192, Encoding.UTF8.GetByteCount(intentResult.StandardOutput));
-                using var intentJson = JsonDocument.Parse(intentResult.StandardOutput);
-                var intent = JsonSerializer.Deserialize<ValidationResponse>(intentJson.RootElement.GetRawText(), DeploymentContract.Json)!;
+                var intent = ValidatorResponse.Read(intentResult.StandardOutput);
                 Assert.IsFalse(intent.Valid);
-                CollectionAssert.Contains(intent.ErrorCodes, "InvalidArguments");
+                Assert.AreEqual("InvalidValidationArguments", intent.Diagnostic);
             }
             AssertInventory(emptyKeys, keyDirectory);
             Assert.IsFalse(Directory.Exists(logDirectory), "Malformed validation-intent variants must not start the web host.");
 
             var spoofedProgramData = Path.Combine(artifacts, "spoofed-programdata");
-            var spoofedPathValidation = await RunValidator(publish, configPath, keyDirectory, spoofedProgramData);
+            var spoofedPathValidation = await RunValidator(publish, configPath, programDataOverride: spoofedProgramData);
             Assert.IsFalse(spoofedPathValidation.Valid);
-            CollectionAssert.Contains(spoofedPathValidation.ErrorCodes, "InvalidDeploymentInput");
+            Assert.AreEqual("ConfigurationPath.Unavailable", spoofedPathValidation.Diagnostic);
             Assert.IsFalse(Directory.Exists(spoofedProgramData), "ProgramData environment values cannot redirect the conventional path.");
             AssertInventory(emptyKeys, keyDirectory);
 
             var systemDriveRoot = Path.GetPathRoot(Environment.SystemDirectory);
             Assert.IsTrue(systemDriveRoot is { Length: >= 2 } && char.IsAsciiLetter(systemDriveRoot[0]) && systemDriveRoot[1] == ':');
             var spoofedSystemDrive = string.Equals(systemDriveRoot[..2], "Z:", StringComparison.OrdinalIgnoreCase) ? "Y:" : "Z:";
-            var systemDriveValidation = await RunValidator(publish, configPath, keyDirectory, systemDriveOverride: spoofedSystemDrive);
+            var systemDriveValidation = await RunValidator(publish, configPath, systemDriveOverride: spoofedSystemDrive);
             Assert.IsFalse(systemDriveValidation.Valid);
-            CollectionAssert.Contains(systemDriveValidation.ErrorCodes, "InvalidDeploymentInput");
+            Assert.AreEqual("ConfigurationPath.Unavailable", systemDriveValidation.Diagnostic);
             AssertInventory(emptyKeys, keyDirectory);
             Assert.IsFalse(Directory.Exists(logDirectory), "A spoofed SystemDrive cannot redirect configuration validation or logging.");
             var rejectedAddress = ReserveLoopbackAddress();
@@ -365,9 +371,9 @@ public sealed class ProgramDeploymentIntegrationTests
             var invalidConfiguration = configuration.DeepClone().AsObject();
             invalidConfiguration["AllowedHosts"] = false;
             File.WriteAllText(configPath, invalidConfiguration.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            var failure = await RunValidator(publish, configPath, keyDirectory);
-            AssertValidation(failure, valid: false, releaseId, sourceCommit, "unavailable");
-            CollectionAssert.Contains(failure.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+            var failure = await RunValidator(publish, configPath);
+            Assert.IsFalse(failure.Valid);
+            Assert.AreEqual("AllowedHosts.Invalid", failure.Diagnostic);
             AssertInventory(emptyKeys, keyDirectory);
             Assert.IsFalse(Directory.Exists(logDirectory), "Rejected validate-only inputs must not create logs.");
 
@@ -388,20 +394,49 @@ public sealed class ProgramDeploymentIntegrationTests
                 enabledConfiguration["Subscriptions"]!["MessageStream"] = "outbound";
                 File.WriteAllText(configPath, enabledConfiguration.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
-                var enabledValidation = await RunValidator(publish, configPath, keyDirectory);
-                AssertValidation(enabledValidation, valid: true, releaseId, sourceCommit, "integration-001");
+                var enabledValidation = await RunValidator(publish, configPath);
+                Assert.IsTrue(enabledValidation.Valid, enabledValidation.Diagnostic);
                 Assert.IsFalse(sqlSink.Pending(), "Validate-only must not establish SQL connections for enabled options.");
                 AssertInventory(emptyKeys, keyDirectory);
                 Assert.IsFalse(Directory.Exists(logDirectory), "Validate-only with enabled options must not initialize logging.");
             }
 
-            File.WriteAllBytes(configPath, configurationBytes);
+            configuration["Portal"]!["Diagnostics"] = new JsonObject { ["ShowDetailsInBrowser"] = true };
+            File.WriteAllText(configPath, configuration.ToJsonString());
+            var diagnosticFailure = await RunValidator(publish, configPath);
+            Assert.IsFalse(diagnosticFailure.Valid);
+            Assert.AreEqual("Portal.Diagnostics.ShowDetailsInBrowser.MustBeFalse", diagnosticFailure.Diagnostic);
+            var failedStartup = await RunPublishedArguments(publish, ["--environment", "Production", "--urls", ReserveLoopbackAddress()]);
+            Assert.AreNotEqual(0, failedStartup.ExitCode);
+            StringAssert.Contains(failedStartup.StandardError, "Portal:Diagnostics:ShowDetailsInBrowser");
+            AssertInventory(emptyKeys, keyDirectory);
+
+            // The staged location is external to the installed Application, but is this process's actual content root.
+            keySettings["KeyRingPath"] = publish;
+            File.WriteAllText(configPath, keyConfiguration.ToJsonString());
+            var stagedPathValidation = await RunValidator(publish, configPath);
+            Assert.IsTrue(stagedPathValidation.Valid, stagedPathValidation.Diagnostic);
+            var overlappingStartup = await RunPublishedArguments(publish, []);
+            Assert.AreNotEqual(0, overlappingStartup.ExitCode);
+            StringAssert.Contains(overlappingStartup.StandardError, "key directory must be outside application content");
+            AssertInventory(emptyKeys, keyDirectory);
+
+            configuration["Portal"]!["Diagnostics"]!["ShowDetailsInBrowser"] = false;
+            File.WriteAllText(configPath, configuration.ToJsonString());
+            var correctedValidation = await RunValidator(publish, configPath);
+            Assert.IsTrue(correctedValidation.Valid, correctedValidation.Diagnostic);
+            Directory.Delete(keyDirectory);
+            var missingKeyStartup = await RunPublishedArguments(publish, ["--environment", "Production", "--urls", ReserveLoopbackAddress()]);
+            Assert.AreNotEqual(0, missingKeyStartup.ExitCode);
+            Assert.IsFalse(Directory.Exists(keyDirectory), "The runtime requires a provisioned key directory.");
+            Directory.CreateDirectory(keyDirectory);
+
             var address = ReserveLoopbackAddress();
             process = StartPublishedProgram(publish, address);
             using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
             { Timeout = TimeSpan.FromSeconds(2) };
             var readiness = await WaitForReadiness(client, process, address, TimeSpan.FromSeconds(30));
-            AssertReadiness(readiness, success, "integration-001");
+            AssertReadiness(readiness, publishedIdentity);
             Assert.IsTrue(Directory.Exists(logDirectory), "The actual host should initialize its conventional Logs directory.");
             var startupLogs = string.Join('\n', Directory.GetFiles(logDirectory, "ssrs-web-*.log").Select(path =>
             {
@@ -431,8 +466,8 @@ public sealed class ProgramDeploymentIntegrationTests
             AssertInventory(retainedKeys, keyDirectory);
             CollectionAssert.AreEqual(retainedConfiguration, File.ReadAllBytes(configPath));
 
-            var retainedValidation = await RunValidator(publish, configPath, keyDirectory);
-            AssertValidation(retainedValidation, valid: true, releaseId, sourceCommit, "integration-001");
+            var retainedValidation = await RunValidator(publish, configPath);
+            Assert.IsTrue(retainedValidation.Valid, retainedValidation.Diagnostic);
             AssertInventory(retainedKeys, keyDirectory);
 
             var originalKeyFiles = FileInventory(keyDirectory);
@@ -442,9 +477,8 @@ public sealed class ProgramDeploymentIntegrationTests
             var logsBeforeFutureVersion = FileInventory(logDirectory);
             try
             {
-                var futureVersionValidation = await RunValidator(publish, configPath, keyDirectory);
-                AssertValidation(futureVersionValidation, valid: false, releaseId, sourceCommit, "unavailable");
-                CollectionAssert.Contains(futureVersionValidation.ErrorCodes, "ConfigurationOrKeyStoreInvalid");
+                var futureVersionValidation = await RunValidator(publish, configPath);
+                Assert.IsTrue(futureVersionValidation.Valid, "Application startup owns retained-key validation.");
                 AssertInventory(futureVersionKeys, keyDirectory);
                 AssertInventory(logsBeforeFutureVersion, logDirectory);
 
@@ -464,15 +498,21 @@ public sealed class ProgramDeploymentIntegrationTests
             }
             AssertInventory(retainedKeys, keyDirectory);
 
+            configuration["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "REPLACE_ME" };
+            configuration["DataProtection"] = new JsonObject { ["KeyStoreCompatibilityId"] = "REPLACE_ME" };
+            File.WriteAllText(configPath, configuration.ToJsonString());
+            var legacyConfigurationBytes = File.ReadAllBytes(configPath);
+            var legacyValidation = await RunValidator(publish, configPath);
+            Assert.IsTrue(legacyValidation.Valid, legacyValidation.Diagnostic);
             var secondAddress = ReserveLoopbackAddress();
             process = StartPublishedProgram(publish, secondAddress);
             var restartedReadiness = await WaitForReadiness(client, process, secondAddress, TimeSpan.FromSeconds(30));
-            AssertReadiness(restartedReadiness, retainedValidation, "integration-001");
+            AssertReadiness(restartedReadiness, publishedIdentity);
             StopPublishedProgram(process);
             process.Dispose();
             process = null;
             AssertInventory(retainedKeys, keyDirectory);
-            CollectionAssert.AreEqual(retainedConfiguration, File.ReadAllBytes(configPath));
+            CollectionAssert.AreEqual(legacyConfigurationBytes, File.ReadAllBytes(configPath));
         }
         finally
         {
@@ -550,12 +590,9 @@ public sealed class ProgramDeploymentIntegrationTests
         }
     }
 
-    private static JsonObject AcceptanceConfiguration(string keyDirectory) => new()
+    private static JsonObject AcceptanceConfiguration() => new()
     {
         ["AllowedHosts"] = "localhost;127.0.0.1",
-        ["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "integration-001" },
-        ["DataProtection"] = new JsonObject
-        { ["KeyStoreCompatibilityId"] = PersistentKeyOptions.CompatibilityId, ["KeyRingPath"] = keyDirectory },
         ["Portal"] = new JsonObject
         {
             ["UseMock"] = false, ["TestAuth"] = false,
@@ -612,19 +649,24 @@ public sealed class ProgramDeploymentIntegrationTests
         document.Save(keyPath);
     }
 
-    private static async Task<ValidationResponse> RunValidator(string publish, string configPath, string keyDirectory,
+    private static async Task<ValidatorResponse> RunValidator(string publish, string configPath,
         string? programDataOverride = null, string? systemDriveOverride = null)
     {
         var start = NewProcess(DotnetHost(), publish, preserveEnvironment: false);
         foreach (var argument in new[] { Path.Combine(publish, "SsrsPortal.dll"), "--validate-deployment", "--configuration-path", configPath,
-            "--data-protection-root", keyDirectory, "--environment", "Production" }) { start.ArgumentList.Add(argument); }
+            "--environment", "Production" }) { start.ArgumentList.Add(argument); }
         if (programDataOverride is not null) { start.Environment["ProgramData"] = programDataOverride; }
         if (systemDriveOverride is not null) { start.Environment["SystemDrive"] = systemDriveOverride; }
         var result = await RunProcess(start, TimeSpan.FromSeconds(15));
         Assert.AreEqual("", result.StandardError, "The validation child must keep diagnostics off stderr.");
         Assert.IsLessThan(8192, Encoding.UTF8.GetByteCount(result.StandardOutput), "Validation stdout must be bounded to 8 KiB.");
+        Assert.IsFalse(result.StandardOutput.Contains("synthetic-unused-secret", StringComparison.Ordinal));
         using var document = JsonDocument.Parse(result.StandardOutput);
-        var response = JsonSerializer.Deserialize<ValidationResponse>(document.RootElement.GetRawText(), DeploymentContract.Json)!;
+        CollectionAssert.AreEquivalent(new[] { "validationContractVersion", "valid", "diagnostic" },
+            document.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
+        var response = ValidatorResponse.Read(result.StandardOutput);
+        Assert.AreEqual(2, response.ValidationContractVersion);
+        if (response.Valid) { Assert.IsNull(response.Diagnostic); }
         Assert.AreEqual(response.Valid ? 0 : 1, result.ExitCode, result.StandardOutput + result.StandardError);
         return response;
     }
@@ -635,20 +677,6 @@ public sealed class ProgramDeploymentIntegrationTests
         start.ArgumentList.Add(Path.Combine(publish, "SsrsPortal.dll"));
         foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
         return RunProcess(start, TimeSpan.FromSeconds(15));
-    }
-
-    private static void AssertValidation(ValidationResponse actual, bool valid, string releaseId, string sourceCommit, string revision)
-    {
-        Assert.AreEqual(valid, actual.Valid,
-            $"errors={string.Join(',', actual.ErrorCodes)}; identity={actual.ApplicationId}/{actual.ReleaseId}/{actual.SourceCommit}; runtime={actual.RuntimeEnvironment}; revision={actual.ConfigurationRevision}");
-        Assert.AreEqual(1, actual.ValidationContractVersion);
-        Assert.AreEqual("ssrs-web", actual.ApplicationId);
-        Assert.AreEqual(releaseId, actual.ReleaseId);
-        Assert.AreEqual(sourceCommit, actual.SourceCommit);
-        Assert.AreEqual("Production", actual.RuntimeEnvironment);
-        Assert.AreEqual(revision, actual.ConfigurationRevision);
-        Assert.AreEqual(PersistentKeyOptions.CompatibilityId, actual.KeyStoreCompatibilityId);
-        if (valid) { Assert.AreEqual(0, actual.ErrorCodes.Length); }
     }
 
     private static Process StartPublishedProgram(string publish, string address, string? systemDriveOverride = null)
@@ -694,20 +722,19 @@ public sealed class ProgramDeploymentIntegrationTests
         throw new TimeoutException("Published Program did not become ready within the bounded loopback deadline.", last);
     }
 
-    private static void AssertReadiness(JsonDocument readiness, ValidationResponse validation, string revision)
+    private static void AssertReadiness(JsonDocument readiness, PublishedIdentity identity)
     {
         using (readiness)
         {
             var root = readiness.RootElement;
             CollectionAssert.AreEquivalent(new[] { "readinessContractVersion", "status", "applicationId", "releaseId", "sourceCommit",
-                "runtimeEnvironment", "configurationRevision" }, root.EnumerateObject().Select(property => property.Name).ToArray());
-            Assert.AreEqual(1, root.GetProperty("readinessContractVersion").GetInt32());
+                "runtimeEnvironment" }, root.EnumerateObject().Select(property => property.Name).ToArray());
+            Assert.AreEqual(2, root.GetProperty("readinessContractVersion").GetInt32());
             Assert.AreEqual("ready", root.GetProperty("status").GetString());
-            Assert.AreEqual(validation.ApplicationId, root.GetProperty("applicationId").GetString());
-            Assert.AreEqual(validation.ReleaseId, root.GetProperty("releaseId").GetString());
-            Assert.AreEqual(validation.SourceCommit, root.GetProperty("sourceCommit").GetString());
-            Assert.AreEqual(validation.RuntimeEnvironment, root.GetProperty("runtimeEnvironment").GetString());
-            Assert.AreEqual(revision, root.GetProperty("configurationRevision").GetString());
+            Assert.AreEqual(identity.ApplicationId, root.GetProperty("applicationId").GetString());
+            Assert.AreEqual(identity.ReleaseId, root.GetProperty("releaseId").GetString());
+            Assert.AreEqual(identity.SourceCommit, root.GetProperty("sourceCommit").GetString());
+            Assert.AreEqual("Production", root.GetProperty("runtimeEnvironment").GetString());
         }
     }
 
@@ -827,33 +854,26 @@ public sealed class ProgramDeploymentIntegrationTests
         finally { loadContext.Unload(); }
     }
 
-    private static (bool Valid, string[] ErrorCodes, bool RunValid, string RunReleaseId) InvokePublishedValidation(string assemblyPath, string configPath, string keyDirectory)
+    private static ValidatorResponse InvokePublishedValidation(string assemblyPath, string configPath)
     {
         var loadContext = new PublishedAssemblyLoadContext(assemblyPath);
         try
         {
             var assembly = loadContext.LoadPublishedAssembly(assemblyPath);
             var contractType = assembly.GetType("SsrsPortal.Configuration.DeploymentContract", throwOnError: true)!;
-            var validate = contractType.GetMethod("Validate", BindingFlags.Static | BindingFlags.NonPublic)!;
-            var arguments = new[] { "--validate-deployment", "--configuration-path", configPath,
-                "--data-protection-root", keyDirectory, "--environment", "Production" };
-            object result;
-            try { result = validate.Invoke(null, [arguments, assembly])!; }
+            var tryRun = contractType.GetMethod("TryRun", BindingFlags.Static | BindingFlags.NonPublic)!;
+            string[] arguments = ["--validate-deployment", "--configuration-path", configPath, "--environment", "Production"];
+            using var output = new StringWriter();
+            object[] inputs = [arguments, assembly, output, 0];
+            try { Assert.AreEqual(true, tryRun.Invoke(null, inputs)); }
             catch (TargetInvocationException exception)
             {
                 throw new InvalidOperationException("Published direct validation threw " + exception.InnerException?.GetType().FullName +
                     " at " + exception.InnerException?.StackTrace);
             }
-            var responseType = result.GetType();
-            var valid = (bool)responseType.GetProperty("Valid")!.GetValue(result)!;
-            var errors = (string[])responseType.GetProperty("ErrorCodes")!.GetValue(result)!;
-            var run = contractType.GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic)!;
-            using var output = new StringWriter();
-            _ = run.Invoke(null, [arguments, output]);
-            using var runDocument = JsonDocument.Parse(output.ToString());
-            var runValid = runDocument.RootElement.GetProperty("valid").GetBoolean();
-            var runReleaseId = runDocument.RootElement.GetProperty("releaseId").GetString()!;
-            return (valid, errors, runValid, runReleaseId);
+            var response = ValidatorResponse.Read(output.ToString());
+            Assert.AreEqual(response.Valid ? 0 : 1, (int)inputs[3]);
+            return response;
         }
         finally { loadContext.Unload(); }
     }
@@ -935,31 +955,30 @@ public sealed class ProgramDeploymentIntegrationTests
     }
 
     [TestMethod]
-    [DataRow(2, "")]
-    [DataRow(2, " \t")]
-    [DataRow(4, "")]
-    [DataRow(4, " \t")]
-    public void PublishedCompanionRejectsBlankValidatorPathsBeforeCallingApplication(int pathIndex, string blankPath)
+    [DataRow("")]
+    [DataRow(" \t")]
+    [DataRow("application.json")]
+    public void PublishedCompanionRejectsNonAbsoluteValidatorPathBeforeCallingApplication(string invalidPath)
     {
-        var assembly = CreateIdentityAssembly("ssrs-web", "v1-0-0-dev-1", SyntheticReleaseSourceCommit, "Release");
         var validationCalls = 0;
-        var options = new DeploymentValidationOptions(assembly, "ssrs-web", PersistentKeyOptions.CompatibilityId, _ =>
+        string? Validate(DeploymentValidationRequest request)
         {
             validationCalls++;
-            return "test-001";
-        });
-        string[] arguments = ["--validate-deployment", "--configuration-path", "application.json",
-            "--data-protection-root", "Keys", "--environment", "Production"];
-        Assert.IsTrue(ClcDeploymentValidator.Validate(arguments, options).Valid);
+            return null;
+        }
+        string[] arguments = ["--validate-deployment", "--configuration-path", Path.GetTempPath(), "--environment", "Production"];
+        Assert.IsTrue(ClcDeploymentValidator.TryRun(arguments, Validate, TextWriter.Null, out var exitCode));
+        Assert.AreEqual(0, exitCode);
         Assert.AreEqual(1, validationCalls);
 
-        arguments[pathIndex] = blankPath;
+        arguments[2] = invalidPath;
         using var output = new StringWriter();
-        Assert.AreEqual(1, ClcDeploymentValidator.Run(arguments, options, output));
-        var response = JsonSerializer.Deserialize<ValidationResponse>(output.ToString(), ClcDeploymentValidator.JsonOptions)!;
-        Assert.AreEqual(1, response.ValidationContractVersion);
+        Assert.IsTrue(ClcDeploymentValidator.TryRun(arguments, Validate, output, out exitCode));
+        Assert.AreEqual(1, exitCode);
+        var response = ValidatorResponse.Read(output.ToString());
+        Assert.AreEqual(2, response.ValidationContractVersion);
         Assert.IsFalse(response.Valid);
-        CollectionAssert.AreEqual(new[] { "InvalidArguments" }, response.ErrorCodes);
+        Assert.AreEqual("InvalidValidationArguments", response.Diagnostic);
         Assert.AreEqual(1, validationCalls);
     }
 

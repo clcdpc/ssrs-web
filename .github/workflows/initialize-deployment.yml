@@ -13,6 +13,10 @@ on:
         type: choice
         default: Preview
         options: [Preview, Initialize, Validate]
+      adopt-existing:
+        description: Adopt an existing dedicated site and pool with fresh records (Preview or Initialize)
+        type: boolean
+        default: false
       site-name:
         description: Optional IIS site name override
         type: string
@@ -20,7 +24,7 @@ on:
         description: Optional IIS application pool name override
         type: string
       https-bindings:
-        description: Optional HTTPS binding JSON array override
+        description: Optional HTTPS binding JSON array override for fresh commissioning
         type: string
 permissions: {}
 jobs:
@@ -95,7 +99,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 8aea59e0f53bc5c403e88db5a824b291a9db5241
+          ref: 35c62247da6891725c725f77006d361710212182
           path: machinery
           persist-credentials: false
       - name: Verify stable PowerShell on the runner
@@ -111,14 +115,49 @@ jobs:
           CLC_TARGET: ${{ inputs.target }}
           CLC_TARGET_ID: ${{ needs.admit.outputs.target-id }}
           CLC_OPERATION: ${{ inputs.operation }}
+          CLC_ADOPT_EXISTING: ${{ inputs.adopt-existing }}
           CLC_SITE_NAME: ${{ inputs.site-name }}
           CLC_POOL_NAME: ${{ inputs.pool-name }}
           CLC_HTTPS_OVERRIDE: ${{ inputs.https-bindings }}
           CLC_RUNTIME_ACCOUNT: ${{ vars.CLC_RUNTIME_ACCOUNT }}
           CLC_HTTPS_BINDINGS: ${{ vars.CLC_HTTPS_BINDINGS }}
         run: |
+          $configurationPath = Join-Path $PWD 'consumer/.clc/release.json'
+          if ($env:CLC_ADOPT_EXISTING -ceq 'true') {
+            if ($env:CLC_OPERATION -cnotin @('Preview', 'Initialize') -or $env:CLC_HTTPS_OVERRIDE) {
+              throw 'Use Adopt existing with Preview or Initialize and leave the HTTPS binding override blank.'
+            }
+            # The beta.20 wrapper covers fresh commissioning and Validate. Adoption uses the public initializer.
+            . ./machinery/tools/release/Release.Common.ps1
+            $configuration = Read-ClcConsumerConfiguration $configurationPath
+            $toolkitHead = git -C machinery rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $toolkitHead -cne $configuration.orchestration.sharedRevision -or
+                $configuration.repository -cne $env:GITHUB_REPOSITORY -or
+                $env:CLC_TARGET_ID -cne ($configuration.applicationId + '-' + $env:CLC_TARGET.ToLowerInvariant())) {
+              throw 'The admitted target and toolkit must match the protected consumer configuration.'
+            }
+            if ([string]::IsNullOrWhiteSpace($env:CLC_RUNTIME_ACCOUNT)) {
+              throw 'Set CLC_RUNTIME_ACCOUNT in the selected target environment.'
+            }
+            Import-Module ./machinery/src/Clc.Deployment/Clc.Deployment.psd1
+            $hostInputs = @{
+              ApplicationId = $configuration.applicationId
+              TargetId = $env:CLC_TARGET_ID
+              ExpectedRuntimeAccount = $env:CLC_RUNTIME_ACCOUNT
+              RuntimeEnvironment = if ($env:CLC_TARGET -ceq 'DEV') { $configuration.devRuntimeEnvironment } else { 'Production' }
+            }
+            if ($env:CLC_SITE_NAME) { $hostInputs.SiteName = $env:CLC_SITE_NAME }
+            if ($env:CLC_POOL_NAME) { $hostInputs.ApplicationPoolName = $env:CLC_POOL_NAME }
+            $result = Initialize-ClcDeploymentHost -Operation $env:CLC_OPERATION @hostInputs -AdoptExisting
+            $result | ConvertTo-Json -Depth 5
+            "**Status** $($result.status)" >> $env:GITHUB_STEP_SUMMARY
+            if ($result.status -cnotin @('Preview', 'Adopted', 'AlreadyInitialized')) {
+              throw 'Host adoption did not complete. Review the toolkit findings.'
+            }
+            return
+          }
           & ./machinery/tools/release/Invoke-ClcHostCommissioning.ps1 `
-            -ConfigurationPath (Join-Path $PWD 'consumer/.clc/release.json') `
+            -ConfigurationPath $configurationPath `
             -Target $env:CLC_TARGET -TargetId $env:CLC_TARGET_ID -Operation $env:CLC_OPERATION `
             -SiteName $env:CLC_SITE_NAME -ApplicationPoolName $env:CLC_POOL_NAME `
             -HttpsBindingsOverride $env:CLC_HTTPS_OVERRIDE

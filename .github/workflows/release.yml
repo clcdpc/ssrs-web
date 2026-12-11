@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 8aea59e0f53bc5c403e88db5a824b291a9db5241
+          ref: 35c62247da6891725c725f77006d361710212182
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Verify the exact tag and producer source
@@ -122,7 +122,7 @@ jobs:
           $package = ./artifacts/clc-deployment/tools/release/New-ClcApplicationPackage.ps1 `
               -ConfigurationPath .clc/release.json -SourceRoot $PWD.Path -Reference $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA `
               -SharedSourceCommit $pin -RunId ([long]$env:GITHUB_RUN_ID) -RunAttempt ([long]$env:GITHUB_RUN_ATTEMPT) `
-              -QualifiedPublishRoot (Join-Path $env:CLC_PACKAGE_ROOT 'qualified-publish') -SdkVersion $sdk -ValidationEntryPoint SsrsPortal.dll `
+              -QualifiedPublishRoot (Join-Path $env:CLC_PACKAGE_ROOT 'qualified-publish') -SdkVersion $sdk -ApplicationEntryPoint SsrsPortal.dll `
               -DependencyLockSha256 $env:CLC_LOCK_SHA256 `
               -OutputDirectory (Join-Path $env:CLC_PACKAGE_ROOT 'shared-package')
           $zip = [IO.Compression.ZipFile]::OpenRead($package.archivePath)
@@ -156,23 +156,10 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@8aea59e0f53bc5c403e88db5a824b291a9db5241
+    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@35c62247da6891725c725f77006d361710212182
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}
       producer-run-id: ${{ fromJSON(needs.package.outputs.producer-run-id) }}
       producer-run-attempt: ${{ fromJSON(needs.package.outputs.producer-run-attempt) }}
       artifact-id: ${{ fromJSON(needs.package.outputs.artifact-id) }}
-  deployment:
-    needs: publication
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-deploy.yml@8aea59e0f53bc5c403e88db5a824b291a9db5241
-    with:
-      reference: ${{ github.ref_name }}
-      source-commit: ${{ github.sha }}
-      producer-run-id: ${{ fromJSON(needs.publication.outputs.producer-run-id) }}
-      producer-run-attempt: ${{ fromJSON(needs.publication.outputs.producer-run-attempt) }}
-      artifact-id: ${{ fromJSON(needs.publication.outputs.artifact-id) }}
