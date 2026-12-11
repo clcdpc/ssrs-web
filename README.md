@@ -48,7 +48,7 @@ Windows CI also starts a private SQL Server Express LocalDB instance with the ru
 
 To reproduce the Windows contract checks, set `$toolkit` to a checkout of the pinned revision and `$pesterManifest` to the Pester manifest provisioned by the test tool installer. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json) · [Test tool installer](scripts/release/Initialize-ToolkitTestTools.ps1)
 
-The compatibility suite includes the upstream commissioning wrapper, host preflight, IIS lifecycle and archive regressions. Native IIS preflight requires an elevated PowerShell session on Windows Server 2022 with IIS. The public Preview also requires the supported .NET 10 Hosting Bundle. Consumer runs report unavailable native coverage as **NOT RUN**. Upstream beta.19 qualification exercised native NTFS with synthetic IIS for deployment and recovery. It also verified native IIS Preview, Initialize, credential handoff and read-only Validate on a disposable Windows Server 2022 runner. [Beta.19 qualification](https://github.com/clcdpc/clc-deployment/actions/runs/48777628341/job/149957505090)
+The compatibility suite includes the upstream commissioning wrapper, host preflight, IIS lifecycle and archive regressions. Native IIS preflight requires an elevated Windows Server 2022 PowerShell session with IIS and the supported .NET 10 Hosting Bundle. Record unavailable native checks as **NOT RUN**. The beta.20 foundation job ran its disposable Windows IIS qualification. [Upstream qualification](https://github.com/clcdpc/clc-deployment/actions/runs/48856815787/job/150236700749)
 
 ```powershell
 . (Join-Path $toolkit 'tools/HostedScratch.ps1')
@@ -66,11 +66,11 @@ try {
 
 ## Tagged releases
 
-The [tag workflow](.github/workflows/release.yml) qualifies and publishes an immutable GitHub Release on hosted runners. The shared deploy workflow verifies the artifact and deploys to the dedicated Windows target. Authorized DEV tags may select unmerged source. Stable tags require protected `master` ancestry. Beta and RC publish artifacts only.
+The [tag workflow](.github/workflows/release.yml) qualifies and publishes an immutable GitHub Release on hosted runners. The combined shared workflow verifies the qualified artifact, publishes it, and routes eligible releases to the dedicated Windows target. Authorized DEV tags may select unmerged source. Stable tags require protected `master` ancestry. Beta and RC publish artifacts only.
 
-Commission from protected `master` using the ordinary `ssrs-web-dev` or `ssrs-web-production` environment with `deployment: false`. For a fresh host, run **Preview** and **Initialize**, configure the IIS pool credentials locally, finish external provisioning, then run **Validate**. For an already initialized host such as DEVWEB, start with read-only **Validate**. Tagged releases retain GitHub deployment tracking. [Commissioning guide](docs/clc-deployment.md)
+Commission from protected `master` using the ordinary `ssrs-web-dev` or `ssrs-web-production` environment with `deployment: false`. For a fresh host, run **Preview** and **Initialize**, configure the IIS pool credentials locally, finish external provisioning, then run **Validate**. For an existing dedicated host with fresh deployment storage, use **Adopt existing** with Preview and Initialize. See the [DEVWEB handoff](docs/clc-deployment.md#devweb-fresh-state-handoff) for the pilot. Tagged releases retain GitHub deployment tracking. [Commissioning guide](docs/clc-deployment.md)
 
-The shared workflows and toolkit are pinned to commit `8aea59e0f53bc5c403e88db5a824b291a9db5241`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.19`. [Clc.Deployment v0.1.0-beta.19](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.19) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.19)
+The shared workflows and toolkit are pinned to commit `35c62247da6891725c725f77006d361710212182`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.20`. [Clc.Deployment v0.1.0-beta.20](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.20) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.20)
 
 Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
 

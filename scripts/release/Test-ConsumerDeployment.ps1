@@ -15,12 +15,12 @@ function Assert-Contract([bool] $Condition, [string] $Message) {
 
 $configPath = Join-Path $repository '.clc/release.json'
 $pin = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).orchestration.sharedRevision
-Assert-Contract ($pin -ceq '8aea59e0f53bc5c403e88db5a824b291a9db5241') 'Use the released beta.19 toolkit commit.'
+Assert-Contract ($pin -ceq '35c62247da6891725c725f77006d361710212182') 'Use the released beta.20 toolkit commit.'
 $head = git -C $ToolkitRoot rev-parse HEAD
 Assert-Contract ($LASTEXITCODE -eq 0 -and $head -ceq $pin) 'The toolkit checkout must match the orchestration pin.'
 . (Join-Path $ToolkitRoot 'tools/release/Workflow.Common.ps1')
 $config = Read-ClcConsumerConfiguration $configPath
-Assert-Contract ($config.contractVersion -eq 3 -and $config.requiredToolkitContractVersion -eq 3 -and
+Assert-Contract ($config.contractVersion -eq 4 -and $config.requiredToolkitContractVersion -eq 4 -and $config.validateConfiguration -eq $true -and
     $config.applicationId -ceq 'ssrs-web' -and $config.repository -ceq 'clcdpc/ssrs-web' -and
     $config.integrationBranch -ceq 'master' -and $config.devRuntimeEnvironment -ceq 'Production') 'Wrong consumer application or contract.'
 Assert-Contract ($config.producer.workflowPath -ceq '.github/workflows/release.yml' -and $config.producer.job -ceq 'package' -and
@@ -31,8 +31,8 @@ Assert-Contract ($config.Contains('commissioning') -and $config.commissioning.an
     $config.commissioning.preloadEnabled -and $config.commissioning.applicationInitializationEnabled) 'Wrong SSRS Web commissioning defaults.'
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $repository 'src/SsrsPortal/SsrsPortal.csproj')
 $companion = $project.SelectNodes("/Project/ItemGroup/PackageReference[@Include='Clc.Deployment.AspNetCore']")
-$companionVersion = '0.1.0-beta.19'
-$companionHash = 'bCNOnyCYcxMVVe44oCiOsuqlxYunoNHhcEHLWfgA+/S66jY7wGRcyLb8xFRSXjmHSxhRBNZrttfa5gDM+akRQg=='
+$companionVersion = '0.1.0-beta.20'
+$companionHash = '6pfMYwJzq0iL0qG/rFHnPOXbbS5J6IQfKqq9SuLtz7yIOyHpkOU8JMKJaQExWV2zVHCc2/dldgSdwLa5WnkY9w=='
 Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq "[$companionVersion]") "Pin the exact $companionVersion companion package."
 foreach ($lockPath in @(
     'src/SsrsPortal/packages.lock.json'
@@ -51,9 +51,8 @@ $release = Get-Content -Raw -LiteralPath (Join-Path $repository $config.producer
 $init = (Get-Content -Raw -LiteralPath (Join-Path $repository '.github/workflows/initialize-deployment.yml')) -replace '\r\n', [char]10
 $verify = Get-Content -Raw -LiteralPath (Join-Path $repository '.github/workflows/verify.yml')
 $sharedWorkflows = @([regex]::Matches($release, '(?m)^    uses: (clcdpc/clc-deployment/[^\s]+)\s*$') | ForEach-Object { $_.Groups[1].Value })
-Assert-Contract ($sharedWorkflows.Count -eq 2 -and
-    "clcdpc/clc-deployment/.github/workflows/application-release.yml@$pin" -cin $sharedWorkflows -and
-    "clcdpc/clc-deployment/.github/workflows/application-deploy.yml@$pin" -cin $sharedWorkflows) 'The shared publication and deployment workflow revisions must match the orchestration pin.'
+Assert-Contract ($sharedWorkflows.Count -eq 1 -and
+    $sharedWorkflows[0] -ceq "clcdpc/clc-deployment/.github/workflows/application-release.yml@$pin") 'Use the combined shared workflow at the orchestration pin.'
 foreach ($workflow in @($release, $init, $verify)) {
     $checkout = [regex]::Matches($workflow, '(?m)^          repository: clcdpc/clc-deployment\r?\n          ref: ([^\s]+)\s*$')
     Assert-Contract ($checkout.Count -eq 1 -and $checkout[0].Groups[1].Value -ceq $pin) 'An upstream checkout pin differs.'
@@ -68,35 +67,34 @@ foreach ($source in @($release, $init, $verify, $qualifiedScript)) {
     Assert-Contract ($source -cnotmatch 'src[/\\]Clc\.Deployment[/\\]Private[/\\]') 'Consumers must use upstream entry points without private imports.'
 }
 Assert-Contract ($release -cmatch "(?m)^  push:\r?\n    tags: \['v\*'\]" -and $release -cmatch '(?m)^  package:' -and
-    $release -cmatch '(?m)^    needs: package\s*$' -and $release -cmatch '(?m)^    needs: publication\s*$' -and
+    $release -cmatch '(?m)^    needs: package\s*$' -and $release -cnotmatch '(?m)^  deployment:' -and
     $release -cmatch 'New-ClcApplicationPackage\.ps1' -and $release -cmatch '-QualifiedPublishRoot' -and
-    $release -cmatch 'steps.package.outputs.artifact_name' -and $release -cnotmatch 'self-hosted') 'Release must qualify, publish, then deploy through the shared chain.'
-$package, $publication, $deployment = $release -csplit '(?m)^  (?:publication|deployment):\r?$'
+    $release -cmatch '-ApplicationEntryPoint SsrsPortal\.dll' -and $release -cmatch 'steps.package.outputs.artifact_name' -and
+    $release -cnotmatch 'self-hosted') 'Pass the qualified package to the combined release workflow.'
+$package, $publication = $release -csplit '(?m)^  publication:\r?$'
 $packageOutputs = [ordered]@{
     'producer-run-id' = 'steps.package.outputs.producer_run_id'
     'producer-run-attempt' = 'steps.package.outputs.producer_run_attempt'
     'artifact-id' = 'steps.upload.outputs.artifact-id'
 }
-$upstreamPublication = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot '.github/workflows/application-release.yml')
-$upstreamDeployment = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot '.github/workflows/application-deploy.yml')
+$upstreamRelease = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot '.github/workflows/application-release.yml')
+$exampleRelease = Get-Content -Raw -LiteralPath (Join-Path $ToolkitRoot 'docs/examples/shared-prequalified-build.yml')
+$examplePublication = ($exampleRelease -csplit '(?m)^  publication:\r?$')[1].Replace(('a' * 40), $pin)
+Assert-Contract (($publication -replace '\r\n', [char]10).Trim() -ceq ($examplePublication -replace '\r\n', [char]10).Trim()) 'Use the released prequalified handoff and permissions.'
 foreach ($name in $packageOutputs.Keys) {
     Assert-Contract ($package.Contains(('      {0}: ${{{{ {1} }}}}' -f $name, $packageOutputs[$name])) -and
         $publication.Contains(('      {0}: ${{{{ fromJSON(needs.package.outputs.{0}) }}}}' -f $name)) -and
-        $deployment.Contains(('      {0}: ${{{{ fromJSON(needs.publication.outputs.{0}) }}}}' -f $name))) "Missing verified producer handoff for $name."
-    foreach ($workflow in @($upstreamPublication, $upstreamDeployment)) {
-        Assert-Contract ($workflow -cmatch "(?m)^      ${name}:\r?\n(?: {8}[^\r\n]+\r?\n)*?        type: number\r?$") "Upstream input $name must accept a number."
-    }
-    Assert-Contract ($upstreamPublication.Contains(('        value: ${{{{ jobs.release.outputs.{0} }}}}' -f $name))) "Upstream publication must return $name."
+        $upstreamRelease -cmatch "(?m)^      ${name}:\r?\n        type: number\r?$") "Missing verified producer handoff for $name."
 }
 Assert-Contract ($publication -cnotmatch 'github\.run_(?:id|attempt)' -and
-    $deployment -cnotmatch 'needs\.package|github\.run_(?:id|attempt)' -and
     $package.Contains('CLC_LOCK_SHA256: ${{ steps.qualify.outputs.lock_sha256 }}') -and
     $package.Contains('-DependencyLockSha256 $env:CLC_LOCK_SHA256')) 'A release retry must use the original producer and its recorded lock evidence.'
-Assert-Contract ($upstreamDeployment -cmatch "(?m)^    if: needs\.route\.outputs\.deploy == 'true'\r?$") 'Artifact-only releases must skip the deployment host job.'
-Assert-Contract ($upstreamDeployment -cmatch '(?m)^    environment: \$\{\{ needs\.route\.outputs\.environment \}\}\r?$' -and
-    $upstreamDeployment -cnotmatch '(?m)^\s+deployment:') 'Tagged deployments must keep ordinary environment deployment records.'
-Assert-Contract ($verify -cnotmatch 'self-hosted|application-deploy\.yml') 'PR verification must use only GitHub-hosted runners.'
-foreach ($workflow in @($release, $init, $verify, $upstreamPublication, $upstreamDeployment)) {
+Assert-Contract ($upstreamRelease -cmatch "(?m)^    if: needs\.route\.outputs\.deploy == 'true'\r?$" -and
+    $upstreamRelease -cmatch '(?m)^    environment: \$\{\{ needs\.route\.outputs\.environment \}\}\r?$' -and
+    $upstreamRelease -cnotmatch '(?m)^\s+deployment:' -and
+    ([regex]::Matches($upstreamRelease, 'CLC_ARCHIVE_SHA256: \$\{\{ needs\.release\.outputs\.archive-sha256 \}\}')).Count -eq 2) 'Routing and tracked deployment must use the archive identity verified by publication.'
+Assert-Contract ($verify -cnotmatch 'self-hosted') 'PR verification must use only GitHub-hosted runners.'
+foreach ($workflow in @($release, $init, $verify, $upstreamRelease)) {
     Assert-Contract ($workflow -cnotmatch 'CLC_RUNTIME_PASSWORD|RuntimeCredential') 'Keep IIS credentials out of GitHub workflows.'
 }
 
@@ -104,9 +102,10 @@ $dispatch = $init.Substring(0, $init.IndexOf('permissions:'))
 $events = @([regex]::Matches($dispatch, '(?m)^  ([a-z_]+):$') | ForEach-Object { $_.Groups[1].Value })
 $inputs = @([regex]::Matches($dispatch, '(?m)^      ([a-z-]+):$') | ForEach-Object { $_.Groups[1].Value })
 Assert-Contract (($events -join ',') -ceq 'workflow_dispatch' -and
-    ($inputs -join ',') -ceq 'target,operation,site-name,pool-name,https-bindings' -and
+    ($inputs -join ',') -ceq 'target,operation,adopt-existing,site-name,pool-name,https-bindings' -and
     $dispatch.Contains('options: [DEV, Production]') -and
-    $dispatch.Contains('options: [Preview, Initialize, Validate]')) 'Unexpected commissioning events, inputs or operations.'
+    $dispatch.Contains('options: [Preview, Initialize, Validate]') -and
+    $dispatch -cmatch '(?m)^      adopt-existing:\n        description: .+\n        type: boolean\n        default: false$') 'Unexpected commissioning events, inputs or operations.'
 foreach ($name in @('site-name', 'pool-name', 'https-bindings')) {
     Assert-Contract ($dispatch -cmatch "(?m)^      ${name}:\n        description: .+\n        type: string$") "Expected the optional $name override."
 }
@@ -128,7 +127,7 @@ Assert-Contract ($hostJob.Success -and $hostJob.Value -cmatch '(?m)^    needs: a
     $hostJob.Value -cmatch '(?m)^    permissions:\n      contents: read\n    steps:$') 'Commissioning must use the admitted target runner and ordinary environment without a deployment record.'
 $queuePattern = '(?m)^    concurrency:\n(?:^      [^\n]+\n)+'
 $initQueue = [regex]::Match($hostJob.Value, $queuePattern)
-$deployQueue = [regex]::Match(($upstreamDeployment -replace '\r\n', [char]10), $queuePattern)
+$deployQueue = [regex]::Match(($upstreamRelease -replace '\r\n', [char]10), $queuePattern)
 Assert-Contract ($initQueue.Success -and $deployQueue.Success -and
     $initQueue.Value -ceq $deployQueue.Value.Replace('needs.route.', 'needs.admit.') -and
     $initQueue.Value.Contains('group: clc-application-${{ github.repository }}-${{ needs.admit.outputs.target-id }}') -and
@@ -141,17 +140,24 @@ $expectedCheckouts = [regex]::Match($example, $checkoutPattern)
 $actualCheckouts = [regex]::Match($init, $checkoutPattern)
 Assert-Contract ($expectedCheckouts.Success -and $actualCheckouts.Success -and
     $actualCheckouts.Groups['checkouts'].Value -ceq $expectedCheckouts.Groups['checkouts'].Value.Replace(('a' * 40), $pin)) 'Expected separate credential-free checkouts of the admitted consumer and pinned toolkit commits.'
-$wrapperPattern = '(?ms)^      - name: Run the pinned host operation\n.*\z'
+$wrapperPattern = '(?ms)^          & \./machinery/tools/release/Invoke-ClcHostCommissioning\.ps1 .*\z'
 $expectedWrapper = [regex]::Match($example, $wrapperPattern)
 $actualWrapper = [regex]::Match($hostJob.Value, $wrapperPattern)
 Assert-Contract ($expectedWrapper.Success -and $actualWrapper.Success -and
-    $actualWrapper.Value.TrimEnd() -ceq $expectedWrapper.Value.TrimEnd() -and
+    $actualWrapper.Value.TrimEnd().Replace('-ConfigurationPath $configurationPath', '-ConfigurationPath (Join-Path $PWD ''consumer/.clc/release.json'')') -ceq $expectedWrapper.Value.TrimEnd() -and
     $init -cnotmatch 'secrets[.\[]|upload-artifact|Invoke-ClcIisDeployment|Restore-ClcIisDeployment|Invoke-Expression') 'Use the pinned commissioning wrapper with all overrides and keep credentials on the host.'
+$adoption = [regex]::Match($hostJob.Value, '(?ms)^          if \(\$env:CLC_ADOPT_EXISTING.*?(?=^          & \./machinery)').Value
+Assert-Contract ($hostJob.Value.Contains('CLC_ADOPT_EXISTING: ${{ inputs.adopt-existing }}') -and
+    $adoption.Contains(" -cnotin @('Preview', 'Initialize')") -and
+    $adoption.Contains('ExpectedRuntimeAccount = $env:CLC_RUNTIME_ACCOUNT') -and
+    $adoption.Contains('Initialize-ClcDeploymentHost -Operation $env:CLC_OPERATION @hostInputs -AdoptExisting') -and
+    $adoption.Contains("'Preview', 'Adopted', 'AlreadyInitialized'") -and
+    $adoption -cnotmatch 'HttpsBindings|\.commissioning') 'Adoption must pass only the existing host identity and runtime settings to the public command.'
 Import-Module (Join-Path $ToolkitRoot 'src/Clc.Deployment/Clc.Deployment.psd1') -Force
 $initialize = Get-Command Initialize-ClcDeploymentHost
 $required = @($initialize.ParameterSets[0].Parameters | Where-Object IsMandatory | ForEach-Object Name | Sort-Object)
 Assert-Contract (($required -join ',') -ceq 'ApplicationId,Operation,TargetId' -and
-    -not $initialize.Parameters.ContainsKey('ReadinessUri')) 'Unexpected public initialization contract.'
+    $initialize.Parameters['AdoptExisting'].ParameterType -eq [switch]) 'Unexpected public initialization contract.'
 
 foreach ($case in @(
     @{ tag = 'v1.2.3-dev.4'; id = 'v1-2-3-dev-4'; channel = 'DEV'; target = 'ssrs-web-dev' }
@@ -263,7 +269,7 @@ if ($PesterManifest) {
     Import-Module (Resolve-Path -LiteralPath $PesterManifest).Path -Force
     $pester = New-PesterConfiguration
     $pester.Run.Path = @('SharedApplicationRelease', 'SharedReleasePublisher', 'ReleaseApi', 'ReleaseWorkflow',
-        'HostedReleaseExecution', 'HostCommissioningWorkflow', 'Contracts', 'Paths', 'HostPreflight', 'IisConfiguration', 'IisBindings',
+        'HostedReleaseExecution', 'HostCommissioningWorkflow', 'Contracts', 'HostPreflight', 'IisBindings',
         'Readiness', 'ReadinessTransport', 'Lifecycle', 'Packaging', 'Archive') | ForEach-Object {
         Join-Path $ToolkitRoot "tests/$_.Tests.ps1"
     }

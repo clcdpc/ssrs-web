@@ -30,12 +30,4 @@ internal static class ReleaseTarget
         if (expected.Length == 0) { throw new InvalidOperationException("Artifact-only releases cannot run on a deployment target."); }
         return DirectorySegment;
     }
-
-    internal static void ValidateKeyRoot(string root)
-    {
-        if (typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(attribute => attribute.Key == "Clc.IdentityKind" && attribute.Value == "Release") &&
-            !string.Equals(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar),
-                Path.Combine(ProgramDataPath.Paths.ApplicationDataDirectory, "Keys"), StringComparison.OrdinalIgnoreCase))
-        { throw new InvalidOperationException("Released Data Protection keys require the application's ProgramData Keys directory."); }
-    }
 }

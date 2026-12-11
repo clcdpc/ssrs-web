@@ -1,9 +1,10 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "applicationId": "ssrs-web",
   "repository": "clcdpc/ssrs-web",
   "integrationBranch": "master",
   "devRuntimeEnvironment": "Production",
+  "validateConfiguration": true,
   "commissioning": {
     "ancmShutdownSeconds": 60,
     "lockAncmShutdown": true,
@@ -17,8 +18,8 @@
     "workflowPath": ".github/workflows/release.yml",
     "job": "package"
   },
-  "requiredToolkitContractVersion": 3,
+  "requiredToolkitContractVersion": 4,
   "orchestration": {
-    "sharedRevision": "8aea59e0f53bc5c403e88db5a824b291a9db5241"
+    "sharedRevision": "35c62247da6891725c725f77006d361710212182"
   }
 }

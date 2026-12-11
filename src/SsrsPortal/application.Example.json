@@ -1,13 +1,5 @@
 {
   "AllowedHosts": "REPLACE_ME",
-  "Deployment": {
-    // Change for EVERY edit, including secret rotations. Never put secrets in this identifier.
-    "ConfigurationRevision": "REPLACE_ME"
-  },
-  "DataProtection": {
-    "KeyStoreCompatibilityId": "ssrs-web-dpapi-user-v1",
-    "KeyRingPath": "REPLACE_ME"
-  },
   "Portal": {
     "UseMock": false,
     "TestAuth": false,

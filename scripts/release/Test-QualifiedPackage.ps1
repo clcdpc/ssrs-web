@@ -71,7 +71,7 @@ function New-OfflinePackage($Tag, $Publish, $Digest, $Directory) {
         $result = & (Join-Path $ToolkitRoot 'tools/release/New-ClcApplicationPackage.ps1') `
             -ConfigurationPath $configPath -SourceRoot $repository -Reference $Tag -SourceCommit $sourceCommit `
             -SharedSourceCommit $pin -RunId 123 -RunAttempt 2 -QualifiedPublishRoot $Publish `
-            -SdkVersion $sdk -ValidationEntryPoint SsrsPortal.dll -DependencyLockSha256 $Digest -OutputDirectory $Directory
+            -SdkVersion $sdk -ApplicationEntryPoint SsrsPortal.dll -DependencyLockSha256 $Digest -OutputDirectory $Directory
         $outputLines = Get-Content -LiteralPath $env:GITHUB_OUTPUT | Where-Object { $_ -cmatch '^(producer_run_|artifact_name=)' }
         $outputs = ConvertFrom-StringData ($outputLines -join "`n")
         if ($fixtureHttp.Responses.Count -ne 0 -or $outputs.producer_run_id -cne '123' -or
@@ -99,10 +99,20 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
     $source = @{ identity = @{ repository = $config.repository; sourceCommit = $sourceCommit; releaseId = $identity.releaseId; channel = $identity.channel } }
     $producer = @{ workflowPath = $config.producer.workflowPath; runId = 123; runAttempt = 2; buildJob = $config.producer.job }
     $inspection = Get-ClcVerifiedPackage $config $source $producer $archive
-    if (-not $inspection.integrityVerified -or $inspection.packageContractVersion -ne 3 -or
+    if (-not $inspection.integrityVerified -or $inspection.packageContractVersion -ne 4 -or
         $inspection.applicationId -cne $config.applicationId -or $inspection.sourceCommit -cne $sourceCommit -or
         $inspection.releaseId -cne $identity.releaseId -or $inspection.targetId -cne $route.targetId) {
         throw "Package identity disagrees with the release route for $tag."
+    }
+    if ($tag -ceq 'v1.2.3-dev.1') {
+        $validationDisabled = Read-ClcConsumerConfiguration $configPath
+        $validationDisabled.validateConfiguration = $false
+        try {
+            $null = Get-ClcVerifiedPackage $validationDisabled $source $producer $archive
+            throw 'Publication accepted a package with a different validation opt-in.'
+        } catch {
+            if ($_.Exception.Message -cne 'Package validateConfiguration differs from the protected consumer configuration.') { throw }
+        }
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
@@ -114,8 +124,8 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
         $manifest = Read-ReleaseJson (Read-ReleaseEntry ($zip.GetEntry('manifest.json')))
         if ($manifest.build.workflowPath -cne $config.producer.workflowPath -or $manifest.build.job -cne $config.producer.job -or
             $manifest.build.dependencyLockSha256 -cne $expectedDigest -or $manifest.build.sdkVersion -cne $sdk -or
-            $manifest.validation.contractVersion -ne 1 -or $manifest.validation.entryPoint -cne 'SsrsPortal.dll' -or
-            $manifest.readinessContractVersion -ne 1 -or $manifest.builder.sourceCommit -cne $pin -or
+            $manifest.validateConfiguration -ne $true -or $manifest.entryPoint -cne 'SsrsPortal.dll' -or
+            $manifest.readinessContractVersion -ne 2 -or $manifest.builder.sourceCommit -cne $pin -or
             $manifest.builder.version -cne $package.builderVersion) {
             throw "Release provenance or application protocol disagrees with the consumer contract for $tag."
         }

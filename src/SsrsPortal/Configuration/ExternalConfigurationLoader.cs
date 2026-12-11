@@ -48,10 +48,12 @@ internal static class ExternalConfigurationLoader
             var paths = ProgramDataPath.Paths;
             path = paths.ConfigurationFilePath;
             RequireLocalPath(path);
-            // Only normal startup may create the starter file. Keep the package's
-            // path resolution pinned to the native, SystemDrive-checked ProgramData root.
-            ProgramDataPath.WithVerifiedCommonApplicationData(() =>
-                builder.AddClcConfigurationWithBootstrap(Program.ApplicationDirectoryName, "application.Example.json"));
+            if (!File.Exists(path))
+            {
+                // Only normal startup can create the starter file in verified ProgramData.
+                ProgramDataPath.WithVerifiedCommonApplicationData(() =>
+                    builder.AddClcConfigurationWithBootstrap(Program.ApplicationDirectoryName, "application.Example.json"));
+            }
             using var loaded = Load(path);
             ReplaceWithExternalSnapshot(builder.Configuration, loaded);
         }
@@ -65,6 +67,17 @@ internal static class ExternalConfigurationLoader
         using var shapeSource = OpenShapeSource(path);
         using var snapshot = LoadSharedSnapshot(path);
         ValidateApplicationShape(shapeSource, path);
+        // Validate markers in operational settings, including those used by the read-only validator.
+        foreach (var section in new[] { "AllowedHosts", "Portal", "CatalogMonitor", "Entra", "Subscriptions", "Logging", "DataProtection:KeyRingPath" })
+        {
+            if (snapshot.GetSection(section).AsEnumerable().Any(setting =>
+                setting.Key.Contains("REPLACE_ME", StringComparison.Ordinal) ||
+                setting.Value?.Contains("REPLACE_ME", StringComparison.Ordinal) == true))
+            {
+                throw ConfigurationDiagnostics.Error(section.Replace(':', '.') + ".ReplacePlaceholder",
+                    $"External configuration section '{section}' contains the placeholder REPLACE_ME. Set the actual value and restart the application.");
+            }
+        }
 
         var configuration = new ConfigurationManager();
         configuration.AddInMemoryCollection(LoggingDefaults);
@@ -109,7 +122,8 @@ internal static class ExternalConfigurationLoader
         ConfigurationContract.RejectLegacy(configuration);
         if (HasTestFileSetting(configuration))
         {
-            throw new InvalidOperationException("The test-only configuration file override must not appear in application.json. Only isolated Development runners may supply it before configuration loads.");
+            throw ConfigurationDiagnostics.Error("ConfigurationSource.Ambiguous",
+                "The test-only configuration file override must not appear in application.json. Only isolated Development runners may supply it before configuration loads.");
         }
     }
 
@@ -123,11 +137,11 @@ internal static class ExternalConfigurationLoader
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new InvalidOperationException($"Required external configuration file is missing: '{path}'. Provision it from application.Example.json and grant the process identity read access.");
+            throw MissingConfiguration(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"External configuration file cannot be read: '{path}'. Check file access for the process identity and restart the application.");
+            throw UnreadableConfiguration(path);
         }
     }
 
@@ -172,7 +186,7 @@ internal static class ExternalConfigurationLoader
             .SingleOrDefault(property => property.Name.Equals("AllowedHosts", StringComparison.OrdinalIgnoreCase));
         if (allowedHosts.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(allowedHosts.Value.GetString()))
         {
-            throw new InvalidDataException();
+            throw ConfigurationDiagnostics.Error("AllowedHosts.Invalid", "AllowedHosts must contain the approved hostname or hostnames.");
         }
 
         foreach (var section in new (string Name, Type Type)[]
@@ -181,7 +195,6 @@ internal static class ExternalConfigurationLoader
             ("Entra", typeof(EntraOptions)),
             ("CatalogMonitor", typeof(CatalogMonitorOptions)),
             ("Subscriptions", typeof(SubscriptionOptions)),
-            ("Deployment", typeof(DeploymentOptions)),
             ("DataProtection", typeof(PersistentKeyOptions))
         })
         {
@@ -233,10 +246,6 @@ internal static class ExternalConfigurationLoader
                 {
                     CheckShape(property.Value, member.PropertyType, path + "." + member.Name);
                 }
-                else if (type == typeof(DeploymentOptions) || type == typeof(PersistentKeyOptions))
-                {
-                    throw new InvalidDataException();
-                }
             }
         }
     }
@@ -245,16 +254,23 @@ internal static class ExternalConfigurationLoader
 
     private static InvalidOperationException Translate(ClcConfigurationException exception) => exception.Reason switch
     {
-        ClcConfigurationErrorReason.MissingFile => new($"Required external configuration file is missing: '{exception.FilePath}'. Provision it from application.Example.json and grant the process identity read access."),
-        ClcConfigurationErrorReason.UnreadableFile => new($"External configuration file cannot be read: '{exception.FilePath}'. Check file access for the process identity and restart the application."),
-        ClcConfigurationErrorReason.InvalidFrameworkLogLevel => new("External configuration Logging:LogLevel settings must use valid log levels (Trace through None). Correct the logging settings and restart the application."),
+        ClcConfigurationErrorReason.MissingFile => MissingConfiguration(exception.FilePath),
+        ClcConfigurationErrorReason.UnreadableFile => UnreadableConfiguration(exception.FilePath),
+        ClcConfigurationErrorReason.InvalidFrameworkLogLevel => ConfigurationDiagnostics.Error("Logging.LogLevel.Invalid",
+            "External configuration Logging:LogLevel settings must use valid log levels (Trace through None). Correct the logging settings and restart the application."),
         _ => InvalidConfiguration(exception.FilePath)
     };
 
-    private static InvalidOperationException InvalidConfiguration(string path) =>
-        new($"External configuration file contains invalid JSON or application shape: '{path}'. Correct the JSON and restart the application.");
+    private static InvalidOperationException MissingConfiguration(string path) =>
+        ConfigurationDiagnostics.Error("ConfigurationFile.Missing", $"Required external configuration file is missing: '{path}'. Provision it from application.Example.json and grant the process identity read access.");
 
-    internal static void RejectPreLoadSources(IConfigurationRoot? configuration, bool development, bool validation = false)
+    private static InvalidOperationException UnreadableConfiguration(string path) =>
+        ConfigurationDiagnostics.Error("ConfigurationFile.Unreadable", $"External configuration file cannot be read: '{path}'. Check file access for the process identity and restart the application.");
+
+    private static InvalidOperationException InvalidConfiguration(string path) =>
+        ConfigurationDiagnostics.Error("ConfigurationFile.Invalid", $"External configuration file contains invalid JSON or application shape: '{path}'. Correct the JSON and restart the application.");
+
+    internal static void RejectPreLoadSources(IConfigurationRoot? configuration, bool development)
     {
         if (configuration is not null) { ConfigurationContract.RejectLegacy(configuration); }
         using var ambient = (ConfigurationRoot)new ConfigurationBuilder()
@@ -265,7 +281,7 @@ internal static class ExternalConfigurationLoader
         ConfigurationContract.RejectLegacy(ambient);
 
         var hasTestFile = configuration is not null && HasTestFileSetting(configuration) || HasTestFileSetting(ambient);
-        if (hasTestFile && (validation || !development))
+        if (hasTestFile && !development)
         {
             throw new InvalidOperationException("The test-only configuration file override requires Development startup and is forbidden in Production, Staging and deployment validation.");
         }
@@ -284,7 +300,8 @@ internal static class ExternalConfigurationLoader
         catch (Exception exception) when (exception is InvalidOperationException or FormatException or ArgumentException)
         {
             // Binder errors include submitted values; expose only the known section name.
-            throw new InvalidOperationException($"External configuration section '{section}' is missing or has invalid value types. Check application.Example.json and restart the application.");
+            throw ConfigurationDiagnostics.Error(section + ".Invalid",
+                $"External configuration section '{section}' is missing or has invalid value types. Check application.Example.json and restart the application.");
         }
     }
 }
