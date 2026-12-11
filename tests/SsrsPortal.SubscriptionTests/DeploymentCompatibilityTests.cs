@@ -204,23 +204,76 @@ public sealed class DeploymentCompatibilityTests
     {
         using var file = Config();
         var conventionalKeys = Path.Combine(ProgramDataPath.Paths.ApplicationDataDirectory, "Keys");
-        Assert.IsTrue(ValidateFile(file.Path).Valid);
-        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
-        { Assert.AreEqual(conventionalKeys, ApplicationConfiguration.Read(configuration, development: false).Keys.KeyRingPath); }
-
-        file.Document["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "REPLACE_ME" };
-        file.Document["DataProtection"] = new JsonObject { ["KeyStoreCompatibilityId"] = "REPLACE_ME" };
-        file.Save();
-        Assert.IsTrue(ValidateFile(file.Path).Valid);
-        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
-        { Assert.AreEqual(conventionalKeys, ApplicationConfiguration.Read(configuration, development: false).Keys.KeyRingPath); }
-
         var explicitKeys = Path.Combine(Path.GetTempPath(), "existing-keys");
-        file.Document["DataProtection"]!["KeyRingPath"] = explicitKeys;
+        file.Document["Deployment"] = new JsonObject { ["ConfigurationRevision"] = "REPLACE_ME" };
+        foreach (var (settings, expected) in new (JsonObject? Settings, string Expected)[]
+        {
+            (null, conventionalKeys),
+            (new JsonObject(), conventionalKeys),
+            (new JsonObject { ["KeyStoreCompatibilityId"] = "REPLACE_ME" }, conventionalKeys),
+            (new JsonObject { ["KeyRingPath"] = explicitKeys }, explicitKeys),
+            (new JsonObject { ["keyringpath"] = explicitKeys, ["keystorecompatibilityid"] = "REPLACE_ME" }, explicitKeys)
+        })
+        {
+            if (settings is not null) { file.Document["DataProtection"] = settings; }
+            file.Save();
+            var result = ValidateFile(file.Path);
+            Assert.IsTrue(result.Valid, result.Diagnostic);
+            using var configuration = ExternalConfigurationLoader.Load(file.Path);
+            Assert.AreEqual(expected, ApplicationConfiguration.Read(configuration, development: false).Keys.KeyRingPath);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("KeyRingDirectory", false)]
+    [DataRow("SECRET_FIELD_SENTINEL", true)]
+    public void ValidatorAndStartupRejectUnknownDataProtectionSettings(string name, bool explicitPath)
+    {
+        using var file = Config(explicitPath ? Path.Combine(Path.GetTempPath(), "existing-keys") : null);
+        file.Document["DataProtection"] ??= new JsonObject();
+        file.Document["DataProtection"]![name] = "SECRET_VALUE_SENTINEL";
         file.Save();
-        Assert.IsTrue(ValidateFile(file.Path).Valid);
-        using (var configuration = ExternalConfigurationLoader.Load(file.Path))
-        { Assert.AreEqual(explicitKeys, ApplicationConfiguration.Read(configuration, development: false).Keys.KeyRingPath); }
+        var result = ValidateFile(file.Path);
+        Assert.IsFalse(result.Valid);
+        Assert.AreEqual("DataProtection.UnknownSetting", result.Diagnostic);
+        var failure = Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.Load(file.Path));
+        Assert.AreEqual(result.Diagnostic, ConfigurationDiagnostics.Code(failure));
+        StringAssert.Contains(failure.Message, "Use KeyRingPath");
+        Assert.IsFalse(failure.ToString().Contains("SECRET_", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("false")]
+    [DataRow("42")]
+    [DataRow("{}")]
+    [DataRow("[]")]
+    public void ValidatorAndStartupRejectNonStringKeyRingPaths(string json)
+    {
+        using var file = Config();
+        file.Document["DataProtection"] = new JsonObject { ["KeyRingPath"] = JsonNode.Parse(json) };
+        file.Save();
+        var result = ValidateFile(file.Path);
+        Assert.IsFalse(result.Valid);
+        Assert.AreEqual("ConfigurationFile.Invalid", result.Diagnostic);
+        Assert.Throws<InvalidOperationException>(() => ExternalConfigurationLoader.Load(file.Path));
+    }
+
+    [TestMethod]
+    [DataRow("Application/", true, true)]
+    [DataRow("Application/Keys", true, true)]
+    [DataRow(".", true, true)]
+    [DataRow("Application/./Keys/../Keys", true, true)]
+    [DataRow("aPPlication/Keys", true, false)]
+    [DataRow("Application-Keys", false, false)]
+    public void ValidatorChecksKeyPathAgainstTheManagedApplication(string relativePath, bool windowsOverlap, bool unixOverlap)
+    {
+        var keyPath = Path.Combine(ProgramDataPath.Paths.ApplicationDataDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        using var file = Config(keyPath);
+        var result = ValidateFile(file.Path);
+        var overlaps = OperatingSystem.IsWindows() ? windowsOverlap : unixOverlap;
+        Assert.AreEqual(!overlaps, result.Valid);
+        Assert.AreEqual(overlaps ? "DataProtection.KeyRingPath.OverlapsApplication" : null, result.Diagnostic);
     }
 
     [TestMethod]

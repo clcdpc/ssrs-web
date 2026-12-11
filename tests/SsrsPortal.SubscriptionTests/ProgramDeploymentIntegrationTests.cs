@@ -274,6 +274,27 @@ public sealed class ProgramDeploymentIntegrationTests
 
             var success = await RunValidator(publish, configPath);
             Assert.IsTrue(success.Valid, success.Diagnostic);
+
+            var keyConfiguration = configuration.DeepClone().AsObject();
+            var keySettings = new JsonObject { ["KeyRingDirectory"] = keyDirectory };
+            keyConfiguration["DataProtection"] = keySettings;
+            File.WriteAllText(configPath, keyConfiguration.ToJsonString());
+            var unknownKeySetting = await RunValidator(publish, configPath);
+            Assert.AreEqual("DataProtection.UnknownSetting", unknownKeySetting.Diagnostic);
+            var unknownKeyStartup = await RunPublishedArguments(publish, []);
+            Assert.AreNotEqual(0, unknownKeyStartup.ExitCode);
+            StringAssert.Contains(unknownKeyStartup.StandardError, "Remove unrecognized settings from DataProtection");
+
+            keySettings.Remove("KeyRingDirectory");
+            var managedApplication = Path.Combine(root!, "Application");
+            keySettings["KeyRingPath"] = Path.Combine(managedApplication, "Keys");
+            var overlappingConfiguration = Encoding.UTF8.GetBytes(keyConfiguration.ToJsonString());
+            File.WriteAllBytes(configPath, overlappingConfiguration);
+            var overlap = await RunValidator(publish, configPath);
+            Assert.AreEqual("DataProtection.KeyRingPath.OverlapsApplication", overlap.Diagnostic);
+            CollectionAssert.AreEqual(overlappingConfiguration, File.ReadAllBytes(configPath));
+            Assert.IsFalse(Directory.Exists(managedApplication), "Staged validation must leave the installed application path untouched.");
+            File.WriteAllBytes(configPath, configurationBytes);
             Assert.IsFalse(Directory.Exists(keyDirectory), "Configuration validation must not create or require a key directory.");
             Directory.CreateDirectory(keyDirectory);
             LocalFileSystemPolicy.RequireLocalPhysicalPath(keyDirectory, "Synthetic persistent key ring");
@@ -388,6 +409,16 @@ public sealed class ProgramDeploymentIntegrationTests
             var failedStartup = await RunPublishedArguments(publish, ["--environment", "Production", "--urls", ReserveLoopbackAddress()]);
             Assert.AreNotEqual(0, failedStartup.ExitCode);
             StringAssert.Contains(failedStartup.StandardError, "Portal:Diagnostics:ShowDetailsInBrowser");
+            AssertInventory(emptyKeys, keyDirectory);
+
+            // The staged location is external to the installed Application, but is this process's actual content root.
+            keySettings["KeyRingPath"] = publish;
+            File.WriteAllText(configPath, keyConfiguration.ToJsonString());
+            var stagedPathValidation = await RunValidator(publish, configPath);
+            Assert.IsTrue(stagedPathValidation.Valid, stagedPathValidation.Diagnostic);
+            var overlappingStartup = await RunPublishedArguments(publish, []);
+            Assert.AreNotEqual(0, overlappingStartup.ExitCode);
+            StringAssert.Contains(overlappingStartup.StandardError, "key directory must be outside application content");
             AssertInventory(emptyKeys, keyDirectory);
 
             configuration["Portal"]!["Diagnostics"]!["ShowDetailsInBrowser"] = false;

@@ -45,8 +45,7 @@ internal static class ExternalConfigurationLoader
         }
         else
         {
-            var paths = ProgramDataPath.Paths;
-            path = paths.ConfigurationFilePath;
+            path = ConventionalPath;
             RequireLocalPath(path);
             if (!File.Exists(path))
             {
@@ -67,6 +66,13 @@ internal static class ExternalConfigurationLoader
         using var shapeSource = OpenShapeSource(path);
         using var snapshot = LoadSharedSnapshot(path);
         ValidateApplicationShape(shapeSource, path);
+        if (snapshot.GetSection("DataProtection").GetChildren().Any(setting =>
+            !setting.Key.Equals(nameof(PersistentKeyOptions.KeyRingPath), StringComparison.OrdinalIgnoreCase) &&
+            !setting.Key.Equals("KeyStoreCompatibilityId", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw ConfigurationDiagnostics.Error("DataProtection.UnknownSetting",
+                "Remove unrecognized settings from DataProtection. Use KeyRingPath to set an explicit key directory.");
+        }
         // Validate markers in operational settings, including those used by the read-only validator.
         foreach (var section in new[] { "AllowedHosts", "Portal", "CatalogMonitor", "Entra", "Subscriptions", "Logging", "DataProtection:KeyRingPath" })
         {

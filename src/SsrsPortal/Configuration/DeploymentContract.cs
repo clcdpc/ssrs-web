@@ -30,7 +30,13 @@ internal static class DeploymentContract
         try { ExternalConfigurationLoader.RejectPreLoadSources(null, development: false); }
         catch (InvalidOperationException) { return "ConfigurationSource.Ambiguous"; }
 
-        try { expectedPath ??= ExternalConfigurationLoader.ConventionalPath; }
+        string applicationRoot;
+        try
+        {
+            var paths = ProgramDataPath.Paths;
+            expectedPath ??= paths.ConfigurationFilePath;
+            applicationRoot = Path.Combine(paths.ApplicationDataDirectory, "Application");
+        }
         catch (InvalidOperationException) { return "ConfigurationPath.Unavailable"; }
 
         try
@@ -47,12 +53,23 @@ internal static class DeploymentContract
             return "ConfigurationPath.Invalid";
         }
 
+        ApplicationConfiguration settings;
         try
         {
             using var configuration = ExternalConfigurationLoader.Load(request.ConfigurationPath);
-            _ = ApplicationConfiguration.Read(configuration, development: false);
-            return null;
+            settings = ApplicationConfiguration.Read(configuration, development: false);
         }
         catch (InvalidOperationException exception) { return ConfigurationDiagnostics.Code(exception) ?? "ConfigurationFile.Invalid"; }
+
+        try
+        {
+            return PersistentKeys.OverlapsApplication(settings.Keys.KeyRingPath, applicationRoot)
+                ? "DataProtection.KeyRingPath.OverlapsApplication"
+                : null;
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException)
+        {
+            return "DataProtection.KeyRingPath.Invalid";
+        }
     }
 }

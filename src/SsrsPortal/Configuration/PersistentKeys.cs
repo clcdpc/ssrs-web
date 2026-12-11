@@ -22,7 +22,7 @@ internal static class PersistentKeys
         LocalFileSystemPolicy.RequireLocalPhysicalPath(root, "Key directory", driveClassifier);
         LocalFileSystemPolicy.RequireLocalPhysicalPath(applicationRoot, "Application directory", driveClassifier);
         var directory = new DirectoryInfo(root);
-        if (!directory.Exists || SameOrWithin(root, applicationRoot) || SameOrWithin(applicationRoot, root))
+        if (!directory.Exists || OverlapsApplication(root, applicationRoot))
         { throw new InvalidOperationException("The provisioned key directory must be outside application content."); }
 
         var before = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -245,12 +245,16 @@ internal static class PersistentKeys
     private static InvalidOperationException InvalidRing() =>
         new(InvalidRingMessage);
 
+    internal static bool OverlapsApplication(string root, string applicationRoot) =>
+        SameOrWithin(root, applicationRoot) || SameOrWithin(applicationRoot, root);
+
     private static bool SameOrWithin(string path, string root)
     {
         var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return fullPath.Equals(fullRoot, StringComparison.OrdinalIgnoreCase) ||
-            (fullPath + Path.DirectorySeparatorChar).StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return fullPath.Equals(fullRoot, comparison) ||
+            (fullPath + Path.DirectorySeparatorChar).StartsWith(fullRoot + Path.DirectorySeparatorChar, comparison);
     }
 
     internal static void Register(WebApplicationBuilder builder, ApplicationConfiguration settings)
