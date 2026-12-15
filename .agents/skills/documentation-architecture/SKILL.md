@@ -51,22 +51,53 @@ changes their immediate action or decision, and whether it is already documented
    tests to establish current supported behavior. Distinguish what the code
    enforces from operational policy, intended guarantees, and observed live
    results. Do not infer unsupported facts from tests alone.
-4. Determine authoritative locations for major topics and decide what to retain,
-   relocate, consolidate, remove, or clarify. Preserve meaningful technical
-   content as well as operational requirements.
-5. Make the documentation changes. Prefer existing suitable documents over new
-   files; do not impose a universal folder structure. Keep scope proportional
-   to the requested task and project complexity.
+4. Use the implementation to verify claims and find missing steps. A check in
+   code does not by itself create a new operator duty or a requirement to
+   document the check. Establish which inputs and decisions the reader controls.
+5. Identify authoritative homes for the procedures, lookup material and
+   engineering explanations. Treat the current outline as evidence of what
+   exists, without assuming it is the right order or division of work.
 
 For new documentation, perform the same classification and verification for the
 relevant scope. Reuse existing reference and engineering material rather than
 repeating it in new procedural text.
 
-## 3. Write operational guides for the person performing the task
+## 3. Reconstruct each procedure from the task
 
-- Lead with the action. Write direct, imperative instructions in execution order.
-- Make the normal supported path easy to identify and follow end to end. Separate
-  first-time setup or initialization from recurring deployment and maintenance.
+An operational guide helps a person finish a task. Keep technical specifications
+separate. For a rewrite, set aside the original prose after the audit. Shortening
+one paragraph at a time tends to preserve the same interruptions.
+
+1. Name the reader, starting conditions, intended outcome and observable sign
+   of success. Give each routine task a recognizable entry point from the
+   overview or the place the reader is likely to start.
+2. Sketch the shortest complete, safe sequence from that starting point. Trace
+   first-time setup, adoption of an existing installation, and routine changes
+   separately. Branch where the action changes and rejoin at shared steps.
+   A returning operator should be able to skip commissioning entirely.
+3. Write the normal path in execution order. Show one supported way through.
+   Keep mandatory safeguards in that path, including in any copyable command.
+   Link directly to long guarded recipes, complex alternatives and parameter
+   tables at the step where the reader needs them.
+4. End with routine verification. Route failures to diagnosis and distinguish
+   diagnosis from actions that change or restore state. Keep engineering
+   qualification, fault injection and controlled recovery exercises outside
+   routine checks. Make clear when separate acceptance is required.
+5. Reconcile the original material against the new procedure. Account for
+   each prerequisite, action, decision, safety constraint and expected result
+   on every applicable path. Restore omissions at the point of use. Trace
+   meaningful supporting detail to its new home and link it where useful.
+   Resolve conflicts against evidence before discarding older guidance.
+
+Challenge every paragraph. Does the reader need this to complete the current
+task safely? If removing it leaves the next action, decision and verification
+clear, relocate useful detail or remove repetition. Make the procedure as
+concise as reasonably possible without imposing a word budget.
+
+### Write for execution
+
+- Give direct instructions. Describe system behavior only where it changes
+  what to do or what to expect.
 - Identify where commands run, who runs them, required privileges and inputs,
   and what must already be in place. Clearly distinguish required and optional
   steps; mark placeholders and explain how to obtain the actual values.
@@ -85,13 +116,6 @@ repeating it in new procedural text.
   explanations of scripts in procedural documentation. Preserve valuable technical
   explanations in a suitable engineering document instead.
 
-Example: a guide can say "Run Initialize for the target environment. Confirm that
-the required directories exist and the site is stopped. Set the pool credentials
-in IIS Manager." Detailed filesystem separation rationale, identity checks,
-transaction boundaries, and initialization state transitions belong in a reference
-or engineering document, unless they change the operator's next action. Verify
-the actual procedure before using this pattern.
-
 ## 4. Consolidate without losing depth
 
 Maintain one authoritative location for each substantive topic. Repeat a short
@@ -104,8 +128,10 @@ structure and accuracy instead of mechanically shortening it. Preserve meaningfu
 rationale, invariants, limitations, and edge cases. Do not turn it into a dumping
 ground for obsolete text or duplicated prose.
 
-Prefer a small number of coherent documents to a collection of tiny files that
-force readers to navigate repeatedly. Preserve stable entry points and anchors
+Change an unsuitable structure even when it touches more files. Split documents
+when distinct audiences, starting points or lengthy alternatives make a task
+hard to find or follow. Reuse coherent sections where splitting would force
+readers to navigate repeatedly. Preserve stable entry points and anchors
 where reasonable; update inbound links and navigation when moving content. Do
 not set arbitrary word-count, file-count, or line-count targets.
 
@@ -128,7 +154,10 @@ first-time setup, routine deployment, and failure recovery, and as a maintainer
 investigating implementation behavior. For narrower tasks, use the applicable
 perspectives. Check that:
 
-- The next action and expected result are apparent at each step.
+- Start at the actual entry point for each task, including adoption when
+  supported. Can a reader identify prerequisites, follow the steps in order,
+  see decisions and expected results, and stop at success without reading
+  unrelated paths? From a failure, can they find the safe next action?
 - No mandatory step, prerequisite, security requirement, or recovery constraint
   was lost or weakened.
 - Useful technical explanations remain accurate and discoverable.
