@@ -1,5 +1,7 @@
 # SSRS branding
 
+[Operations](../operations/README.md) · [Branding service](../../src/SsrsPortal/Services/SsrsBrandingService.cs) · [PNG validation](../../src/SsrsPortal/Services/PngValidation.cs) · [Live checks](#live-acceptance)
+
 SSRS branding is an optional, read-only enhancement derived from the existing `Portal.ReportServer` setting. It adds no configuration keys, credentials, dependency, database query, worker, or arbitrary proxy route. Automated tests use synthetic responses; the installed DEV REST endpoint, format, permissions, and live presentation remain unverified.
 
 ## Retrieval and identity boundary

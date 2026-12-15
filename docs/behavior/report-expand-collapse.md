@@ -1,5 +1,7 @@
 # SSRS report expand/collapse
 
+[Workspace recovery](report-workspace.md#workspace-links-printing-and-recovery) · [Parser](../../src/SsrsPortal/Services/ReportToggle.cs) · [Execution](../../src/SsrsPortal/Services/ExecutionService.cs) · [Live checks](#live-dev-acceptance)
+
 This reference records the supported expand/collapse behavior and its live acceptance boundary. Browser, SOAP, and layout evidence uses synthetic reports. The fixture `dev-reportviewer-toggle.html` is a structural fixture based on a real DEV standard-viewer capture; it is not a capture of the portal's SOAP HTML5 fragment. No live acceptance of the permanent portal build is claimed.
 
 ## Renderer and SOAP contract
