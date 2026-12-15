@@ -1,0 +1,4 @@
+interface:
+  display_name: "Documentation Architecture"
+  short_description: "Organize concise procedures and detailed technical documentation."
+  default_prompt: "Use $documentation-architecture to review and improve repository documentation."
