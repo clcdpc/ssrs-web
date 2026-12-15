@@ -4,13 +4,27 @@ This document is the current reference for catalog navigation, parameter resolut
 
 ## Catalog and navigation
 
-The catalog is discovered from configured `AllowedRoots`. One bounded recursive `ListChildren` call enumerates each visible, unblocked root; `GetProperties(Hidden)` verifies roots and ancestors. Hidden items and descendants of hidden folders stay hidden. Missing, inaccessible, or malformed ancestor metadata fails closed. The shared cache admits visible `Report` and `LinkedReport` entries under a visible folder ancestry. SSRS resolves linked targets when an alias executes; blocking a report does not block its dependencies, so block an alias directly when required.
+The authorized snapshot follows the [shared catalog policy](../operations/README.md#shared-catalog-policy). A root of `/` permits root-level reports. The catalog and links always resolve names through the filtered snapshot. Hidden, excluded and empty non-navigable folders do not count as entries.
 
-`ExcludedPrefixes` is the global direct blocklist. Folder prefixes block that folder and descendants on segment boundaries, case-insensitively. No name substring rule hides restored, archived, internal, or system items. A configured root of `/` permits root-level reports; the catalog and link routes still resolve names through the filtered authorized snapshot rather than accepting raw SOAP paths.
+Normal catalog entry opens a folder automatically if it is the sole navigable top-level entry. Multiple folders, any root report or linked report, and an empty catalog show **All folders**. Explicit `/?root=true` and `/?folder=` routes open the root. Folder views order tilde-prefixed folders first, then other folders, then reports and linked reports; each group sorts by name using ordinal case-insensitive comparison. A tilde-prefixed report remains in the report group.
 
-On normal catalog entry, the portal opens the only visible root folder automatically only when it is the sole top-level entry. Multiple folders, any root report or linked report, and an empty catalog show **All folders**. Explicit `/?root=true` and `/?folder=` routes open the root. Folder views order tilde-prefixed folders first, then other folders, then reports and linked reports; each group sorts by name using ordinal case-insensitive comparison. A tilde-prefixed report remains in the report group.
+Search is global across the accessible catalog, including while browsing a folder. Clearing search returns to the normal catalog entry behavior. Catalog folders, search results, and reports share one breadcrumb. Global search shows the meaningful root followed by Search results. The meaningful single root omits a redundant All folders ancestor; additional root entries retain it. The breadcrumb marks the current location, keeps literal selectable `>` separators, moves intermediate ancestors into a keyboard-operable menu when space is short, and preserves the full accessible label when text is truncated. Selecting and copying the trail yields the displayed labels and literal separators; closed menu items do not leak into copied text. Keyboard opening, navigation, dismissal, and focus recovery after layout changes are covered by browser checks.
 
-Search is global across the accessible catalog, including while browsing a folder. Clearing search returns to the normal catalog entry behavior. Catalog folders, search results, and reports share one breadcrumb. The meaningful single root omits a redundant All folders ancestor; additional root entries retain it. The breadcrumb marks the current location, keeps literal selectable `>` separators, moves intermediate ancestors into a keyboard-operable menu when space is short, and preserves the full accessible label when text is truncated. Selecting and copying the trail yields the displayed labels and literal separators; closed menu items do not leak into copied text. Keyboard opening, navigation, dismissal, and focus recovery after layout changes are covered by browser checks.
+## Discovery and refresh
+
+- `ListChildren(Recursive=true)` runs once per visible, unblocked root. `GetProperties(Hidden)` checks distinct roots and ancestors absent from that enumeration.
+- Hidden roots/ancestors exclude their scopes. Missing, inaccessible or malformed responses fail refresh. Every ancestor within a root needs visible Folder metadata. Overlapping roots share a catalog and must agree on folders.
+- Remaining Report and LinkedReport items are admitted; folder hierarchy is preserved. Browsing does not retrieve parameters or call `GetItemLink`, `GetItemDefinition`, `GetItemDataSources` or `GetDataSourceContents`. SSRS resolves linked targets when aliases load.
+
+The catalog uses one lifetime, `Portal:CatalogSeconds`. Metadata size, SOAP size, concurrency and request deadlines still apply. No separate inspection caches or retry timers run. Cold browsing waits only for metadata. Callers share one atomic refresh. Cancelling one waiter does not cancel another's producer. The producer has a request-sized deadline and drains/cancels at shutdown. Failure or cancellation publishes nothing partial; a later request retries without a timer.
+
+SQL invalidation increments the catalog generation. Older responses are discarded and shared work repeats before publication. Policy changes also prevent stale publication.
+
+The opaque report ID resolver rejects unknown IDs, folder IDs and raw SSRS paths with 404 before discovery. Known opaque IDs resolve through the current cache, refreshed after TTL expiry, SQL invalidation or policy change. Current roots/blocklist remain authoritative.
+
+Parameters use bounded metadata and typed/cascading validation. Policy is checked across awaits. Membership is checked again before session reservation, preventing stale execution after a deletion/visibility refresh. Reservation also rejects reports from an older global policy. Execution calls `LoadReport`, optional `SetExecutionParameters`, `Render` and `GetExecutionInfo`. Exports reuse Render; authenticated resources use `RenderStream`.
+
+[Catalog diagnosis](../operations/README.md#catalog-cache-operations) · [CatalogService](../../src/SsrsPortal/Services/CatalogService.cs) · [Cache tests](../../tests/SsrsPortal.Tests/CatalogCacheTests.cs)
 
 ## Parameter state, dependencies, and dates
 
@@ -20,7 +34,7 @@ Default provenance is retained separately from selected text. A value still mark
 
 Dependent metadata is resolved under the whole-request deadline and cancellation token, with at most `2n + 2` resolution waves after the initial schema request for `n` parameters. It stops safely if metadata does not converge. Values, choices, parameter counts, SOAP traffic, and request bodies retain their configured bounds.
 
-After the inputs load, **View report** is available even when required values are missing. Submitting commits pending edits and waits for parameter resolution. An invalid submission shows field feedback and keeps the current output in place. Further edits update that feedback, and a valid submission runs the report. Loading and choice failures remain visible during editing. Report links and subscription editing retain their validation feedback.
+The parameter summary follows edits and opens on validation before focus moves to a hidden field. After the inputs load, **View report** is available even when required values are missing. Submitting commits pending edits and waits for parameter resolution. An invalid submission shows field feedback and keeps the current output in place. Further edits update that feedback, and a valid submission runs the report. Loading and choice failures remain visible during editing. Report links and subscription editing retain their validation feedback.
 
 Date defaults, options, and incoming values share one invariant contract:
 
@@ -30,7 +44,7 @@ Date defaults, options, and incoming values share one invariant contract:
 - Ambiguous locale-only dates, month-name formats, invalid calendars or offsets, incomplete times, and fractions beyond seven digits are rejected. There is no unrestricted locale parser.
 - Native date/time fields preserve seconds. Offset-bearing or higher precision values use exact ISO text controls where the native local control cannot represent them.
 
-[Known-record date boundary acceptance](../date-parameter-boundary-acceptance.md) remains **open**. A suitable known-record data set is still needed to compare the stock and custom portals with identical inputs, preserve seconds through default/edit/refresh/submit, and confirm the report's inclusive/exclusive behavior at midnight and 23:59:59. Parameter parsing and exact SOAP transmission do not prove report-query filtering. Record expected and actual rows; track any confirmed report/query discrepancy separately. This work is not complete.
+[Known-record date boundary acceptance](../date-parameter-boundary-acceptance.md) remains **open**. Exact SOAP transport cannot establish how the report filters rows.
 
 ## Option controls
 
@@ -50,7 +64,7 @@ Report rows and global search results open a canonical `/report/...` URL made fr
 
 Query parameter names match SSRS names case-sensitively. Repeated keys carry multiselect values; `:isnull=true` distinguishes null from blank. Boolean values accept `true`/`false` and `1`/`0`. Unsupported controls, duplicate scalars, hidden/unknown names, invalid encodings, and oversized selections produce actionable feedback. Invalid explicit dependent values are not replaced by unrelated defaults.
 
-A bare path or a link containing only the reserved `portal:noExecute` control populates and validates the form without running. A link with real, valid report inputs submits the ordinary authenticated, antiforgery-protected Run form once. The control accepts `true`, `1`, `false`, or `0`, occurs at most once, and is never sent to SOAP. A failed automatic run is not replayed on refresh.
+A bare path or a link containing only the reserved `portal:noExecute` control populates and validates the form without running. Unless `portal:noExecute=true` or `portal:noExecute=1` suppresses it, a link with real, valid report inputs submits the ordinary authenticated, antiforgery-protected Run form once. The control accepts `true`, `1`, `false`, or `0`, occurs at most once, and is never sent to SOAP. A failed automatic run is not replayed on refresh.
 
 **Copy report link** waits for pending dependency resolution and copies the current visible selections, including edits not yet run. It uses repeated multiselect keys and explicit null notation, retains precision/offset text, and excludes hidden inputs, catalog IDs, execution tokens, authentication, and CSRF state. Invalid or oversized selections leave the clipboard unchanged and show feedback. Clipboard use requires the browser permission.
 

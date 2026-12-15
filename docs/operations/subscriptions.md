@@ -1,129 +1,64 @@
 # Application-managed subscriptions
 
-[Back to the operations guide](README.md)
+[Operations](README.md) · [Provision IIS](#deployed-host-subscription-provisioning) · [Upgrade](#upgrades-and-maintenance) · [Investigate delivery](#execution-links-and-delivery-outcomes) · [Revoke access](#revocation-and-inspection) · [Rollback](#rollback) · [Local setup](#local-development-initialization) · [Settings](#configuration-bounds-and-scheduling)
 
-Subscriptions run in the .NET 10 ASP.NET Core/IIS application. Hangfire.AspNetCore + Hangfire.SqlServer dispatch durable, minute-based reconciliation to the `subscriptions` queue, with two workers by default. The dedicated `SsrsWeb` database stores definitions and occurrences under `[subscriptions]`, and Hangfire data under `[HangFire]`. Dapper handles application CRUD.
-
-There is no separate worker, Windows Service, native SSRS subscription or output archive. `Subscriptions.Enabled=false` avoids SQL/Postmark connections and leaves reports available. The dashboard is disabled: ReportViewer is not an administrative policy.
-
-## Local Development initialization
-
-Create an empty `SsrsWeb` database. As a migration administrator, run `scripts/subscriptions/001-Subscriptions.sql` in SSMS. Add the `Subscriptions` example to the protected ProgramData `application.json`: SQL connection, HTTPS portal origin, approved sender and Postmark token. Set `Enabled=true`. Select the Development launch profile or run:
-
-```powershell
-dotnet run --project src/SsrsPortal --no-launch-profile -- --environment Development --urls https://localhost:7443
-```
-
-The process uses its Windows identity. Assign its database user to `SsrsSubscriptionRuntime`. Initial Hangfire creation also requires database `CREATE SCHEMA` and `CREATE TABLE`. If another principal owns `[HangFire]`, permission to alter that schema is required. A database owner can initialize an isolated local database.
-
-An administrator grants these permissions. Keep the setup identity separate from the least-privilege deployed IIS worker account. Before switching identities, run `003-SubscriptionPermissions.sql` and assign its runtime role.
-
-Startup validates configuration and application schema 3. Only in Development, with no Hangfire version row/table, it calls Hangfire 1.8.25's public `SqlServerObjectsInstaller.Install`. It reuses one readiness connection for checks and installation, then verifies Hangfire version 9 before exposing storage to the server or recurring-job manager.
-
-Existing version 9 skips installation. Repeat starts preserve data and need no DDL permissions. Other versioned schemas fail, even in Development; upgrades require a reviewed administrator migration. Concurrent first starts use Hangfire's transactional installation lock. The application never installs `[subscriptions]`.
-
-For manual installation, select `SsrsWeb` in SSMS. As administrator, run `scripts/subscriptions/002-Hangfire.sql`, then `scripts/subscriptions/003-SubscriptionPermissions.sql`. The pinned installer targets `[HangFire]` version 9 and includes upstream attribution and [license provenance](../../scripts/subscriptions/vendor/hangfire/README.md). The separate setup artifact's `Database/Initialize-Subscriptions.ps1` runs application → Hangfire → runtime grants. Manually initialized Development databases skip automatic installation.
-
-SQL connection errors identify the stage and retain `SqlException` as `InnerException` for Visual Studio inspection. Schema errors identify the object and expected/observed versions. SELECT/install permission errors explain required access and manual alternatives. Protected SQL logs are administrator information; messages omit connection strings and provider tokens. Failed checks or installation stop startup before workers or recurring registration start.
+Leave `Subscriptions:Enabled=false` until provisioned. Reports work without SQL delivery or Postmark. **Enabling can send real email**, including missed work. Use an isolated database, approved sender and controlled recipients for tests. Attachments need no portal sign-in. There is no output archive.
 
 ## Deployed-host subscription provisioning
 
-Use this procedure for deployed DEV and Production when subscriptions are required. Both targets run in the `Production` ASP.NET Core environment.
+On DEV and Production use a migration administrator. Both run in `Production`. For an enabled installation [drain old workers first](#upgrades-and-maintenance).
 
-1. Download `ssrs-web-administrative-setup-<run>-<attempt>` from the [release workflow](README.md#release-and-toolkit-reference) for the reviewed source, or generate it from that source before the first deployment with `New-SubscriptionSetupArtifact.ps1`. The separate ZIP contains:
-   - `Database/001-Subscriptions.sql`, pinned Hangfire 1.8.25 `Database/002-Hangfire.sql`, `Database/003-SubscriptionPermissions.sql` and `Database/Initialize-Subscriptions.ps1`.
-   - Hangfire attribution/licenses under `Database/Licenses/Hangfire`; project `LICENSE` and `COPYRIGHT.md` under `Database/Licenses/Project`.
-   - `Operations/Configure-SubscriptionIis.ps1`.
+1. Obtain the [verified setup archive](#setup-archive) for the reviewed commit and separate execution authorization. Create dedicated `SsrsWeb` if absent. Arrange backups, recovery, [TLS](#sql-permissions-and-tls), the AD worker login and database user.
+2. In the extracted setup root use PowerShell 7 with `sqlcmd` on PATH and integrated administrative authentication. Stop on any error.
 
-   The deterministic manifest records exact source and file hashes. The artifact does not authorize execution. For a local rebuild, set `$sourceCommit` to the reviewed release commit in your Git checkout. Generate with `New-SubscriptionSetupArtifact.ps1 -OutputPath "$PWD/artifacts/administrative-setup.zip" -SourceCommit $sourceCommit`, then run `Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip -ExpectedSourceCommit $sourceCommit`. Original SQL bytes and validation are preserved. No operational JSON or credentials ship.
+   ```powershell
+   $sqlServer = Read-Host 'Approved SQL Server hostname or instance'
+   pwsh -NoProfile -File ./Database/Initialize-Subscriptions.ps1 -SqlServer $sqlServer
+   if ($LASTEXITCODE -ne 0) { throw 'Do not enable subscriptions.' }
+   ```
 
-2. As SQL migration administrator, provision a dedicated `SsrsWeb` database, backup/recovery policy, TLS and IIS service-account login/user. Run `pwsh ./Database/Initialize-Subscriptions.ps1 -SqlServer sql.example.invalid` with integrated administrative authentication. Add `-TrustServerCertificate` only to deliberately trust that server's certificate. Alternatively, run all three numbered scripts in order in SSMS.
+3. In `SsrsWeb` verify one application row at version 3 and one Hangfire row at version 9. Assign the worker database user to `SsrsSubscriptionRuntime` and a separate operator to `SsrsSubscriptionAdministrator`. Keep migration rights separate. Neither role needs `db_owner`.
 
-   The application migration uses a transaction/application lock, idempotent creation and an in-place upgrade from version 1 or 2 to version 3. Unsupported versions fail. The pinned Hangfire script installs version 9. Non-Development environments, including Production and Staging, verify both versions at enabled startup. They never perform runtime DDL or automatic upgrades.
+   ```sql
+   SELECT [Version] FROM [subscriptions].[SchemaVersion] WHERE [Id] = 1;
+   SELECT [Version] FROM [HangFire].[Schema];
+   ```
 
-   **Upgrading an enabled v1 or v2 installation:** Stop and drain every portal process sharing the queue, including overlapping IIS workers. Back up the database, run the matching administrative setup, deploy the schema-3 build, then start the pools. Older workers use different claim rules, and v1 workers cannot load the new job signature. Keep queued jobs and history intact. The new worker accepts the old two-argument job on eligible, unclaimed executions and defers to any newer claim.
+4. Merge `Subscriptions` from the [example](../../src/SsrsPortal/application.Example.json) into [protected configuration](README.md#external-configuration-provisioning). Leave it disabled. Set the [connection, public origin and Postmark values](#configuration-bounds-and-scheduling). Verify sender/domain, transactional stream, SQL access and outbound TLS to `https://api.postmarkapp.com/email`, Entra and SSRS.
+5. Verify [IIS startup settings](#existing-iis-settings). Set `Subscriptions:Enabled=true`. Recycle a running compatible pool. For first deployment keep the site and pool stopped with automatic startup disabled through [validation](releases.md#validate-the-host).
 
-3. Assign the IIS database user to `SsrsSubscriptionRuntime`. It permits application SELECT/INSERT/UPDATE, the email-touch procedure and Hangfire DML. It forbids changes to revocations, owner audit or application schema versions, revocation/reinstatement execution, and DDL. Assign a separate operator identity to `SsrsSubscriptionAdministrator`. Neither role needs db_owner; keep migration and runtime/operator identities separate.
+### Check startup
 
-   Integrated SQL credentials use the existing AD pool identity. Enabled configuration requires `Encrypt=Mandatory/Strict`; it rejects SQL credentials, local attach/user instances and persisted security information. `TrustServerCertificate=false` validates the certificate. `true` is accepted in every environment for deliberately trusted infrastructure/self-signed certificates. **`Encrypt=Strict` always validates the certificate. This allowance does not relax the read-only SQL monitor's certificate requirements.**
+After startup check protected logs and Event Viewer for schema and Hangfire failures. Verify the worker starts without interactive login and inspect [queue and delivery status](#execution-links-and-delivery-outcomes). Use [DEV acceptance](../live-acceptance.md#subscription-delivery) for controlled delivery tests.
 
-4. Add the `Subscriptions` section from `application.Example.json` to the [protected `Config\application.json`](README.md#external-configuration-provisioning), preserving existing settings. A typical connection is `Server=sql.example.invalid;Database=SsrsWeb;Integrated Security=true;Encrypt=true;TrustServerCertificate=false`. Keep `Enabled=false` while provisioning the database, IIS and provider settings. Set the real HTTPS portal **origin**, verified Postmark sender, server token and message stream in the external file. Recycle the pool for a running deployment.
+## Upgrades and maintenance
 
-5. Allow outbound TLS to `https://api.postmarkapp.com/email`, plus existing SSRS/Entra and SQL access. Verify the Postmark sender/domain and use an approved transactional stream. Each message defaults to 20 unique recipients, configurable from 1–50 across To/Cc/Bcc. To wins duplicates, then Cc, then Bcc. Owners default to 100 subscriptions. Attachments default to, and cannot exceed, 6 MiB. Base64 plus bounded text stays below Postmark's [10 MB Email API limit](https://postmarkapp.com/developer/api/overview). Provider open/link tracking is disabled.
-
-6. Verify IIS Application Initialization (`Web-AppInit`), the .NET 10 Hosting Bundle and in-process hosting. Fresh commissioning sets AlwaysRunning, preload, initialization after restart, idle timeout zero, a 90-second pool shutdown limit and the locked site ANCM timeout. Install `Web-AppInit` before fresh commissioning. [Application and IIS commissioning](../clc-deployment.md#6-configure-the-application-and-iis)
-
-   For an existing host that needs those lifecycle settings, an IIS administrator can run `pwsh ./Operations/Configure-SubscriptionIis.ps1 -SiteName $siteName -ApplicationPool $applicationPool` from the reviewed setup artifact with the recorded IIS names during approved maintenance. Check the module's canonical IIS `warmup.dll` registration and effective site module with no type or precondition. Verify the locked 60-second site ANCM policy and keep both automatic startup flags disabled through first-deployment validation. [IIS hosting policy](README.md#host-setup)
-
-   The application host retains 45 seconds. Hangfire retains 30 seconds and checks cancellation every second. Test deployment, recycle and stop with running work. SQL recovers abruptly terminated work. See Microsoft's [.NET 10 IIS hosting and initialization](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/iis/?view=aspnetcore-10.0) and Hangfire's [always-running ASP.NET Core hosting](https://docs.hangfire.io/en/latest/deployment-to-production/making-aspnet-app-always-running-on-iis).
-
-7. Enable subscriptions after provisioning. On a new host, leave the site and pool stopped for the first deployment. On a running deployment, recycle the pool after changing configuration. After startup, verify preload and application initialization on restart. Check schema validation and Hangfire startup in protected ProgramData NLog files and Windows Event Viewer, then exercise the [live delivery checks](#rollback-and-dev-acceptance). Recycles and deployments interrupt work. Avoid needless scheduled recycling, keep preload active, and test OS restart/cold start without an interactive user. Instances share SQL occurrence uniqueness and application locks, but worker limits apply per instance. Pause/disable subscriptions before maintenance when delivery must stop.
-
-Local inspection found `Clc.Postmark.Api` 1.0.2's public Send methods synchronous, with no cancellation-token contract. A minimal async, fixed-endpoint adapter instead provides bounded cancellation and explicit ambiguous outcomes, without its extra REST client. It follows the [Postmark Email API contract](https://postmarkapp.com/developer/api/email-api). Hangfire's old transitive Newtonsoft.Json floor is overridden with patched 13.0.4; security auditing remains enabled.
-
-## Configuration bounds and scheduling
-
-All settings belong under `Subscriptions` in the existing external file. Defaults and ranges:
-
-- `Workers`: 2 (1–8).
-- `ExecutionSeconds`: 600 (30–3600).
-- `DeliverySeconds`: 60 (5–120).
-- `MaxRecipients`: 20 (1–50).
-- `MaxSubscriptionsPerOwner`: 100 (1–1000).
-- `MaxAttachmentBytes`: 6291456 (1024–6291456).
-- `MaxAttempts`: 3 (1–5).
-
-`PostmarkServerToken` and `From` are required only when enabled. `PortalBaseUrl` must be an HTTPS origin with no path, query or credentials. Connection `Initial Catalog` must be `SsrsWeb`.
-
-Link and combined delivery check the portal's encoded byte limits and round-trip the resolved inputs through the report link parser at creation, editing, resumption and execution. If a dynamic default fits the byte limits but cannot be reproduced, the execution fails before rendering or delivery with diagnostic `report-link-inputs`. Choose fewer or shorter inputs, or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](README.md#report-link-hosting)
-
-Schedule definitions are independent of Hangfire job IDs. Options include one-time; elapsed-minute intervals (5–10080 minutes); local daily/every N days; selected weekdays/every N weeks; selected month days; relative weekdays (first through fourth or last); and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
-
-Weekly groups start Sunday, anchored to the start week. Monthly groups anchor to the start month; absent day 31 is skipped. Start and optional end are inclusive local wall times in the selected zone. Eastern (`America/New_York`) is the default.
-
-Calendar schedules move a DST gap to the first valid minute. Ambiguous wall times run once, at the earlier UTC instant. Elapsed intervals preserve elapsed minutes through both transitions. Advanced cron follows Cronos's DST semantics, which can differ from calendar schedules. Calendar intervals are not disguised as cron strings.
-
-Creating/editing a recurrence starts at its next occurrence at or after the change; it never backfills before creation. Unchanged schedules retain their next due time. Pausing cancels pending work. Resuming starts from now; a one-time occurrence without an expired end may catch up once. Recipient/parameter edits cancel pending older revisions and fence rendering work before send. Subscription/occurrence uniqueness prevents resuming or editing from resending the same one-time occurrence.
-
-After a prolonged outage, reconciliation selects the **latest** eligible missed occurrence and advances to the next normal occurrence. It supersedes abandoned unsent older/retry work under the execution gate. Active workers keep their gate and are not concurrently replaced. Repeated dispatch, enqueue, restart or reconciliation cannot duplicate occurrence rows or deliver one subscription concurrently.
-
-Dedicated unpooled application connections tie session-owned SQL locks to physical sessions. Hangfire uses separate storage connections. No second timer or scheduling service runs alongside it.
-
-Each dispatch atomically claims up to 100 available occurrences, excluding outstanding claims and subscriptions whose execution lock is held. The dispatcher records the Hangfire job ID on the matching claim after enqueue. The recovery window is 30 minutes or twice `ExecutionSeconds`, whichever is longer. After that window, the dispatcher keeps the claim while its job is Enqueued or Processing in the configured Hangfire SQL storage. A missing or terminal job can be replaced. A matching queued job can still start after expiry until a dispatcher replaces its ID. Pickup checks ownership under the existing SQL lease and clears the claim when the attempt starts. If pickup finds the lock busy, it makes only its matching claim eligible for the next dispatch after the lock is free. The lock protects slow workers for their entire session. After session loss, the next dispatch can recover running work. The send marker determines whether recovery may retry preparation or must record **Unknown**. Retries keep their original backoff.
-
-If Hangfire declines a job, dispatch releases that claim by ID. A storage exception leaves the outcome ambiguous, so the claim survives for pickup or expiry. A crash before enqueue also recovers at expiry. Logs identify declined or ambiguous enqueues, claim replacements and recovery of abandoned running executions. Debug logging shows jobs that could not acquire a lease. Repeated replacements can indicate lock contention, missing jobs or unconfirmed enqueues. Check Hangfire queue age and worker availability.
+1. If delivery must stop, pause or disable subscriptions. Drain and stop **every** worker sharing the queue, including overlapping processes. Back up the database, configuration and keys.
+2. For enabled schema 1 or 2, run the [matching administrative setup](#deployed-host-subscription-provisioning) before deploying the schema-3 build. Preserve jobs, definitions, audit and history. Never restart incompatible workers. [Migration compatibility](../behavior/subscriptions.md#schema-and-worker-startup)
+3. Avoid unnecessary scheduled recycles. After deployment [check startup](#check-startup) and latest missed work. Worker limits apply per instance.
 
 ## Execution, links and delivery outcomes
 
-Validated Entra `TenantId` + `UserObjectId` authorize every management operation. Validated email/preferred_username refresh informational `UserEmail` when available; browser owner fields are ignored. POST/PUT/DELETE retain antiforgery and Staff authorization. Paths are checked against the current catalog before save, during execution and before delivery. Revoked owners cannot create, update or resume subscriptions.
+Match the execution ID, status, diagnostic and provider activity. With appropriate SQL access check queue age and workers in `HangFire`. Never edit job tables or reset send markers.
 
-Each configurable parameter stores Use Default (no frozen values) or explicit values. Missing, explicit null, blank and selected multivalues retain ParameterService semantics. SSRS reevaluates defaults and cascades on every execution. Unattended execution reuses SOAP resolution/load/set/info/render and export MIME/signature/size checks. It has its own bounded deadline and reserves no interactive ReportSession.
+| Status | Action |
+| --- | --- |
+| Pending or Running | Check worker availability, scheduling, queue and [claim recovery](../behavior/subscriptions.md#occurrences-claims-and-recovery). Allow bounded retries for known pre-send transient errors or explicit HTTP 429. |
+| Delivered | Postmark accepted the message. Use MessageID to check provider activity and bounces. Confirm inbox receipt separately. |
+| Failed or Skipped | Inspect diagnostics, schedule, owner and tenant. Failed has no confirmed delivery or automatic attempts remaining. For `report-link-inputs` or oversized links, shorten inputs or use attachment-only delivery. |
+| Unknown | **Never blindly resend.** The provider may have accepted the email. Compare provider activity with execution metadata before considering a deliberate new occurrence. [Send markers and retry limits](../behavior/subscriptions.md#provider-boundary) |
 
-Background SOAP fault content is suppressed. Execution diagnostics/job logs contain stable codes and IDs, never output, parameter values or recipients. User-driven parameter previews retain interactive diagnostic policies. Protect logs and disable query/body tracing.
-
-Links use permanent portal catalog routes, effective visible inputs, case-sensitive repeated keys, null suffixes and URL encoding. Opening them runs fresh data and requires normal Entra/catalog authorization. SSRS metadata cannot distinguish literal hidden defaults from expressions. Any hidden effective input therefore disables link/both delivery with feedback; attachment-only remains available. Oversized/unrepresentable links fail before send, including defaults that grow after creation.
-
-Attachment recipients need no portal authentication to open delivered bytes. Output stays only in bounded processing memory, never archived in SQL or on disk.
-
-Execution statuses:
-
-- **Pending** or **Running**.
-- **Delivered**: Postmark accepted the message, not proof of inbox delivery or no later bounce.
-- **Failed**: failed before accepted delivery.
-- **Unknown**: the provider may have accepted it.
-- **Skipped**.
-
-Known pre-send transient failures and explicit HTTP 429 rejections retry with bounded 2/4-minute exponential backoff, up to `MaxAttempts`. Uncertain transport failures, malformed/oversized success replies, server failures and interrupted sends are **Unknown and never automatically resent**.
-
-The send marker commits before HTTP. Even a crash immediately before HTTP can conservatively leave Unknown, favoring duplicate prevention over automatic recovery. Inspect provider activity manually using the stored MessageID, where confirmed, or execution metadata. Resolve the cause before creating a deliberate new occurrence. **Never reset send markers or blindly retry Unknown rows.**
+Links require normal Entra and catalog access and run fresh data. Hidden effective inputs require attachment-only delivery. Review [encoded byte limits](README.md#report-link-hosting) and [link checks](../behavior/subscriptions.md#links-and-attachments).
 
 ## Revocation and inspection
 
 To remove a tenant, stop or drain every worker sharing the subscription queue, including old IIS processes in an overlapping recycle. Each process loads the allowlist at startup and can still deliver under its previous configuration until it stops. Remove the tenant GUID from `Entra:AllowedTenantIds` in the protected `application.json`. Restart only when the new allowlist contains at least one approved tenant.
 
-Workers check the owner's tenant before preparing a report and again before recording the send marker. A denied occurrence ends as **Failed** with `owner-tenant-not-authorized` and receives no retry. Definitions and execution history are retained. An interrupted occurrence with an existing send marker still recovers as **Unknown**.
+For `owner-tenant-not-authorized` expect Failed without retry. Existing send markers still recover as Unknown. Definitions and history remain intact.
 
-To revoke an individual owner, use a separate SQL identity in `SsrsSubscriptionAdministrator` and run the following procedure.
+### Revoke an owner
+
+Use the separate SQL operator identity in `SsrsSubscriptionAdministrator` against `SsrsWeb`. Replace both sample IDs with the approved tenant and user object GUIDs and supply the incident reason. Removing an interactive role alone does not revoke scheduled work.
 
 ```sql
 EXEC [dbo].[RevokeSubscriptionsForEntraUser]
@@ -135,35 +70,96 @@ SELECT [TenantId],[UserObjectId],[Enabled],[NextDueUtc] FROM [subscriptions].[Su
 SELECT TOP(100) [Id],[SubscriptionId],[OccurrenceUtc],[Status],[Attempts],[Diagnostic],[ProviderMessageId]
 FROM [subscriptions].[Execution] ORDER BY [OccurrenceUtc] DESC;
 SELECT TOP(100) * FROM [subscriptions].[OwnerAudit] ORDER BY [Id] DESC;
--- After approval; subscriptions remain paused until their owner resumes them:
+```
+
+Confirm `Revoked=1`, disabled subscriptions, skipped pending work and an audit row. A successful call records an audit even before the first subscription. Revocation waits for admitted sends and cannot recall accepted messages. A lock or timeout error means completion is unconfirmed. Inspect the audit and retry as needed. [Owner gate and worker checks](../behavior/subscriptions.md#authorization-and-report-preparation)
+
+### Reinstate only after separate approval
+
+Replace the IDs and reason again. Verify the updated owner and audit row. The owner must explicitly resume paused subscriptions.
+
+```sql
 EXEC [dbo].[ReinstateSubscriptionsForEntraUser]
     @TenantId='00000000-0000-0000-0000-000000000001',
     @UserObjectId='00000000-0000-0000-0000-000000000011',
     @Reason=N'Approved reinstatement';
 ```
 
-Every revocation invocation records an audit. Revocation safely works before a user's first subscription, disables existing subscriptions and cancels queued pending work. Execution checks it before running and immediately before delivery.
-
-The final owner gate stays held through provider acceptance/outcome recording. Revocation waits for an admitted send to finish. Once the procedure succeeds, later deliveries cannot pass the gate. It cannot recall accepted messages. A lock/timeout error means revocation failed to complete; investigate and retry. No Microsoft Graph credentials or administrative web UI are involved.
-
-Authorized SQL operators can inspect `[HangFire].[Server]`, `[HangFire].[JobQueue]`, `[HangFire].[Job]` and `[HangFire].[State]` alongside application execution IDs. Do not edit Hangfire tables to resolve delivery ambiguity.
+With separate SQL read authorization inspect `[HangFire].[Server]`, `[HangFire].[JobQueue]`, `[HangFire].[Job]` and `[HangFire].[State]` alongside application execution IDs. Do not edit Hangfire tables to resolve delivery ambiguity.
 
 Back up definition, owner, audit and history tables with the database. History stores diagnostics, not output. Apply organizational retention through a reviewed future migration; this version does not destructively purge subscription/audit history.
 
-## Rollback and DEV acceptance
+<a name="rollback-and-dev-acceptance"></a>
 
-Before rollback, set `Enabled=false` in the protected external file. Restart/drain the old version across all instances, then follow [explicit application-file recovery](troubleshooting.md#deployment-failure-and-explicit-recovery). Preserve the database and backups; no down migration deletes definitions or history. Disabled hosts do not process lingering Hangfire work.
+## Rollback
 
-The IIS toolkit restores managed application files only. It does not roll back the `SsrsWeb` or `HangFire` schemas/data, Postmark deliveries, external configuration or Data Protection keys. Back up subscription SQL state, configuration and keys through their separate infrastructure procedures; the planned DEV `Restore-ClcIisDeployment` check verifies application-file recovery.
+Before rollback, set `Subscriptions:Enabled=false` in the protected external file. Drain and stop all instances using the previous settings. For an unresolved cutover, follow [explicit application-file recovery](troubleshooting.md#deployment-failure-and-explicit-recovery). For an already successful release use a new qualified version. Preserve the database and backups. There is no down migration. Disabled hosts do not process lingering Hangfire work.
+
+The IIS toolkit restores managed application files only. It does not roll back the `SsrsWeb` or `HangFire` schemas/data, Postmark deliveries, external configuration or Data Protection keys. Back up subscription SQL state, configuration and keys through their separate infrastructure procedures.
 
 Reenabling reuses durable state, catches up only the latest missed occurrence, and never automatically resends Unknown. Reenable only an application matching application schema 3 and Hangfire schema 9.
 
-Before declaring DEV acceptance, use the separate administrator-managed setup artifact and verify:
+[Controlled rollback and delivery acceptance](../live-acceptance.md#subscription-delivery)
 
-1. Migrations, TLS and least-privilege runtime/operator roles on dedicated DEV `SsrsWeb`. Confirm Hangfire version 9, application schema 3, restart persistence and no production runtime DDL.
-2. Actual IIS identity and enabled startup configuration. Exercise query-default dates; explicit, null, blank, multiselect and cascading parameters; hidden-input restrictions; all delivery modes/formats; recipient normalization; attachments; and canonical links under real authentication.
-3. Schedules in the selected zone and across DST; pause/resume/edit; recycle/stop/restart without an interactive user; latest missed occurrence recovery; and multiple instances, if deployed.
-4. Revocation during rendering and provider acceptance; reinstatement while paused; transient rejection retries; and ambiguous outcomes that stay Unknown and are never automatically resent.
-5. Bounded logs with codes/IDs but no output, parameter/recipient content, tokens or provider secrets. Verify durable history, owner audit and rollback preserving definitions/backups.
+## Setup archive
 
-SQL integration suites use GUID-named isolated local databases, never operational `SsrsWeb`. Without required Windows/local-SQL access, cases are **skipped or inconclusive, not passing**. Mock delivery and synthetic SQL do not prove live SSRS, IIS, Postmark delivery or inbox receipt.
+Obtain Actions artifact `ssrs-web-administrative-setup-<run>-<attempt>` from the [release producer](../../.github/workflows/release.yml) for the reviewed commit. Extract the Actions download, then `administrative-setup.zip` into a protected directory. Before first deployment or after artifact expiry, [generate and test the archive](../verification.md#packaging-and-repository-checks) at the approved commit. Match `setup-manifest.json` to that SHA and verify the file hashes. Obtain separate execution authorization.
+
+The administrative ZIP contains the database scripts, IIS helper, Hangfire licenses and attribution under `Database/Licenses/Hangfire` and project LICENSE and COPYRIGHT.md under `Database/Licenses/Project`. It preserves SQL bytes and includes no operational JSON or credentials. [Archive builder](../../scripts/release/New-SubscriptionSetupArtifact.ps1)
+
+Use `-TrustServerCertificate` only for a deliberately trusted server. For manual installation instead of the PowerShell command, run `Database/001-Subscriptions.sql`, `Database/002-Hangfire.sql` and `Database/003-SubscriptionPermissions.sql` in order in SSMS against `SsrsWeb`. [Installer provenance](../../scripts/subscriptions/vendor/hangfire/README.md)
+
+## Existing IIS settings
+
+Verify the .NET 10 Hosting Bundle, `Web-AppInit` and [in-process hosting, pool lifecycle and locked ANCM policy](README.md#host-setup). Check canonical IIS `warmup.dll` registration and the effective site module without type or precondition. Fresh commissioning supplies these settings. For existing IIS changes during approved maintenance, run the helper in elevated PowerShell from the extracted setup root. Use names from `Deployment\host.json`. Verify the locked ANCM setting separately.
+
+```powershell
+$siteName = Read-Host 'Recorded IIS site'
+$applicationPool = Read-Host 'Recorded IIS pool'
+pwsh -NoProfile -File ./Operations/Configure-SubscriptionIis.ps1 -SiteName $siteName -ApplicationPool $applicationPool
+if ($LASTEXITCODE -ne 0) { throw 'Inspect IIS before continuing.' }
+```
+
+## Local Development initialization
+
+1. Complete [local DEV setup](../../README.md#run-locally-against-dev-ssrs). Use a dedicated empty local `SsrsWeb` database and the Windows identity that runs the portal. Have a migration administrator run [001-Subscriptions.sql](../../scripts/subscriptions/001-Subscriptions.sql) in that database. The application never installs the application schema.
+2. Choose one Hangfire installation method.
+   - **Manual** — run [002-Hangfire.sql](../../scripts/subscriptions/002-Hangfire.sql) and then [003-SubscriptionPermissions.sql](../../scripts/subscriptions/003-SubscriptionPermissions.sql) as administrator in the same database. Assign the local user's database principal to `SsrsSubscriptionRuntime`.
+   - **Development bootstrap** — only for a missing Hangfire version table or row. A database owner can initialize an isolated local database. Otherwise arrange application runtime access and database `CREATE SCHEMA` and `CREATE TABLE`, plus permission to alter an existing `HangFire` schema owned by another principal. After installation, have the administrator run 003 and assign the runtime role before switching to a least-privilege user. Keep deployed workers separate from setup identities.
+3. Fill in the protected [settings](#configuration-bounds-and-scheduling) with your local SQL connection, HTTPS portal origin, sender, stream and token. Enable and [start the portal](../../README.md#run-locally-against-dev-ssrs). Expect application version 3 and Hangfire version 9. Subsequent starts need no DDL. Other versioned schemas require administrator migration even in Development.
+
+SQL connection errors identify the stage and retain `SqlException` as `InnerException` for Visual Studio inspection. Schema errors identify the object and expected/observed versions. SELECT/install permission errors explain required access and manual alternatives. Protected SQL logs are administrator information; messages omit connection strings and provider tokens. Failed checks or installation stop startup before workers or recurring registration start.
+
+## Configuration bounds and scheduling
+
+Use these keys under `Subscriptions` in the protected file. [Validator](../../src/SsrsPortal/Subscriptions/SubscriptionModels.cs)
+
+| Key | Value when enabled |
+| --- | --- |
+| `ConnectionString` | Require `Initial Catalog` (Database) `SsrsWeb`. Replace the example host in `Server=sql.example.invalid;Database=SsrsWeb;Integrated Security=true;Encrypt=true;TrustServerCertificate=false`. Use the actual Windows identity. |
+| `PortalBaseUrl` | Public HTTPS origin without credentials, additional path, query or fragment |
+| `PostmarkServerToken`, `From` | Protected nonblank server token and verified plain sender email |
+| `MessageStream` | `outbound` by default, nonblank, up to 100 characters. No control characters in stream or token. |
+| `Workers` | 2 (1–8) |
+| `ExecutionSeconds` | 600 (30–3,600) |
+| `DeliverySeconds` | 60 (5–120) |
+| `MaxRecipients` | 20 (1–50 unique addresses). At least one To address. To wins duplicates, then Cc, then Bcc. |
+| `MaxSubscriptionsPerOwner` | 100 (1–1,000) |
+| `MaxAttachmentBytes` | 6,291,456 (1,024–6,291,456) |
+| `MaxAttempts` | 3 (1–5) |
+
+### SQL permissions and TLS
+
+The runtime role grants schema and owner reads, `TouchOwner` execution, SELECT/INSERT/UPDATE for definitions and executions and Hangfire DML. It grants no DDL, revocation, reinstatement or direct owner/audit/schema-version changes. Check for additional inherited permissions.
+
+Integrated SQL credentials use the existing AD pool identity. Enabled configuration requires `Encrypt=Mandatory/Strict`; it rejects SQL credentials, local attach/user instances and persisted security information. `TrustServerCertificate=false` validates the certificate. `true` is accepted in every environment for deliberately trusted infrastructure/self-signed certificates. **`Encrypt=Strict` always validates the certificate. This allowance does not relax the read-only SQL monitor's certificate requirements.**
+
+### Schedule behavior
+
+Schedule definitions are independent of Hangfire job IDs. Options include one-time runs, elapsed intervals (5–10,080 minutes), daily (every 1–366 days), selected weekdays (every 1–52 weeks), selected month days or relative weekdays (first through fourth or last, every 1–12 months), and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
+
+Weekly groups start Sunday, anchored to the start week. Monthly groups anchor to the start month; absent day 31 is skipped. Start and optional end are inclusive local wall times in the selected zone. Eastern (`America/New_York`) is the default.
+
+Calendar schedules move a DST gap to the first valid minute. Ambiguous wall times run once, at the earlier UTC instant. Elapsed intervals preserve elapsed minutes through both transitions. Advanced cron follows Cronos's DST semantics, which can differ from calendar schedules. Calendar intervals are not disguised as cron strings.
+
+Set a minute-aligned start in 2000–2099 and an optional end no earlier than the start, through 2100. After an outage expect only the latest eligible missed occurrence. Pause cancels pending work. Resume starts from now with possible one-time catch-up. [Editing, claim expiry and dispatch recovery](../behavior/subscriptions.md#occurrences-claims-and-recovery)

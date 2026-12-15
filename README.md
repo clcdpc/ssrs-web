@@ -4,13 +4,38 @@ A .NET 10 Razor Pages portal for browsing SSRS reports, entering parameters, vie
 
 Staff in approved Microsoft Entra tenants need the `ReportViewer` role. Everyone shares the catalog defined by `AllowedRoots` and `ExcludedPrefixes`. SSRS uses the Windows process/IIS service-account identity, not the signed-in user's identity. SSRS controls report definitions, dependencies, credentials, and execution.
 
-Optional [subscriptions](docs/operations/subscriptions.md) use SQL Server, Hangfire, and Postmark without archiving output. The optional read-only [SQL monitor](docs/operations/catalog-monitor.md) refreshes catalog metadata; it never grants access.
+Optional [subscriptions](docs/operations/subscriptions.md) use SQL Server, Hangfire, and Postmark without archiving output. The optional read-only [SQL monitor](docs/operations/catalog-monitor.md) triggers catalog refreshes. It never grants access.
 
-To commission a DEV or Production IIS host, follow the [SSRS Web Deployment and Commissioning Guide](docs/clc-deployment.md). Use [operations](docs/operations/README.md) for application configuration, Entra and keys, and [troubleshooting](docs/operations/troubleshooting.md) for logging and recovery.
+## Documentation
+
+| Task | Start here |
+| --- | --- |
+| Prepare a target | [GitHub and Windows prerequisites](docs/clc-deployment.md#1-verify-github-configuration) · [Fresh IIS](docs/clc-deployment.md#5-preview-and-initialize-iis) · [Adopt existing IIS](docs/clc-deployment.md#existing-managed-hosts) |
+| Configure the portal | [First configuration](docs/clc-deployment.md#6-configure-the-application-and-iis) · [Change settings](docs/operations/README.md#protecting-and-changing-configuration) · [Staff access](docs/operations/README.md#registration-and-assignment) |
+| Release | [Validate a target](docs/operations/releases.md#validate-the-host) · [Deploy DEV or Production](docs/operations/releases.md) · [Verify success](docs/operations/releases.md#verify-the-release) |
+| Resolve an incident | [Diagnose symptoms](docs/operations/troubleshooting.md) · [Retry, restore or repair](docs/operations/troubleshooting.md#deployment-failure-and-explicit-recovery) |
+| Look up a setting or contract | [Operations reference](docs/operations/README.md) · [Release and IIS lifecycle](docs/behavior/deployment.md) · [Delivery](docs/behavior/subscriptions.md) |
+| Develop and test | [Local DEV SSRS](#run-locally-against-dev-ssrs) · [Synthetic checks](#verification) · [Packaging, CI and SQL](docs/verification.md) · [Live acceptance](#live-acceptance) |
+| Understand report behavior | [Catalog and workspace](docs/behavior/report-workspace.md) · [Expand/collapse](docs/behavior/report-expand-collapse.md) · [Branding](docs/behavior/ssrs-branding.md) · [SOAP fixtures](tests/SsrsPortal.Tests/Fixtures/README.md) |
+
+## Run locally against DEV SSRS
+
+Use a Windows development machine with the [repository SDK](global.json) and approved DEV access. The local build runs in `Development` under your Windows identity. Use the [synthetic checks](#verification) if you don't have live access.
+
+1. From the repository root, restore with `dotnet restore SsrsPortal.slnx --locked-mode` and trust the local HTTPS certificate with `dotnet dev-certs https --trust`.
+2. Locate `clc-ssrs-web\Config\application.json` under native ProgramData. Preserve an existing file. If absent, run the command below once and expect setup instructions and a stop after starter creation. Arrange [protected access](docs/operations/README.md#protecting-and-changing-configuration) before entering secrets.
+3. Set `AllowedHosts` for `localhost`. Replace all `REPLACE_ME` values, including the HTTPS DEV `/ReportServer` endpoint, catalog roots, Entra client ID, secret and allowed tenant GUIDs. Review exclusions under `GlobalBlocklist`. Keep `Portal:UseMock` and `Portal:TestAuth` false. Grant the process identity the approved [SSRS access](docs/operations/README.md#shared-catalog-policy).
+4. Register `https://localhost:7443/signin-oidc` as a Web redirect URI and obtain the exact [ReportViewer role](docs/operations/README.md#registration-and-assignment). Start or restart from the repository root.
+
+```powershell
+dotnet run --project src/SsrsPortal --no-launch-profile -- --environment Development --urls https://localhost:7443
+```
+
+Open [the local portal](https://localhost:7443), sign in and check the expected catalog. Invalid settings stop startup. Restart after edits. Reserve mock authentication and temporary configuration overrides for isolated Development tests. Leave subscriptions disabled unless you have completed [local subscription setup](docs/operations/subscriptions.md#local-development-initialization).
 
 ## Verification
 
-Install the SDK in [global.json](global.json), PowerShell 7+, and Node.js 24 (the CI version). Run from the repository root:
+Install the SDK in [global.json](global.json), PowerShell 7+, and Node.js 24 (the CI version). Run from the repository root in PowerShell. Stop on a failed command.
 
 ```powershell
 dotnet restore SsrsPortal.slnx --locked-mode
@@ -22,86 +47,19 @@ npx --no-install playwright install chromium
 pwsh -NoProfile -File ./scripts/Test-Portal.ps1
 ```
 
-The browser runner starts an isolated synthetic portal with temporary configuration and an available HTTPS port, then cleans up. It never uses ProgramData configuration or live Entra/SSRS services. On Linux, use `npx --no-install playwright install --with-deps chromium` to install the required libraries and fonts as CI does.
+The browser runner starts an isolated synthetic portal with temporary configuration and an available HTTPS port, then cleans up. It never uses ProgramData configuration or live Entra/SSRS services. On Linux, install the required libraries and fonts with `npx --no-install playwright install --with-deps chromium` before starting the browser runner.
 
-Use `-Port` or `-BrowserExecutable` to override the runner defaults. Browser selection is: explicit argument, `PORTAL_BROWSER_EXECUTABLE`, Windows Edge if available, then Playwright Chromium. For an already running synthetic portal, use `npm run test:browser`; `PORTAL_BASE_URL` defaults to `https://localhost:7443`.
+Use `-Port` or `-BrowserExecutable` to override the runner defaults. The runner prefers an explicit executable, then `PORTAL_BROWSER_EXECUTABLE`, then Windows Edge when available, then Playwright Chromium. Pass `-BrowserExecutable ''` to select managed Chromium on Windows. For an already running synthetic portal, use `npm run test:browser`; `PORTAL_BASE_URL` defaults to `https://localhost:7443`.
 
-Run the remaining packaging, dependency, and repository checks:
-
-```powershell
-dotnet publish src/SsrsPortal/SsrsPortal.csproj -c Release --no-build --no-restore -o artifacts/publish
-pwsh -NoProfile -File ./scripts/release/Export-ThirdPartyNotices.ps1 -PublishDirectory artifacts/publish
-$sourceCommit = git rev-parse HEAD # For a release rebuild, use the reviewed tag commit.
-pwsh -NoProfile -File ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath "$PWD/artifacts/administrative-setup.zip" -SourceCommit $sourceCommit
-pwsh -NoProfile -File ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory artifacts/publish -AdministrationArchive artifacts/administrative-setup.zip -ExpectedSourceCommit $sourceCommit
-python tests/release/test_setup_archive.py
-dotnet list SsrsPortal.slnx package --vulnerable --include-transitive
-npm audit --audit-level=low
-node --test scripts/check-generated-artifacts.test.cjs
-node scripts/check-generated-artifacts.cjs
-git diff --check
-```
-
-Keep generated screenshots, logs, builds, and downloads under ignored `artifacts/`. [CI](.github/workflows/verify.yml) runs on PR updates and cancels superseded runs. Ordinary CI uses GitHub-hosted `ubuntu-latest` for Linux/browser checks and GitHub-hosted Windows for compatibility checks, admitting only trusted same-repository pull requests. After Chromium setup succeeds, each independent browser suite runs even if an earlier suite fails. The hosted Windows job checks the consumer contract, release packaging, deployment compatibility and workflow syntax against the pinned toolkit. Run the [workflow syntax command](.github/workflows/verify.yml) from the repository root. The pinned actionlint version needs the single diagnostic exception for GitHub's `concurrency.queue` key.
-
-Windows CI also starts a private SQL Server Express LocalDB instance with the runner's Windows identity. Both subscription SQL suites create GUID-named fixture databases. Discovery must match each suite's checked-in `*.required-cases.txt` list, including data rows, and each discovered case must pass in the TRX results. A separate CI step verifies both suites' output for the current run before artifact upload. The fixtures use the default MSTest method and data-row names. Update the corresponding list when intentionally adding, renaming, or removing cases. After the Release build, run `./scripts/Test-SubscriptionSql.ps1` to require the same coverage against a local default SQL Server where your Windows account is a SQL sysadmin. Ordinary `dotnet test` reports unavailable SQL fixtures as inconclusive.
-
-To reproduce the Windows contract checks, set `$toolkit` to a checkout of the pinned revision and `$pesterManifest` to the Pester manifest provisioned by the test tool installer. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json) · [Test tool installer](scripts/release/Initialize-ToolkitTestTools.ps1)
-
-The compatibility suite includes the upstream commissioning wrapper, host preflight, IIS lifecycle and archive regressions. Native IIS preflight requires an elevated Windows Server 2022 PowerShell session with IIS and the supported .NET 10 Hosting Bundle. Record unavailable native checks as **NOT RUN**. The beta.20 foundation job ran its disposable Windows IIS qualification. [Upstream qualification](https://github.com/clcdpc/clc-deployment/actions/runs/48856815787/job/150236700749)
-
-```powershell
-. (Join-Path $toolkit 'tools/HostedScratch.ps1')
-$scratch = New-ClcHostedScratchDirectory
-try {
-    ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit -PesterManifest $pesterManifest
-    pwsh -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -OutputDirectory (Join-Path $scratch 'qualification')
-    if ($LASTEXITCODE -ne 0) { throw "Package qualification exited with code $LASTEXITCODE." }
-    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
-} catch {
-    Write-Warning "Qualification scratch directory: $scratch"
-    throw
-}
-```
+Continue with [packaging, dependency and repository checks](docs/verification.md), including the additional browser suites and Windows compatibility checks. Keep generated evidence under ignored `artifacts/`.
 
 ## Tagged releases
 
-The [tag workflow](.github/workflows/release.yml) qualifies and publishes an immutable GitHub Release on hosted runners. The combined shared workflow verifies the qualified artifact, publishes it, and routes eligible releases to the dedicated Windows target. Authorized DEV tags may select unmerged source. Stable tags require protected `master` ancestry. Beta and RC publish artifacts only.
-
-Commission from protected `master` using the ordinary `ssrs-web-dev` or `ssrs-web-production` environment with `deployment: false`. For a fresh host, run **Preview** and **Initialize**, configure the IIS pool credentials locally, finish external provisioning, then run **Validate**. For an existing dedicated host with fresh deployment storage, use **Adopt existing** with Preview and Initialize. See the [DEVWEB handoff](docs/clc-deployment.md#devweb-fresh-state-handoff) for the pilot. Tagged releases retain GitHub deployment tracking. [Commissioning guide](docs/clc-deployment.md)
-
-The shared workflows and toolkit are pinned to commit `35c62247da6891725c725f77006d361710212182`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.20`. [Clc.Deployment v0.1.0-beta.20](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.20) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.20)
-
-Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
-
-## Run locally against DEV SSRS
-
-This workflow runs a local build in the `Development` environment with the local process's Windows identity.
-
-1. Use the native ProgramData application directory `clc-ssrs-web` on the development machine. Preserve existing files and protect credentials. If the file is absent, the first local startup creates a starter file and stops. [Configuration provisioning](docs/operations/README.md#external-configuration-provisioning)
-2. Set the DEV HTTPS `/ReportServer` URL, roots and exclusions, Entra client ID and secret, and approved tenants. Keep `Portal:UseMock` and `Portal:TestAuth` false. Grant the local process identity the approved DEV SSRS access.
-3. Allow `https://localhost:7443/signin-oidc` in Entra and assign staff the exact `ReportViewer` role. See [Entra setup](docs/operations/README.md#multi-tenant-entra-onboarding-and-global-catalog-policy).
-4. Start the portal:
-
-```powershell
-dotnet dev-certs https --trust
-dotnet run --project src/SsrsPortal --no-launch-profile -- --environment Development --urls https://localhost:7443
-```
-
-Open [https://localhost:7443](https://localhost:7443). The external file supplies operational settings and loads once at startup. Restart after edits. Placeholders or invalid configuration stop startup. Use mock authentication and temporary configuration overrides only for isolated Development tests.
-
-Subscriptions are disabled by default. Follow the [local subscription setup](docs/operations/subscriptions.md#local-development-initialization) to enable them in Development.
-
-## Documentation
-
-- [Operations](docs/operations/README.md) and [troubleshooting](docs/operations/troubleshooting.md): configuration, IIS, Entra, logs, and diagnostics.
-- [Report workspace](docs/behavior/report-workspace.md), [expand/collapse](docs/behavior/report-expand-collapse.md), and [branding](docs/behavior/ssrs-branding.md): current behavior and limits.
-- [SSRS Web Deployment and Commissioning Guide](docs/clc-deployment.md) for GitHub setup, Windows runners, IIS initialization, tagged deployment and live acceptance.
-- [SOAP and renderer fixtures](tests/SsrsPortal.Tests/Fixtures/README.md): protocol expectations and synthetic coverage.
+[Commission each host](docs/clc-deployment.md) from protected `master`. Both run in `Production`. [Authorized tags](docs/operations/releases.md) trigger hosted qualification and immutable publication. DEV tags may deploy unmerged changes. Stable tags deploy only from protected `master` history. Deployment is tracked and unattended. Beta and RC only publish.
 
 ## Live acceptance
 
-Synthetic tests do not prove live IIS/Entra/AD, SSRS/SQL, delivery, export fidelity, accessibility, or load behavior. Missing Windows/local-SQL prerequisites mean skipped or inconclusive tests, not passes. Complete the [live gates](docs/operations/README.md#live-gate-checklist), including report streams and cancellation/isolation. [Known-record date boundaries](docs/date-parameter-boundary-acceptance.md) remain open. The revised SQL monitor query has not run against DEV; the SSRS product build remains unverified.
+Synthetic tests do not prove live IIS/Entra/AD, SSRS/SQL, delivery, export fidelity, accessibility, or load behavior. Missing Windows/local-SQL prerequisites mean skipped or inconclusive tests, not passes. Complete the [live gates](docs/live-acceptance.md), including report streams and cancellation/isolation. [Known-record date boundaries](docs/date-parameter-boundary-acceptance.md) remain open. The revised SQL monitor query has not run against DEV; the SSRS product build remains unverified.
 
 ## Contributing
 
