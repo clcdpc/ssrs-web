@@ -1,6 +1,6 @@
 # Contributor verification
 
-Start with [restore, build, tests and synthetic browser setup](../README.md#verification). The checks below reproduce the remaining parts of [CI](../.github/workflows/verify.yml). Use the [live gates](operations/README.md#live-gate-checklist) separately for a commissioned deployment.
+Start with [restore, build, tests and synthetic browser setup](../README.md#verification). The checks below reproduce the remaining parts of [CI](../.github/workflows/verify.yml). Use the [live gates](live-acceptance.md#live-gate-checklist) separately for a commissioned deployment.
 
 If NuGet reports a content hash mismatch, preserve the lock files. In a fresh PowerShell session at the repository root, repeat the locked restore with an unused cache and no HTTP cache. Keep the same session for the build and subsequent checks. If the mismatch persists, stop and investigate the package source and lock provenance.
 

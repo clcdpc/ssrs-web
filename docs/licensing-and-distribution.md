@@ -12,7 +12,7 @@ Before enabling network access, verify that the release's **Source code and lice
 
 Release builds compile the full commit into assembly metadata. The manifest records the repository and full SHA. The MIT-licensed `Clc.Deployment.AspNetCore` companion retains separate attribution and exact source/provenance information. Its MIT license adds no AGPL network source-sharing obligations. The portal's AGPL obligations remain.
 
-[Tagged deployment](clc-deployment.md#8-preflight-and-deploy-an-authorized-release) · [Release identity](behavior/deployment.md#from-tag-to-receipt)
+[Tagged deployment](operations/releases.md) · [Release identity](behavior/deployment.md#from-tag-to-receipt)
 
 ## Third-party and binary notices
 

@@ -18,7 +18,7 @@ Existing version 9 skips installation. Repeat starts preserve data and need no D
 
 The [worker](../../src/SsrsPortal/Subscriptions/SubscriptionJobs.cs) accepts the old two-argument job for eligible unclaimed work and defers to newer claims. Old workers use incompatible claim rules, and v1 cannot load the new signature. Drain them before migration.
 
-Hangfire checks cancellation every second and has 30 seconds for shutdown within the [IIS shutdown budgets](deployment.md#from-tag-to-receipt). Unfinished work survives in SQL. [IIS hosting](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/iis/?view=aspnetcore-10.0) · [Always-running Hangfire](https://docs.hangfire.io/en/latest/deployment-to-production/making-aspnet-app-always-running-on-iis)
+Hangfire checks cancellation every second and has 30 seconds for shutdown within the [IIS shutdown budgets](deployment.md#from-tag-to-receipt). Unfinished work survives in SQL. [IIS hosting](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/iis/?view=aspnetcore-10.0) · [Always-running Hangfire](https://docs.hangfire.io/en/latest/deployment-to-production/making-aspnet-app-always-running.html)
 
 ## Occurrences, claims and recovery
 
@@ -53,3 +53,13 @@ The [Postmark adapter](../../src/SsrsPortal/Subscriptions/PostmarkDelivery.cs) d
 Local inspection found `Clc.Postmark.Api` 1.0.2's public Send methods synchronous, with no cancellation-token contract. A minimal async, fixed-endpoint adapter instead provides bounded cancellation and explicit ambiguous outcomes, without its extra REST client. It follows the [Postmark Email API contract](https://postmarkapp.com/developer/api/email-api). Hangfire's old transitive Newtonsoft.Json floor is overridden with patched 13.0.4; security auditing remains enabled.
 
 The worker commits its send marker before HTTP and disables automatic Hangfire retries for delivery. A crash even just before transmission can therefore leave an Unknown result. This favors avoiding duplicate email over automatic recovery. Explicit 429 rejection permits bounded retry. Other uncertain outcomes require [operator inspection](../operations/subscriptions.md#execution-links-and-delivery-outcomes).
+
+Known pre-send transient failures and explicit HTTP 429 rejections retry with bounded exponential backoff (2 and 4 minutes at the default attempt limit, then 8 and 16 if configured), up to `MaxAttempts`. Uncertain transport failures, malformed/oversized success replies, server failures and interrupted sends are **Unknown and never automatically resent**.
+
+## Links and attachments
+
+Link and combined delivery check the portal's encoded byte limits and round-trip the resolved inputs through the report link parser at creation, editing, resumption and execution. If a dynamic default fits the byte limits but cannot be reproduced, the execution fails before rendering or delivery with diagnostic `report-link-inputs`. Choose fewer or shorter inputs, or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](../operations/README.md#report-link-hosting)
+
+Links use permanent portal catalog routes, effective visible inputs, case-sensitive repeated keys, null suffixes and URL encoding. Opening them runs fresh data and requires normal Entra/catalog authorization. SSRS metadata cannot distinguish literal hidden defaults from expressions. Any hidden effective input therefore disables link/both delivery with feedback; attachment-only remains available. Oversized/unrepresentable links fail before send, including defaults that grow after creation.
+
+Attachment recipients need no portal authentication to open delivered bytes. Output stays only in bounded processing memory, never archived in SQL or on disk.

@@ -20,4 +20,4 @@ These checks establish parameter transport. Report filtering still requires a kn
 
 ## Acceptance
 
-Record the known DEV rows and expected and actual results for both portals. Close only when the comparison verifies the report’s boundary behavior. [Live gates](operations/README.md#live-gate-checklist)
+Record the known DEV rows and expected and actual results for both portals. Close only when the comparison verifies the report’s boundary behavior. [Live gates](live-acceptance.md#live-gate-checklist)

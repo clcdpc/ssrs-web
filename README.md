@@ -10,11 +10,13 @@ Optional [subscriptions](docs/operations/subscriptions.md) use SQL Server, Hangf
 
 | Task | Start here |
 | --- | --- |
-| Develop and test | [Local DEV SSRS](#run-locally-against-dev-ssrs) · [Synthetic checks](#verification) · [Packaging, CI and SQL tests](docs/verification.md) |
-| Prepare a server | [Commission or adopt IIS](docs/clc-deployment.md) · [Host settings and permissions](docs/operations/README.md#host-setup) |
-| Ship a release | [Tagged releases](#tagged-releases) · [Validate the host](docs/clc-deployment.md#7-validate-the-deployment-host) · [Push and verify](docs/clc-deployment.md#8-preflight-and-deploy-an-authorized-release) |
-| Operate the portal | [Configuration and maintenance](docs/operations/README.md) · [Entra access](docs/operations/README.md#registration-and-assignment) · [Troubleshooting and recovery](docs/operations/troubleshooting.md) |
-| Understand the implementation | [Release and IIS lifecycle](docs/behavior/deployment.md) · [Catalog and workspace](docs/behavior/report-workspace.md) · [Expand/collapse](docs/behavior/report-expand-collapse.md) · [Branding](docs/behavior/ssrs-branding.md) · [Delivery](docs/behavior/subscriptions.md) · [SOAP fixtures](tests/SsrsPortal.Tests/Fixtures/README.md) |
+| Prepare a target | [GitHub and Windows prerequisites](docs/clc-deployment.md#1-verify-github-configuration) · [Fresh IIS](docs/clc-deployment.md#5-preview-and-initialize-iis) · [Adopt existing IIS](docs/clc-deployment.md#existing-managed-hosts) |
+| Configure the portal | [First configuration](docs/clc-deployment.md#6-configure-the-application-and-iis) · [Change settings](docs/operations/README.md#protecting-and-changing-configuration) · [Staff access](docs/operations/README.md#registration-and-assignment) |
+| Release | [Validate a target](docs/operations/releases.md#validate-the-host) · [Deploy DEV or Production](docs/operations/releases.md) · [Verify success](docs/operations/releases.md#verify-the-release) |
+| Resolve an incident | [Diagnose symptoms](docs/operations/troubleshooting.md) · [Retry, restore or repair](docs/operations/troubleshooting.md#deployment-failure-and-explicit-recovery) |
+| Look up a setting or contract | [Operations reference](docs/operations/README.md) · [Release and IIS lifecycle](docs/behavior/deployment.md) · [Delivery](docs/behavior/subscriptions.md) |
+| Develop and test | [Local DEV SSRS](#run-locally-against-dev-ssrs) · [Synthetic checks](#verification) · [Packaging, CI and SQL](docs/verification.md) · [Live acceptance](#live-acceptance) |
+| Understand report behavior | [Catalog and workspace](docs/behavior/report-workspace.md) · [Expand/collapse](docs/behavior/report-expand-collapse.md) · [Branding](docs/behavior/ssrs-branding.md) · [SOAP fixtures](tests/SsrsPortal.Tests/Fixtures/README.md) |
 
 ## Run locally against DEV SSRS
 
@@ -53,13 +55,11 @@ Continue with [packaging, dependency and repository checks](docs/verification.md
 
 ## Tagged releases
 
-Commission each dedicated server from protected `master` first. Both deployed targets run in `Production`. An authorized tag push starts hosted qualification and immutable publication. DEV tags may use unmerged source. Stable tags require protected `master` ancestry. Both deploy unattended with GitHub tracking. Beta and RC publish only.
-
-[Commissioning guide](docs/clc-deployment.md) · [Routine deployment](docs/clc-deployment.md#8-preflight-and-deploy-an-authorized-release) · [Version pins and contracts](docs/operations/README.md#release-and-toolkit-reference)
+[Commission each host](docs/clc-deployment.md) from protected `master`. Both run in `Production`. [Authorized tags](docs/operations/releases.md) trigger hosted qualification and immutable publication. DEV tags may deploy unmerged changes. Stable tags deploy only from protected `master` history. Deployment is tracked and unattended. Beta and RC only publish.
 
 ## Live acceptance
 
-Synthetic tests do not prove live IIS/Entra/AD, SSRS/SQL, delivery, export fidelity, accessibility, or load behavior. Missing Windows/local-SQL prerequisites mean skipped or inconclusive tests, not passes. Complete the [live gates](docs/operations/README.md#live-gate-checklist), including report streams and cancellation/isolation. [Known-record date boundaries](docs/date-parameter-boundary-acceptance.md) remain open. The revised SQL monitor query has not run against DEV; the SSRS product build remains unverified.
+Synthetic tests do not prove live IIS/Entra/AD, SSRS/SQL, delivery, export fidelity, accessibility, or load behavior. Missing Windows/local-SQL prerequisites mean skipped or inconclusive tests, not passes. Complete the [live gates](docs/live-acceptance.md), including report streams and cancellation/isolation. [Known-record date boundaries](docs/date-parameter-boundary-acceptance.md) remain open. The revised SQL monitor query has not run against DEV; the SSRS product build remains unverified.
 
 ## Contributing
 
