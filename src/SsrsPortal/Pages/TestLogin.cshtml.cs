@@ -38,6 +38,7 @@ public sealed class TestLoginModel(PortalOptions options, EntraOptions entra, IW
             new("tid", tenant), new("oid", subject), new("iss", StaffAuthorization.Issuer(tenant)),
             new("aud", entra.ClientId), new("name", "Synthetic " + Profile)
         };
+        if (Profile == "staff-one") { claims.Add(new Claim("email", "staff@example.invalid")); }
         if (Profile is not "outsider" and not "overage" and not "old-group")
         {
             claims.Add(new Claim("roles", StaffAuthorization.RequiredRole));

@@ -1,0 +1,142 @@
+@page "/subscriptions/{mode}/{key:guid}"
+@model SubscriptionEditorModel
+@using SsrsPortal.Core
+@inject TimeProvider Clock
+@{
+    var heading = Model.Editing ? "Edit subscription" : "Create subscription";
+    ViewData["Title"] = heading;
+    ViewData["Breadcrumbs"] = Model.Breadcrumbs;
+    ViewData["MainClass"] = "subscription-main";
+    var start = TimeZoneInfo.ConvertTime(Clock.GetUtcNow().AddHours(1), TimeZoneInfo.FindSystemTimeZoneById("America/New_York"));
+}
+<section id="subscription-editor" data-id="@Model.Report.Id" data-report-path="@Model.Report.Path" data-report-name="@Model.Report.Name"
+         data-key="@Model.Key" data-editing="@(Model.Editing ? "true" : "false")" data-report-url="@ReportUrl.For(Model.Report)">
+    <h1>@heading</h1>
+    <noscript>Enable JavaScript to configure this subscription.</noscript>
+    <form id="subscription-form" autocomplete="off" method="post">
+        <fieldset id="subscription-settings" disabled>
+            <div class="editor-row">
+                <label for="subscription-name">Subscription name</label>
+                <input id="subscription-name" maxlength="150" required />
+            </div>
+
+            <section class="subscription-schedule" aria-labelledby="schedule-heading">
+                <h2 id="schedule-heading">Schedule <span>All times Eastern</span></h2>
+                <div class="editor-row">
+                    <label for="schedule-kind">Frequency</label>
+                    <select id="schedule-kind">
+                        <option value="once">Once</option>
+                        <option value="interval">Minutes or hours</option>
+                        <option value="daily">Daily</option>
+                        <option value="weekly">Weekly</option>
+                        <option value="monthDays">Monthly by date</option>
+                        <option value="monthWeekday">Monthly by weekday</option>
+                        <option value="cron">Advanced (cron)</option>
+                    </select>
+                </div>
+                <div class="editor-row" id="schedule-every-field" hidden>
+                    <label for="schedule-every">Repeat every</label>
+                    <div class="editor-inline"><input id="schedule-every" type="number" required aria-describedby="schedule-unit" /><span id="schedule-unit"></span></div>
+                </div>
+                <div class="editor-row" id="schedule-weekdays-field" hidden>
+                    <span id="schedule-weekdays-label">On weekdays</span>
+                    <div class="editor-inline weekdays" role="group" aria-labelledby="schedule-weekdays-label">
+                        @foreach (var day in Enum.GetValues<DayOfWeek>())
+                        {
+                            <label><input type="checkbox" name="schedule-weekdays" value="@((int)day)" checked="@(day == DayOfWeek.Monday)" />@day.ToString()[..3]</label>
+                        }
+                    </div>
+                </div>
+                <div class="editor-row" id="schedule-month-days-field" hidden>
+                    <label for="schedule-month-days">Days of month</label>
+                    <div><input id="schedule-month-days" value="1" required aria-describedby="month-help" />
+                        <p class="field-help" id="month-help">Separate days with commas, e.g. 1, 15, 31. Missing dates are skipped.</p></div>
+                </div>
+                <div class="editor-row" id="schedule-week-field" hidden>
+                    <label for="schedule-week">Week of month</label>
+                    <div class="editor-inline">
+                        <select id="schedule-week"><option value="1">First</option><option value="2">Second</option><option value="3">Third</option><option value="4">Fourth</option><option value="-1">Last</option></select>
+                        <select id="schedule-weekday" aria-label="Weekday">
+                            @foreach (var day in Enum.GetValues<DayOfWeek>())
+                            {
+                                <option value="@((int)day)">@day</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+                <div class="editor-row" id="schedule-cron-field" hidden>
+                    <label for="schedule-cron">Cron expression</label>
+                    <div><input id="schedule-cron" required value="0 8 * * 1-5" aria-describedby="schedule-cron-help" />
+                        <p id="schedule-cron-help" class="field-help">Enter minute, hour, day of month, month and weekday. Cron has its own daylight-saving rules.</p></div>
+                </div>
+                <div class="editor-row">
+                    <label id="schedule-start-label" for="schedule-start">Deliver on</label>
+                    <div class="editor-inline">
+                        <input id="schedule-start" type="date" min="2000-01-01" max="2099-12-31" required value="@start.ToString("yyyy-MM-dd")" />
+                        <span aria-hidden="true">at</span>
+                        <input id="schedule-start-time" aria-label="Delivery time" type="time" required value="@start.ToString("HH:mm")" />
+                    </div>
+                </div>
+                <div class="editor-row" id="schedule-limit-field" hidden>
+                    <label class="editor-check" for="schedule-limit"><input type="checkbox" id="schedule-limit" />Set an end date</label>
+                </div>
+                <div class="editor-row" id="schedule-end-field" hidden>
+                    <label for="schedule-end">Ends</label>
+                    <div class="editor-inline">
+                        <input id="schedule-end" type="date" max="2100-12-31" required />
+                        <span aria-hidden="true">at</span>
+                        <input id="schedule-end-time" aria-label="End time" type="time" required />
+                    </div>
+                </div>
+            </section>
+
+            <section aria-labelledby="delivery-heading">
+                <h2 id="delivery-heading">Email delivery</h2>
+                <div class="editor-row">
+                    <label for="subscription-to">To</label>
+                    <div class="editor-inline addresses">
+                        <textarea id="subscription-to" rows="1" required aria-describedby="recipient-help">@Model.Email</textarea>
+                        <button type="button" id="subscription-add-cc" aria-controls="cc-row">Cc</button>
+                        <button type="button" id="subscription-add-bcc" aria-controls="bcc-row">Bcc</button>
+                    </div>
+                </div>
+                @foreach (var label in new[] { "Cc", "Bcc" })
+                {
+                    var name = label.ToLowerInvariant();
+                    <div class="editor-row" id="@name-row" hidden>
+                        <label for="subscription-@name">@label</label>
+                        <div class="editor-inline addresses">
+                            <textarea id="subscription-@name" rows="1" aria-describedby="recipient-help"></textarea>
+                            <button type="button" id="subscription-remove-@name" aria-label="Remove @label">Remove</button>
+                        </div>
+                    </div>
+                }
+                <p class="field-help" id="recipient-help">Separate addresses with commas or semicolons.</p>
+                <div class="editor-row">
+                    <label for="subscription-delivery">Delivery method</label>
+                    <div>
+                        <div class="editor-inline">
+                            <select id="subscription-delivery" aria-describedby="delivery-help"><option value="attachment">Attachment</option><option value="link">Report link</option><option value="both">Attachment and link</option></select>
+                            <select id="subscription-format" aria-label="Attachment format"><option value="pdf">PDF</option><option value="xlsx">Excel (XLSX)</option><option value="docx">Word (DOCX)</option><option value="csv">CSV</option></select>
+                        </div>
+                        <p class="field-help" id="delivery-help"></p>
+                    </div>
+                </div>
+            </section>
+            <section id="subscription-parameter-host" aria-labelledby="inputs-heading" aria-busy="true" hidden>
+                <h2 id="inputs-heading">Report inputs</h2>
+                <p class="field-help">Report defaults are recalculated each time the report runs.</p>
+                <div id="parameter-controls"><div id="fields"></div></div>
+            </section>
+        </fieldset>
+        <p id="subscription-status" role="status" tabindex="-1">Loading subscription…</p>
+        <button id="subscription-retry-inputs" class="quiet" type="button" hidden>Retry report inputs</button>
+        <div class="subscription-footer">
+            <div role="status" aria-atomic="true"><div id="schedule-summary"></div><div class="field-help" id="delivery-summary"></div></div>
+            <div class="editor-inline">
+                <button id="subscription-cancel" type="button" class="quiet">Cancel</button>
+                <button id="subscription-save" type="submit" disabled>@(Model.Editing ? "Save changes" : heading)</button>
+            </div>
+        </div>
+    </form>
+</section>

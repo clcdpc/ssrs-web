@@ -10,9 +10,10 @@ public sealed record SubscriptionSchedule(string Kind, DateTime StartLocal, Date
 {
     public TimeZoneInfo Zone()
     {
+        if (TimeZone != "America/New_York") { throw new SubscriptionValidationException("Schedules must use Eastern Time."); }
         try { return TimeZoneInfo.FindSystemTimeZoneById(TimeZone); }
         catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
-        { throw new SubscriptionValidationException("Select a supported time zone."); }
+        { throw new SubscriptionValidationException("Eastern Time is unavailable."); }
     }
     public void Validate()
     {

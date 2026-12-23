@@ -56,7 +56,7 @@
         }
         return response.status === 204 ? null : response.json();
     };
-    const initialize = async () => { csrf = (await request("/api/csrf")).token; };
+    const initialize = async signal => { csrf = (await request("/api/csrf", undefined, signal)).token; };
     const breadcrumbs = document.querySelector(".breadcrumbs");
     if (breadcrumbs) {
         const list = breadcrumbs.querySelector(".breadcrumb-list");
@@ -202,32 +202,917 @@
             details.textContent = error.diagnostics;
         }
     };
-    if (report) {
-        const id = encodeURIComponent(report.dataset.id);
-        const form = document.getElementById("parameters");
-        const run = document.getElementById("run");
-        const cancel = document.getElementById("cancel-run");
-        const toggle = document.getElementById("toggle-parameters");
-        const copyLink = document.getElementById("copy-report-link");
-        const linkFeedback = document.getElementById("link-feedback");
-        const printLink = document.getElementById("print-report");
+    const editor = document.getElementById("subscription-editor");
+    const source = report || editor;
+    if (source) {
+        const id = encodeURIComponent(source.dataset.id);
+        const form = document.getElementById(editor ? "subscription-form" : "parameters");
+        const run = document.getElementById(editor ? "subscription-save" : "run");
         const parameterControls = document.getElementById("parameter-controls");
-        const parametersExpanded = () => toggle.getAttribute("aria-expanded") === "true";
+        const toggle = document.getElementById("toggle-parameters");
+        const parametersExpanded = () => !toggle || toggle.getAttribute("aria-expanded") === "true";
         let values = {}, defaulted = [], controller, version = 0, activeDropdown, dropdownIntent = 0;
-        let subscriptionInputs = null;
-        const subscriptionFragment = window.location.hash;
+        const subscriptionInputs = editor && { explicit: new Map() };
         let parameterResolution = Promise.resolve();
-        const canonicalUrl = report.dataset.canonicalUrl;
-        const entryQuery = report.dataset.linkQuery || "";
+        const canonicalUrl = source.dataset.canonicalUrl;
+        const entryQuery = source.dataset.linkQuery || "";
         const linkQuery = new URLSearchParams(entryQuery);
         let fields = [], inputsLoaded = false, linkErrors = [], linkInitialization = false;
         let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false;
-        let numericDrafts = new Map();
+        const numericDrafts = new Map();
         let runFocusRevision;
         const invalidLinkedFields = new Set();
         let noExecute = linkQuery.getAll("portal:noExecute").some(v => v === "true" || v === "1");
         const dropdownOpeners = new Map();
         let parameterBusy = true, canRun = false, executing = false, paging = false, closing = false, committing = false, toggling = false;
+        const dirty = () => { if (report) { workspaceDirty(); } };
+        const controls = () => {
+            if (report) { workspaceControls(); }
+            else {
+                editor.dispatchEvent(new CustomEvent("portal:inputs-state", { detail: {
+                    busy: parameterBusy, pending: hasPendingTextEdit() || activeDropdown?.hasValidEdits(),
+                    loaded: inputsLoaded, error: subscriptionInputs.failure
+                } }));
+            }
+        };
+        const parameterValidationMessage = "Review the highlighted inputs before selecting View report.";
+        const parameterErrorRenderers = [];
+        const nativeErrors = new WeakSet();
+        const hasFieldErrors = () => Boolean(parameterControls.querySelector("#fields > .field-error"));
+        const revealInvalidParameters = () => {
+            if (!parametersExpanded()) {
+                setParametersExpanded(true);
+                parameterControls.querySelector('[aria-invalid="true"]:not(:disabled)')?.focus();
+            }
+        };
+        const showReportParameterErrors = () => {
+            showParameterValidation = true;
+            for (const render of parameterErrorRenderers) { render(); }
+            revealInvalidParameters();
+            announce(linkErrors.length ? linkErrors.join(" ") : parameterValidationMessage, true);
+        };
+        // Native validation runs before submit and must never focus a hidden input.
+        form.addEventListener("invalid", () => {
+            if (editor) { return; }
+            setParametersExpanded(true);
+            showReportParameterErrors();
+        }, true);
+        const pendingChanges = new Set();
+        const isNumericInput = field => !field.hasOptions && !field.multiValue && (field.type === "Integer" || field.type === "Float");
+        const hasPendingTextEdit = () => pendingTextEdit || [...numericDrafts.values()].some(input => !input.validity.badInput);
+        const correctsRequiredError = field => {
+            const input = numericDrafts.get(field.name);
+            return input?.value && input.validity.valid && !field.selected?.length && field.error === "Choose or enter a required value.";
+        };
+        const visibleParameterError = field => (showParameterValidation || subscriptionInputs || field.state === "DynamicValuesUnavailable" ||
+            invalidLinkedFields.has(field.name)) && !correctsRequiredError(field) ? field.error : null;
+        const applyParameterEdit = (name, nextValues) => {
+            values[name] = nextValues;
+            defaulted = defaulted.filter(defaultName => defaultName !== name);
+            pendingChanges.add(name);
+        };
+        const choicesCache = new Map();
+        const cleanups = new Set();
+        const disposeChoices = () => {
+            // Teardown is deliberately different from a user dismissal: never
+            // recommit an obsolete selection during refresh, draw or pagehide.
+            activeDropdown?.dispose();
+            for (const cleanup of cleanups) { cleanup(); }
+            cleanups.clear();
+        };
+        const handlesDropdownClose = target => target?.closest?.(".choice-trigger,#run,#toggle-parameters,#copy-report-link,#subscribe,#subscription-save");
+        const forgetRunFocus = () => { runFocusRevision = undefined; };
+        document.addEventListener("focusin", forgetRunFocus);
+        document.addEventListener("keydown", forgetRunFocus, true);
+        window.addEventListener("blur", forgetRunFocus);
+        let dropdownPointerTarget;
+        document.addEventListener("pointerdown", event => {
+            forgetRunFocus();
+            dropdownPointerTarget = handlesDropdownClose(event.target);
+            // These commands close explicitly, then wait for resolution. Closing
+            // on their pointerdown would disable/remove the click target first.
+            if (!activeDropdown?.group.contains(event.target) && !handlesDropdownClose(event.target)) {
+                ++dropdownIntent;
+                activeDropdown?.close(false);
+            }
+        });
+        document.addEventListener("pointerup", () => { dropdownPointerTarget = null; });
+        document.addEventListener("pointercancel", () => { dropdownPointerTarget = null; });
+        window.addEventListener("pagehide", () => {
+            ++version;
+            disposeChoices(); controller?.abort();
+        });
+        window.addEventListener("pageshow", event => { if (event.persisted) { window.location.reload(); } });
+        const busy = on => {
+            parameterBusy = on;
+            form.dataset.resolving = String(on);
+            controls();
+        };
+        const refresh = (initial = false) => parameterResolution = resolveParameters(initial);
+        const settleParameters = async () => {
+            let current;
+            do { current = parameterResolution; await current; } while (current !== parameterResolution);
+        };
+        const resolveParameters = async initial => {
+            const revision = ++version;
+            const subscriptionContext = subscriptionInputs;
+            pendingTextEdit = false;
+            for (const [name, input] of numericDrafts) {
+                if (input.validity.badInput) { continue; }
+                applyParameterEdit(name, input.value ? [input.value] : []);
+                numericDrafts.delete(name);
+            }
+            if (subscriptionContext) { subscriptionContext.failure = null; }
+            canRun = false;
+            disposeChoices();
+            controller?.abort();
+            controller = new AbortController();
+            busy(true);
+            if (!subscriptionContext) {
+                document.getElementById("diagnostic-details")?.remove();
+                if (!linkErrors.length && status?.textContent !== parameterValidationMessage) {
+                    announce(initial ? "Loading report inputs…" : "Updating report inputs…", false, false);
+                }
+            }
+            try {
+                let result;
+                let hasLinkInputs = false;
+                if (linkInitialization) {
+                    linkInitialization = false;
+                    const link = await request("/api/reports/" + id + "/link-parameters", { query: entryQuery }, controller.signal);
+                    result = link.form;
+                    noExecute = link.noExecute;
+                    hasLinkInputs = link.hasParameters;
+                    autoExecute = link.hasParameters && !link.noExecute && !result.linkErrors?.length;
+                } else if (subscriptionContext) {
+                    result = await request("/api/subscriptions/parameters", {
+                        name: "Input preview", reportPath: source.dataset.reportPath, recipients: { to: [], cc: [], bcc: [] }, delivery: "attachment", format: "pdf",
+                        schedule: { kind: "once", startLocal: "2026-01-01T00:00:00" }, parameters: subscriptionSelection()
+                    }, controller.signal);
+                } else {
+                    result = await request("/api/reports/" + id + "/parameters", { values, initial, changed: [...pendingChanges], defaulted }, controller.signal);
+                }
+                if (revision !== version) { return; }
+                fields = result.fields;
+                inputsLoaded = true;
+                if (!subscriptionContext) {
+                    for (const field of fields) {
+                        if (!field.error) { invalidLinkedFields.delete(field.name); }
+                        else if (hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) {
+                            invalidLinkedFields.add(field.name);
+                        }
+                    }
+                    if (result.linkErrors || !initial) { linkErrors = result.linkErrors || []; }
+                } else {
+                    // A default awaiting its parent must remain omitted on the next request.
+                    for (const field of fields) {
+                        if (field.state === "HasOutstandingDependencies" &&
+                            (!Object.hasOwn(values, field.name) || defaulted.includes(field.name))) {
+                            result.defaulted.push(field.name);
+                        }
+                    }
+                }
+                values = result.values;
+                defaulted = result.defaulted;
+                pendingChanges.clear();
+                await draw(result);
+                if (revision !== version) { return; }
+                canRun = result.canRun;
+                if (!subscriptionContext) {
+                    parametersResolved = true;
+                    const showWarning = hasFieldErrors() || (!canRun && showParameterValidation && !fields.some(correctsRequiredError));
+                    if (showWarning) { revealInvalidParameters(); }
+                    if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
+                    if (linkErrors.length) { announce(linkErrors.join(" "), true); }
+                }
+            } catch (error) {
+                if (revision === version && error.name !== "AbortError") {
+                    if (subscriptionContext) {
+                        subscriptionContext.failure = error.message;
+                    } else {
+                        parametersResolved = false;
+                        showFailure(error);
+                    }
+                }
+            } finally {
+                if (revision === version) {
+                    busy(false);
+                    if (runFocusRevision === revision) {
+                        forgetRunFocus();
+                        if (!run.disabled && parametersExpanded() && document.activeElement === document.body && document.hasFocus()) {
+                            run.focus({ preventScroll: true });
+                        }
+                    }
+                }
+            }
+        };
+        const getChoices = async (field, signal) => {
+            const cached = choicesCache.get(field.name);
+            if (cached?.key === field.optionsKey) { return cached.options; }
+            const found = await request("/api/reports/" + id + "/options/" + encodeURIComponent(field.name), { values, defaulted }, signal);
+            if (signal.aborted) { throw new DOMException("Cancelled", "AbortError"); }
+            if (found.optionsKey !== field.optionsKey) {
+                // Do not loop if a query keeps changing between requests, or mix
+                // a newly returned collection with an older parent/default context.
+                const error = new Error("The available choices changed. Refresh the report inputs and try again.");
+                error.choicesChanged = true;
+                throw error;
+            }
+            choicesCache.set(field.name, { key: field.optionsKey, options: found.options });
+            return found.options;
+        };
+        // Both controls use the same overlay geometry without changing field widths.
+        const watchChoicePopup = (control, popup, isOpen) => {
+            const position = () => {
+                if (!isOpen()) { return; }
+                const rect = control.getBoundingClientRect(), viewport = window.visualViewport;
+                const top = viewport?.offsetTop || 0, left = viewport?.offsetLeft || 0;
+                const height = viewport?.height || innerHeight, width = viewport?.width || innerWidth;
+                const anchorTop = Math.max(top + 8, Math.min(rect.top, top + height - 8));
+                const anchorBottom = Math.max(top + 8, Math.min(rect.bottom, top + height - 8));
+                const below = top + height - anchorBottom - 8, above = anchorTop - top - 8;
+                const popupWidth = Math.min(Math.max(rect.width, 360), width - 16);
+                const popupLeft = Math.max(left + 8, Math.min(rect.left, left + width - popupWidth - 8));
+                let down = below >= Math.min(400, height * .7) || below >= above;
+                let popupTop = anchorBottom + 4, available = down ? below : above;
+                const tab = toggle?.getBoundingClientRect();
+                // Keep both the choices and the separator target unobstructed.
+                // Reuse the existing overlay positioning; field layout is unchanged.
+                if (tab && down && popupLeft < tab.right && popupLeft + popupWidth > tab.left
+                    && popupTop < tab.bottom && popupTop + Math.min(440, height * .75, below) > tab.top) {
+                    const afterTab = top + height - tab.bottom - 12;
+                    if (afterTab >= above) { popupTop = tab.bottom + 4; available = afterTab; }
+                    else { down = false; available = above; }
+                }
+                popup.style.width = popupWidth + "px";
+                popup.style.left = popupLeft + "px";
+                popup.style.top = down ? popupTop + "px" : "auto";
+                popup.style.bottom = down ? "auto" : innerHeight - anchorTop + 4 + "px";
+                popup.style.maxHeight = Math.max(0, Math.min(440, height * .75, available)) + "px";
+            };
+            window.addEventListener("resize", position);
+            window.addEventListener("scroll", position, true);
+            window.visualViewport?.addEventListener("resize", position);
+            window.visualViewport?.addEventListener("scroll", position);
+            cleanups.add(() => {
+                window.removeEventListener("resize", position);
+                window.removeEventListener("scroll", position, true);
+                window.visualViewport?.removeEventListener("resize", position);
+                window.visualViewport?.removeEventListener("scroll", position);
+            });
+            return position;
+        };
+        const dismissOnFocusOut = (group, isOpen, close) => {
+            group.addEventListener("focusout", event => {
+                const check = target => {
+                    if (isOpen() && !group.contains(target) && target !== dropdownPointerTarget) { close(false); }
+                };
+                if (event.relatedTarget) { check(event.relatedTarget); }
+                else { queueMicrotask(() => check(document.activeElement)); }
+            });
+        };
+        const draw = async result => {
+            for (const [name, cached] of choicesCache) {
+                if (!result.fields.some(f => f.name === name && f.optionsKey === cached.key)) { choicesCache.delete(name); }
+            }
+            const drawVersion = version;
+            const active = document.activeElement?.id;
+            disposeChoices();
+            dropdownOpeners.clear();
+            parameterErrorRenderers.length = 0;
+            const root = document.getElementById("fields");
+            for (const input of root.querySelectorAll('input[type="number"]')) { input.onchange = input.onblur = null; }
+            for (const name of numericDrafts.keys()) {
+                if (!result.fields.some(field => field.name === name && isNumericInput(field))) { numericDrafts.delete(name); }
+            }
+            root.replaceChildren();
+            for (const [index, field] of result.fields.entries()) {
+                const prompt = field.prompt || field.name;
+                const controlId = "param-" + index;
+                const helpId = controlId + "-help";
+                const errorId = controlId + "-error";
+                const group = el("div", null, { class: "parameter-field" });
+                const label = el("label", prompt, { for: controlId, id: controlId + "-label" });
+                group.append(label);
+                const help = el("p", "", { id: helpId, class: "field-help" });
+                let control, nullable, error;
+                const renderError = message => {
+                    const descriptions = [help.textContent && helpId, message && errorId].filter(Boolean).join(" ");
+                    for (const input of nullable ? [control, nullable] : [control]) {
+                        if (descriptions) { input.setAttribute("aria-describedby", descriptions); }
+                        else { input.removeAttribute("aria-describedby"); }
+                    }
+                    control.setAttribute("aria-invalid", String(Boolean(message)));
+                    if (!message) { error?.remove(); error = null; return; }
+                    if (!error) {
+                        // CSS places sibling errors after the fields and actions.
+                        error = el("p", null, { id: errorId, class: "field-error" });
+                        root.append(error);
+                    }
+                    error.replaceChildren(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(message));
+                };
+                const renderValidation = () => renderError((nativeErrors.has(control) && control.validationMessage) || visibleParameterError(field));
+                const selected = () => values[field.name] || [];
+                const update = nextValues => {
+                    numericDrafts.delete(field.name);
+                    applyParameterEdit(field.name, nextValues);
+                    dirty();
+                    refresh();
+                };
+                group.classList.add("parameter-" + field.width);
+                if (field.hasOptions && !field.multiValue) {
+                    group.classList.add("option-select", "single-select");
+                    const summary = el("span", selected().length
+                        ? field.selectedOptions.find(o => o.value === selected()[0])?.label
+                            ?? (selected()[0] === null ? "No value" : String(selected()[0]))
+                        : "Select " + prompt + "…", { id: controlId + "-summary" });
+                    control = el("button", null, { id: controlId, type: "button", class: "choice-trigger single-trigger",
+                        "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": controlId + "-choices",
+                        "aria-labelledby": label.id + " " + summary.id });
+                    control.title = summary.textContent;
+                    control.append(summary, el("span", "⌄", { "aria-hidden": "true" }));
+                    const popup = el("div", null, { class: "choice-popup single-popup" });
+                    popup.hidden = true;
+                    // Search is a sibling of the listbox: only options belong inside it.
+                    const search = el("input", null, { type: "search", maxlength: "100", placeholder: "Search " + prompt + "…", "aria-label": "Search " + prompt });
+                    const list = el("div", null, { id: controlId + "-choices", class: "choice-list single-choices",
+                        role: "listbox", tabindex: "0", "aria-label": prompt + " choices" });
+                    list.hidden = true;
+                    const loading = el("p", "", { class: "field-help", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+                    const retry = el("button", "Retry choices", { type: "button", class: "quiet" });
+                    retry.hidden = true;
+                    popup.append(search, list, loading, retry);
+                    group.append(control, popup);
+                    let opened = false, items, rows, visible = [], activeRow, optionController, revision = 0, choicesChanged = false;
+                    const position = watchChoicePopup(control, popup, () => opened);
+                    const sameValue = next => selected().length === next.length && selected()[0] === next[0];
+                    const activate = (entry, scroll = true) => {
+                        activeRow?.row.classList.remove("is-active");
+                        activeRow = entry;
+                        if (entry) {
+                            entry.row.classList.add("is-active");
+                            list.setAttribute("aria-activedescendant", entry.row.id);
+                            if (scroll) { entry.row.scrollIntoView({ block: "nearest" }); }
+                        } else { list.removeAttribute("aria-activedescendant"); }
+                    };
+                    const close = focus => {
+                        if (!opened) { return; }
+                        opened = false;
+                        ++dropdownIntent;
+                        ++revision;
+                        optionController?.abort();
+                        popup.hidden = true;
+                        control.setAttribute("aria-expanded", "false");
+                        if (activeDropdown?.group === group) { activeDropdown = null; }
+                        // Outside pointer/focus dismissal never takes focus from its target.
+                        if (focus && control.isConnected) { control.focus(); }
+                    };
+                    cleanups.add(() => close(false));
+                    const choose = entry => {
+                        if (!opened || !items || parameterBusy || drawVersion !== version || !entry || entry.row.hidden) { return; }
+                        const changed = !sameValue(entry.next);
+                        if (changed) { summary.textContent = entry.label; control.title = entry.label; }
+                        close(true);
+                        if (changed) { update(entry.next); }
+                    };
+                    const filter = () => {
+                        const query = search.value.toLowerCase();
+                        visible = [];
+                        for (const entry of rows || []) {
+                            const match = entry.searchLabel.includes(query);
+                            if (entry.row.hidden === match) { entry.row.hidden = !match; }
+                            if (match) { visible.push(entry); }
+                        }
+                        activate(visible.find(entry => sameValue(entry.next)) || visible[0], false);
+                        if (!visible.length && document.activeElement === list) { search.focus(); }
+                        list.hidden = !visible.length;
+                        list.scrollTop = 0;
+                        loading.textContent = visible.length ? "" : "No matching choices.";
+                    };
+                    const showOptions = () => {
+                        if (!rows) {
+                            const fragment = document.createDocumentFragment();
+                            // Preserve the existing explicit empty selection contract ([]),
+                            // separately from an SSRS blank string or true null choice.
+                            rows = [{ label: "Select " + prompt + "…", next: [] }, ...items.map(item => ({ label: item.label, next: [item.value] }))]
+                                .map((entry, index) => {
+                                    const row = el("div", entry.label, { id: controlId + "-option-" + index, class: "single-choice",
+                                        role: "option", "aria-selected": String(sameValue(entry.next)) });
+                                    const found = { ...entry, row, searchLabel: entry.label.toLowerCase() };
+                                    row.addEventListener("click", () => choose(found));
+                                    fragment.append(row);
+                                    return found;
+                                });
+                            list.replaceChildren(fragment);
+                        }
+                        filter();
+                        activate(activeRow);
+                    };
+                    const load = async focusChoices => {
+                        const current = ++revision;
+                        optionController?.abort();
+                        optionController = new AbortController();
+                        list.setAttribute("aria-busy", "true");
+                        loading.textContent = "Loading choices…";
+                        if (document.activeElement === retry) { search.focus(); }
+                        retry.hidden = true;
+                        try {
+                            const found = await getChoices(field, optionController.signal);
+                            if (!opened || !group.isConnected || current !== revision) { return; }
+                            items = found;
+                            showOptions();
+                            if (focusChoices && document.activeElement === search) { list.focus(); }
+                        } catch (error) {
+                            if (opened && group.isConnected && current === revision && error.name !== "AbortError") {
+                                loading.textContent = subscriptionInputs ? error.message : "Unable to load choices. Retry.";
+                                choicesChanged = Boolean(error.choicesChanged);
+                                retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
+                                retry.hidden = false;
+                                if (!subscriptionInputs) { showFailure(error); }
+                            }
+                        } finally { if (opened && current === revision) { list.setAttribute("aria-busy", "false"); } }
+                    };
+                    const open = async focusChoices => {
+                        activeDropdown?.close(false);
+                        if (activeDropdown) { return; }
+                        const intent = ++dropdownIntent;
+                        await settleParameters();
+                        if (intent !== dropdownIntent) { return; }
+                        if (!control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); return; }
+                        if (parameterBusy || executing || closing || control.disabled) { return; }
+                        if (drawVersion !== version) {
+                            // A failed form refresh leaves old controls visible. Recover
+                            // their context before allowing a choice from that old form.
+                            await refresh();
+                            if (intent === dropdownIntent && !control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); }
+                            return;
+                        }
+                        opened = true;
+                        search.value = "";
+                        popup.hidden = false;
+                        control.setAttribute("aria-expanded", "true");
+                        activeDropdown = { group, close, dispose: () => close(popup.contains(document.activeElement)), hasValidEdits: () => false };
+                        position();
+                        search.focus();
+                        load(focusChoices);
+                    };
+                    dropdownOpeners.set(field.name, open);
+                    control.addEventListener("click", () => opened ? close(true) : open(false));
+                    control.addEventListener("keydown", event => {
+                        if (event.key === "ArrowDown") { event.preventDefault(); if (!opened) { open(true); } else { list.focus(); } }
+                    });
+                    group.addEventListener("keydown", event => {
+                        if (event.key === "Escape" && opened) { event.preventDefault(); event.stopPropagation(); close(true); }
+                        if (event.key === "Enter" && opened && event.target.tagName !== "BUTTON") { event.preventDefault(); }
+                    });
+                    dismissOnFocusOut(group, () => opened, close);
+                    search.addEventListener("input", () => { if (items) { filter(); } });
+                    search.addEventListener("keydown", event => {
+                        if (event.key === "ArrowDown") { event.preventDefault(); if (visible.length) { list.focus(); activate(activeRow); } }
+                    });
+                    list.addEventListener("keydown", event => {
+                        const index = visible.indexOf(activeRow);
+                        const target = event.key === "ArrowDown" ? Math.min(index + 1, visible.length - 1)
+                            : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : undefined;
+                        if (target !== undefined) { event.preventDefault(); activate(visible[target]); }
+                        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(activeRow); }
+                    });
+                    retry.addEventListener("click", () => {
+                        if (choicesChanged) { close(true); refresh(); }
+                        else { load(false); }
+                    });
+                } else if (field.hasOptions) {
+                    group.classList.add("option-select", "multi-select");
+                    const summary = el("span", "", { id: controlId + "-summary", "aria-hidden": "true" });
+                    control = el("button", null, {
+                        id: controlId, type: "button", class: "choice-trigger multi-trigger", "aria-expanded": "false",
+                        "aria-controls": controlId + "-popup"
+                    });
+                    control.append(summary, el("span", "⌄", { "aria-hidden": "true" }));
+                    const popup = el("div", null, { id: controlId + "-popup", class: "choice-popup checkbox-popup", role: "group", "aria-labelledby": label.id });
+                    popup.hidden = true;
+                    const search = el("input", null, { type: "search", maxlength: "100", placeholder: "Search " + prompt + "…", "aria-label": "Search " + prompt });
+                    const all = el("input", null, { type: "checkbox", id: controlId + "-all" });
+                    const allRow = el("label", null, { for: all.id, class: "checkbox-choice select-all" });
+                    allRow.append(all, el("span", "(Select All)"));
+                    const retry = el("button", "Retry choices", { type: "button", class: "quiet" });
+                    retry.hidden = true;
+                    const list = el("div", null, { class: "choice-list checkbox-choices" });
+                    const loading = el("p", "", { class: "field-help", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+                    const feedback = el("p", "", { class: "field-error", role: "alert", "aria-atomic": "true" });
+                    popup.append(search, list, loading, feedback, retry);
+                    group.append(control, popup);
+                    let draft = new Set(selected()), original, opened = false, items, itemValues, optionController, revision = 0, choicesChanged = false;
+                    let choiceRows, visibleChoices = [all];
+                    let draftBytes = 0, baseBytes = 0, localChanged = false;
+                    const encoder = new TextEncoder(), byteCosts = new Map();
+                    const valueBytes = value => {
+                        if (!byteCosts.has(value)) { byteCosts.set(value, encoder.encode(JSON.stringify(value)).length + 1); }
+                        return byteCosts.get(value);
+                    };
+                    const sumBytes = selection => { let bytes = 0; for (const value of selection) { bytes += valueBytes(value); } return bytes; };
+                    const requestBody = selection => ({ values: { ...values, [field.name]: selection }, initial: false,
+                        changed: [...new Set([...pendingChanges, field.name])], defaulted: defaulted.filter(name => name !== field.name) });
+                    const selectionError = (size = draft.size, bytes = draftBytes) => size > field.selectionLimit
+                        ? "Choose no more than " + field.selectionLimit + " values. Deselect choices to continue."
+                        : baseBytes + bytes - (size ? 1 : 0) > 224 * 1024
+                            ? "The selection exceeds the supported request size. Select fewer choices to continue." : "";
+                    function* displayOptions() {
+                        yield* (items || field.selectedOptions);
+                        // SSRS permits a typed null that is not a listed choice.
+                        if (items) { for (const item of field.selectedOptions) { if (!itemValues.has(item.value)) { yield item; } } }
+                    }
+                    const syncSummary = () => {
+                        // Keep only enough ordered text to overflow the actual control.
+                        // CSS handles pixel truncation; resize can expose more labels.
+                        const budget = Math.max(256, Math.ceil(control.clientWidth * 2));
+                        let text = "", count = 0;
+                        for (const item of displayOptions()) {
+                            if (!draft.has(item.value)) { continue; }
+                            const labelText = item.label;
+                            const remaining = budget - text.length;
+                            text += (text ? ", " : "") + (draft.size === 1 ? labelText : labelText.slice(0, Math.max(0, remaining)));
+                            count++;
+                            if (text.length >= budget && count < draft.size) { text += "…"; break; }
+                        }
+                        // A nullable value can exist outside the valid-value list.
+                        if (!text && draft.size) { text = field.selectedOptions.find(o => draft.has(o.value))?.label || "No value"; }
+                        if (editor && draft.size > 1 && (draft.size > 3 || text.length > 35)) {
+                            const allChosen = items ? itemValues.size === draft.size && [...draft].every(value => itemValues.has(value))
+                                : field.allSelected;
+                            summary.textContent = allChosen ? "All " + draft.size + " selected" : draft.size + " selected";
+                        } else { summary.textContent = text || "Select " + prompt; }
+                        control.title = text.slice(0, 320);
+                        control.setAttribute("aria-label", prompt + ", multi-select, " + draft.size + " values selected. Open to review or change choices.");
+                    };
+                    const summaryObserver = new ResizeObserver(syncSummary);
+                    summaryObserver.observe(control);
+                    syncSummary();
+                    const position = watchChoicePopup(control, popup, () => opened);
+                    const close = (focus, commit = true) => {
+                        if (!opened) { return; }
+                        const changed = commit && items && (draft.size !== original.size || [...draft].some(value => !original.has(value)));
+                        let committed;
+                        if (changed) {
+                            // Validate the current context once more at commit;
+                            // individual clicks only adjust cached byte costs.
+                            baseBytes = encoder.encode(JSON.stringify(requestBody([]))).length;
+                            if (selectionError()) { feedback.textContent = selectionError(); return; }
+                            committed = [...new Set(items.filter(item => draft.has(item.value)).map(item => item.value))];
+                            const available = new Set(committed);
+                            for (const value of draft) { if (!available.has(value)) { committed.push(value); } }
+                        }
+                        const hadFocus = popup.contains(document.activeElement);
+                        revision++;
+                        optionController?.abort();
+                        opened = false;
+                        ++dropdownIntent;
+                        popup.hidden = true;
+                        control.setAttribute("aria-expanded", "false");
+                        if (activeDropdown?.group === group) { activeDropdown = null; }
+                        if ((focus || hadFocus) && control.isConnected) { control.focus(); }
+                        if (changed) {
+                            // Preserve SSRS collection order and typed values. The
+                            // pseudo-option has no optionValue and never enters draft.
+                            update(committed);
+                        } else { controls(); }
+                    };
+                    cleanups.add(() => {
+                        close(false, false);
+                        summaryObserver.disconnect();
+                        if (dropdownOpeners.get(field.name) === open) { dropdownOpeners.delete(field.name); }
+                    });
+                    const sync = (bulk = false) => {
+                        if (bulk) { for (const choice of list.querySelectorAll("input[data-option]")) { choice.checked = draft.has(choice.optionValue); } }
+                        all.disabled = !items;
+                        let selectedCount = 0;
+                        if (items) { for (const item of items) { if (draft.has(item.value)) { selectedCount++; } } }
+                        all.checked = Boolean(items?.length) && selectedCount === items.length;
+                        all.indeterminate = selectedCount > 0 && selectedCount < items.length;
+                        syncSummary();
+                        controls();
+                    };
+                    const showOptions = () => {
+                        if (!items) { return; }
+                        if (!choiceRows) {
+                            const fragment = document.createDocumentFragment();
+                            fragment.append(allRow);
+                            choiceRows = items.map((item, optionIndex) => {
+                                const choice = el("input", null, { type: "checkbox", id: controlId + "-choice-" + optionIndex, "data-option": "" });
+                                choice.optionValue = item.value;
+                                choice.checked = draft.has(item.value);
+                                choice.addEventListener("change", () => {
+                                    feedback.textContent = "";
+                                    const bytes = valueBytes(item.value);
+                                    if (choice.checked) {
+                                        const error = selectionError(draft.size + 1, draftBytes + bytes);
+                                        if (error || item.value?.length > 2048) {
+                                            choice.checked = false;
+                                            feedback.textContent = error || "This choice exceeds the supported value size. Choose another value.";
+                                            return;
+                                        }
+                                        draft.add(item.value); draftBytes += bytes;
+                                    } else { draft.delete(item.value); draftBytes -= bytes; }
+                                    localChanged = true;
+                                    sync();
+                                });
+                                const row = el("label", null, { for: choice.id, class: "checkbox-choice" });
+                                row.append(choice, el("span", item.label));
+                                fragment.append(row);
+                                return { row, choice, label: item.label.toLowerCase() };
+                            });
+                            list.replaceChildren(fragment);
+                        }
+                        // Retain native controls/listeners across searches. Hiding
+                        // rows avoids rebuilding thousands of checked inputs and
+                        // keeps their identity and selection state intact.
+                        const query = search.value.toLowerCase();
+                        visibleChoices = [all];
+                        for (const item of choiceRows) {
+                            const matching = item.label.includes(query);
+                            if (!matching && item.row.contains(document.activeElement)) { search.focus(); }
+                            if (item.row.hidden === matching) { item.row.hidden = !matching; }
+                            if (matching) { visibleChoices.push(item.choice); }
+                        }
+                        list.scrollTop = 0;
+                        loading.textContent = visibleChoices.length === 1 ? "No matching choices." : "";
+                        sync();
+                    };
+                    const load = async focusChoices => {
+                        const current = ++revision;
+                        optionController?.abort();
+                        optionController = new AbortController();
+                        list.setAttribute("aria-busy", "true");
+                        loading.textContent = "Loading choices…";
+                        feedback.textContent = "";
+                        // Hiding a focused Retry button otherwise emits a null
+                        // focusout and closes/aborts its own replacement load.
+                        if (document.activeElement === retry) { search.focus(); }
+                        retry.hidden = true;
+                        sync();
+                        try {
+                            const found = await getChoices(field, optionController.signal);
+                            if (!opened || !group.isConnected || current !== revision) { return; }
+                            itemValues = new Set();
+                            items = found.filter(item => {
+                                if (itemValues.has(item.value)) { return false; }
+                                itemValues.add(item.value); return true;
+                            });
+                            showOptions();
+                            sync(true);
+                            if (focusChoices && document.activeElement === search) { all.focus(); }
+                        } catch (error) {
+                            if (opened && group.isConnected && current === revision && error.name !== "AbortError") {
+                                feedback.textContent = error.message;
+                                choicesChanged = Boolean(error.choicesChanged);
+                                retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
+                                loading.textContent = "";
+                                retry.hidden = false;
+                                if (!subscriptionInputs) { showFailure(error); }
+                            }
+                        } finally {
+                            if (opened && current === revision) { list.setAttribute("aria-busy", "false"); sync(); }
+                        }
+                    };
+                    const open = async focusChoices => {
+                        activeDropdown?.close(false);
+                        if (activeDropdown) { return; }
+                        const intent = ++dropdownIntent;
+                        await settleParameters();
+                        if (intent !== dropdownIntent) { return; }
+                        if (!control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); return; }
+                        if (parameterBusy || executing || closing || control.disabled) { return; }
+                        opened = true;
+                        draft = new Set(selected());
+                        original = new Set(draft);
+                        draftBytes = sumBytes(draft);
+                        baseBytes = encoder.encode(JSON.stringify(requestBody([]))).length;
+                        localChanged = false;
+                        search.value = "";
+                        feedback.textContent = "";
+                        popup.hidden = false;
+                        control.setAttribute("aria-expanded", "true");
+                        activeDropdown = { group, close, dispose: () => close(false, false),
+                            hasValidEdits: () => localChanged && !selectionError() };
+                        position();
+                        search.focus();
+                        load(focusChoices);
+                    };
+                    dropdownOpeners.set(field.name, open);
+                    control.addEventListener("click", () => opened ? close(true) : open(false));
+                    control.addEventListener("keydown", event => {
+                        if (event.key === "ArrowDown") { event.preventDefault(); if (!opened) { open(true); } else { list.querySelector("input")?.focus(); } }
+                    });
+                    group.addEventListener("keydown", event => {
+                        if (event.key === "Escape" && opened) { event.preventDefault(); event.stopPropagation(); close(true); }
+                        if (event.key === "Enter" && opened && event.target.tagName !== "BUTTON") { event.preventDefault(); }
+                    });
+                    dismissOnFocusOut(group, () => opened, close);
+                    list.addEventListener("mousedown", event => {
+                        const row = event.target.closest(".checkbox-choice");
+                        // Keep focus inside until native label click activation.
+                        // Otherwise mousedown on text/padding blurs to the body,
+                        // and focusout dismisses the popup before click can run.
+                        if (event.button === 0 && row && event.target !== row.control) { event.preventDefault(); }
+                    });
+                    list.addEventListener("keydown", event => {
+                        const choices = visibleChoices;
+                        const index = choices.indexOf(document.activeElement);
+                        if (index < 0) { return; }
+                        const target = event.key === "ArrowDown" ? Math.min(index + 1, choices.length - 1)
+                            : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : undefined;
+                        if (target !== undefined) { event.preventDefault(); choices[target]?.focus(); }
+                    });
+                    search.addEventListener("keydown", event => {
+                        if (event.key === "ArrowDown") { event.preventDefault(); if (!all.disabled) { all.focus(); } }
+                    });
+                    search.addEventListener("input", showOptions);
+                    all.addEventListener("change", () => {
+                        if (!items) { return; }
+                        feedback.textContent = "";
+                        const next = all.checked ? new Set(items.map(o => o.value)) : new Set();
+                        const bytes = sumBytes(next), error = selectionError(next.size, bytes);
+                        if (error || [...next].some(value => value?.length > 2048)) {
+                            feedback.textContent = error || "A choice exceeds the supported value size. Select individual choices instead.";
+                            sync(); return;
+                        }
+                        draft = next; draftBytes = bytes; localChanged = true;
+                        sync(true);
+                    });
+                    retry.addEventListener("click", () => {
+                        if (choicesChanged) { close(true); refresh(); }
+                        else { load(false); }
+                    });
+                } else if (field.multiValue) {
+                    control = el("textarea", null, { id: controlId, rows: "4" });
+                    control.value = selected().map(value => value ?? "").join("\n");
+                    help.textContent = "Enter one value per line.";
+                    group.append(control);
+                } else if (field.type === "Boolean") {
+                    control = el("select", null, { id: controlId });
+                    for (const [value, labelText] of [["", "Choose…"], ["true", "Yes"], ["false", "No"]]) {
+                        const option = el("option", labelText, { value });
+                        option.selected = selected()[0] === value;
+                        control.append(option);
+                    }
+                    control.addEventListener("change", () => update(control.value ? [control.value] : []));
+                    group.append(control);
+                } else {
+                    const dateValue = selected()[0] ?? "";
+                    // Native datetime-local cannot represent offsets or sub-millisecond precision.
+                    const preciseDate = field.type === "DateTime" && (/(Z|[+-]\d{2}:\d{2})$/.test(dateValue) || /\.\d{4,}/.test(dateValue));
+                    // The native control holds malformed text that its value property cannot represent.
+                    const draft = numericDrafts.get(field.name);
+                    control = draft || el("input", null, { type: field.type === "DateTime" && !preciseDate ? "datetime-local" : isNumericInput(field) ? "number" : "text", maxlength: "2048" });
+                    control.id = controlId;
+                    if (field.type === "Float" || field.type === "DateTime") { control.step = "any"; }
+                    else if (draft) { control.removeAttribute("step"); }
+                    if (!draft) { control.value = selected()[0] ?? ""; }
+                    if (preciseDate) { group.classList.replace("parameter-date", "parameter-date-precise"); help.textContent = "Enter an ISO date and time, preserving the precision and timezone shown."; }
+                    group.append(control);
+                }
+                if (control.tagName === "TEXTAREA" || (control.tagName === "INPUT" && control.type !== "checkbox")) {
+                    const numeric = control.type === "number";
+                    let bufferedText = numericDrafts.has(field.name) ? control.value : undefined;
+                    const textValues = text => {
+                        if (text === "" && !(field.type === "String" && field.allowBlank)) { return []; }
+                        return field.multiValue ? text.split(/\r?\n/) : [text];
+                    };
+                    const commitText = () => {
+                        if (numeric && control.validity.badInput) { return; }
+                        bufferedText = control.value;
+                        if (numeric) {
+                            numericDrafts.set(field.name, control);
+                            refresh();
+                        } else { update(textValues(bufferedText)); }
+                    };
+                    const hasEdit = () => numeric ? numericDrafts.has(field.name) : pendingTextEdit;
+                    control.onchange = () => {
+                        // Blur or redraw can fire change after a submit already sent this edit.
+                        if (hasEdit() || control.value !== bufferedText) { commitText(); }
+                    };
+                    control.onblur = event => {
+                        if (hasEdit()) { commitText(); }
+                        // Tab can target View report just before committing the edit disables it.
+                        if (event.relatedTarget === run && parameterBusy && run.disabled) { runFocusRevision = version; }
+                    };
+                    control.oninvalid = () => {
+                        nativeErrors.add(control);
+                        renderValidation();
+                    };
+                    control.oninput = () => {
+                        bufferedText = control.value;
+                        if (numeric) { numericDrafts.set(field.name, control); }
+                        if (numeric || nativeErrors.has(control)) {
+                            renderValidation();
+                            if (!subscriptionInputs && (canRun || correctsRequiredError(field)) && status?.textContent === parameterValidationMessage && !hasFieldErrors()) {
+                                announce("", false, false);
+                            }
+                        }
+                        if (numeric) { dirty(); return; }
+                        // Protect in-progress text typing from an earlier dependency refresh.
+                        applyParameterEdit(field.name, textValues(bufferedText));
+                        pendingTextEdit = true;
+                        ++version;
+                        controller?.abort();
+                        busy(true);
+                    };
+                }
+                if (help.textContent) { group.append(help); }
+                if (field.nullable) {
+                    nullable = el("input", null, { type: "checkbox", id: controlId + "-null", "aria-label": prompt + ": No value" });
+                    nullable.checked = selected().length === 1 && selected()[0] === null;
+                    control.disabled = nullable.checked || control.getAttribute("aria-busy") === "true";
+                    nullable.addEventListener("change", () => update(nullable.checked ? [null] : []));
+                    const nullLabel = el("label", " No value", { for: nullable.id, class: "null-label" });
+                    nullLabel.prepend(nullable);
+                    if (editor) { group.append(nullLabel); }
+                    else {
+                        const labelRow = el("div", null, { class: "parameter-label-row" });
+                        label.before(labelRow);
+                        labelRow.append(label, nullLabel);
+                    }
+                }
+                if (editor) {
+                    const wrap = el("div", null, { class: "editor-inline" });
+                    wrap.append(control);
+                    if (nullable) { wrap.append(nullable.parentElement); }
+                    label.after(wrap);
+                }
+                if (subscriptionInputs && field.hasDefault) {
+                    const useDefault = el("input", null, { id: controlId + "-default", type: "checkbox", "aria-label": "Use report default for " + prompt });
+                    useDefault.checked = defaulted.includes(field.name);
+                    if (useDefault.checked) {
+                        for (const input of group.querySelectorAll("input,select,textarea,button")) { input.disabled = true; }
+                    }
+                    const defaultLabel = el("label", " Use report default", { for: useDefault.id, class: "null-label subscription-default" });
+                    defaultLabel.prepend(useDefault);
+                    control.parentElement.append(defaultLabel);
+                    useDefault.addEventListener("change", () => {
+                        numericDrafts.delete(field.name);
+                        const { explicit } = subscriptionInputs;
+                        if (useDefault.checked) {
+                            explicit.set(field.name, values[field.name] || []);
+                            defaulted.push(field.name);
+                        } else {
+                            defaulted = defaulted.filter(name => name !== field.name);
+                            if (explicit.has(field.name)) { values[field.name] = explicit.get(field.name); }
+                        }
+                        refresh();
+                    });
+                }
+                root.append(group);
+                parameterErrorRenderers.push(renderValidation);
+                renderValidation();
+            }
+            if (drawVersion === version) { document.getElementById(active)?.focus(); }
+        };
+        const subscriptionSelection = () => Object.fromEntries(Object.keys(values).map(name => [name,
+            defaulted.includes(name) ? { useDefault: true, values: [] } : { useDefault: false, values: values[name] }]));
+        const commitInputs = async () => {
+            activeDropdown?.close(false);
+            ++dropdownIntent;
+            if (activeDropdown) { return false; }
+            if (hasPendingTextEdit()) { refresh(); }
+            await settleParameters();
+            return !parameterBusy && !hasPendingTextEdit();
+        };
+        // Keep blur from disabling the button before its click can submit the buffered edit.
+        run.addEventListener("mousedown", event => {
+            if (event.button === 0 && hasPendingTextEdit()) { event.preventDefault(); }
+        });
+        // Enter can fire change before implicit submission on a single-value input.
+        form.addEventListener("keydown", event => {
+            if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented && hasPendingTextEdit() && !run.disabled &&
+                event.target.matches("#fields input:not([type=checkbox],[type=search])")) {
+                event.preventDefault();
+                form.requestSubmit(run);
+            }
+        });
+        if (editor) {
+            window.portalSubscriptionInputs = {
+                async begin(parameters, signal) {
+                    await initialize(signal);
+                    signal.throwIfAborted();
+                    values = Object.fromEntries(Object.entries(parameters).map(([name, item]) => [name, item.values]));
+                    defaulted = Object.keys(parameters).filter(name => parameters[name].useDefault);
+                    await refresh();
+                },
+                retry: () => refresh(),
+                signature: () => [subscriptionSelection(), [...numericDrafts].map(([name, input]) => [name, input.value]),
+                    Boolean(activeDropdown?.hasValidEdits())],
+                async selection() {
+                    if (!await commitInputs() || numericDrafts.size || !canRun) { throw new Error("Review the highlighted report inputs before saving."); }
+                    return subscriptionSelection();
+                }
+            };
+            return;
+        }
+
+        const cancel = document.getElementById("cancel-run");
+        const copyLink = document.getElementById("copy-report-link");
+        const linkFeedback = document.getElementById("link-feedback");
+        const printLink = document.getElementById("print-report");
         let activeSession = null, displayedValues = null, executionRevision = 0, viewRevision = 0, executionController, pageController, pendingToken;
         let interactionBridge, retryExecution;
         const pendingSessions = new Set();
@@ -237,7 +1122,7 @@
         const synchronizeButton = document.getElementById("resynchronize");
         const viewerUrl = state => "/api/executions/" + encodeURIComponent(state.token) + "/viewer?revision=" + state.revision;
         const signature = input => JSON.stringify(Object.keys(input).sort().map(key => [key, input[key]]));
-        const dirty = () => { document.getElementById("dirty").hidden = !parametersExpanded() || !activeSession || (!numericDrafts.size && displayedValues === signature(values)); };
+        const workspaceDirty = () => { document.getElementById("dirty").hidden = !parametersExpanded() || !activeSession || (!numericDrafts.size && displayedValues === signature(values)); };
         const presentParameters = () => {
             const expanded = parametersExpanded(), cancellable = executing && !committing;
             // Move focus before hiding any part of the form, including Run.
@@ -245,12 +1130,12 @@
             if (!expanded && form.contains(document.activeElement) && !(document.activeElement === cancel && cancellable)) {
                 toggle.focus({ preventScroll: true });
             }
-            parameterControls.hidden = !expanded && !subscriptionInputs;
+            parameterControls.hidden = !expanded;
             run.hidden = !expanded;
             form.hidden = !expanded && !cancellable;
             dirty();
         };
-        const controls = () => {
+        const workspaceControls = () => {
             const unavailable = !activeSession?.valid || executing || paging || toggling || closing || activeSession.needsSynchronization;
             const page = activeSession?.page ?? 1, pages = activeSession?.pages ?? null;
             run.disabled = !parametersResolved || (parameterBusy && !pendingTextEdit && !activeDropdown?.hasValidEdits()) || executing || toggling || closing;
@@ -285,9 +1170,7 @@
                 control.setAttribute("aria-disabled", String(Boolean(unavailable)));
             }
             presentParameters();
-            const subscribe = document.getElementById("subscribe");
-            if (subscribe) { subscribe.disabled = !inputsLoaded || parameterBusy || executing || toggling || closing; }
-            report.dispatchEvent(new CustomEvent("portal:inputs-state", { detail: { busy: parameterBusy, canRun, loaded: inputsLoaded, executing: executing || toggling || closing } }));
+            if (subscribe) { subscribe.disabled = form.inert || !parametersResolved || (parameterBusy && !pendingTextEdit && !activeDropdown?.hasValidEdits()) || executing || toggling || closing; }
         };
         for (const link of [...exports, printLink]) {
             link.addEventListener("click", event => { if (link.getAttribute("aria-disabled") === "true") { event.preventDefault(); } });
@@ -609,174 +1492,15 @@
             presentParameters();
         };
         toggle.addEventListener("click", () => setParametersExpanded(!parametersExpanded()));
-        const parameterValidationMessage = "Review the highlighted inputs before selecting View report.";
-        const parameterErrorRenderers = [];
-        const nativeErrors = new WeakSet();
-        const hasFieldErrors = () => Boolean(parameterControls.querySelector("#fields > .field-error"));
-        const revealInvalidParameters = () => {
-            if (!parametersExpanded()) {
-                setParametersExpanded(true);
-                parameterControls.querySelector('[aria-invalid="true"]:not(:disabled)')?.focus();
-            }
-        };
-        const showReportParameterErrors = () => {
-            showParameterValidation = true;
-            for (const render of parameterErrorRenderers) { render(); }
-            revealInvalidParameters();
-            announce(linkErrors.length ? linkErrors.join(" ") : parameterValidationMessage, true);
-        };
-        // Native validation runs before submit and must never focus a hidden input.
-        form.addEventListener("invalid", () => {
-            setParametersExpanded(true);
-            showReportParameterErrors();
-        }, true);
-        const pendingChanges = new Set();
-        const isNumericInput = field => !field.hasOptions && !field.multiValue && (field.type === "Integer" || field.type === "Float");
-        const hasPendingTextEdit = () => pendingTextEdit || [...numericDrafts.values()].some(input => !input.validity.badInput);
-        const correctsRequiredError = field => {
-            const input = numericDrafts.get(field.name);
-            return input?.value && input.validity.valid && !field.selected?.length && field.error === "Choose or enter a required value.";
-        };
-        const visibleParameterError = field => (showParameterValidation || subscriptionInputs || field.state === "DynamicValuesUnavailable" ||
-            invalidLinkedFields.has(field.name)) && !correctsRequiredError(field) ? field.error : null;
-        const applyParameterEdit = (name, nextValues) => {
-            values[name] = nextValues;
-            defaulted = defaulted.filter(defaultName => defaultName !== name);
-            pendingChanges.add(name);
-        };
-        const choicesCache = new Map();
-        const cleanups = new Set();
-        const disposeChoices = () => {
-            // Teardown is deliberately different from a user dismissal: never
-            // recommit an obsolete selection during refresh, draw or pagehide.
-            activeDropdown?.dispose();
-            for (const cleanup of cleanups) { cleanup(); }
-            cleanups.clear();
-        };
-        const handlesDropdownClose = target => target?.closest?.(".choice-trigger,#run,#toggle-parameters,#copy-report-link");
-        const forgetRunFocus = () => { runFocusRevision = undefined; };
-        document.addEventListener("focusin", forgetRunFocus);
-        document.addEventListener("keydown", forgetRunFocus, true);
-        window.addEventListener("blur", forgetRunFocus);
-        let dropdownPointerTarget;
-        document.addEventListener("pointerdown", event => {
-            forgetRunFocus();
-            dropdownPointerTarget = handlesDropdownClose(event.target);
-            // These commands close explicitly, then wait for resolution. Closing
-            // on their pointerdown would disable/remove the click target first.
-            if (!activeDropdown?.group.contains(event.target) && !handlesDropdownClose(event.target)) {
-                ++dropdownIntent;
-                activeDropdown?.close(false);
-            }
-        });
-        document.addEventListener("pointerup", () => { dropdownPointerTarget = null; });
-        document.addEventListener("pointercancel", () => { dropdownPointerTarget = null; });
         window.addEventListener("pagehide", () => {
-            ++version; ++executionRevision; ++viewRevision;
-            disposeChoices(); controller?.abort(); executionController?.abort(); pageController?.abort();
+            ++executionRevision; ++viewRevision;
+            executionController?.abort(); pageController?.abort();
             for (const token of pendingSessions) {
                 if (token !== window.history.state?.ssrsReport?.token && !(committing && token === pendingToken)) {
                     void release(token, true).catch(() => {}); // Idle expiry covers an interrupted departure.
                 }
             }
         });
-        window.addEventListener("pageshow", event => { if (event.persisted) { window.location.reload(); } });
-        const busy = on => {
-            parameterBusy = on;
-            form.dataset.resolving = String(on);
-            controls();
-        };
-        const refresh = (initial = false) => parameterResolution = resolveParameters(initial);
-        const settleParameters = async () => {
-            let current;
-            do { current = parameterResolution; await current; } while (current !== parameterResolution);
-        };
-        const resolveParameters = async initial => {
-            const revision = ++version;
-            const subscriptionContext = subscriptionInputs;
-            pendingTextEdit = false;
-            for (const [name, input] of numericDrafts) {
-                if (input.validity.badInput) { continue; }
-                applyParameterEdit(name, input.value ? [input.value] : []);
-                numericDrafts.delete(name);
-            }
-            if (subscriptionContext) { subscriptionContext.failure = null; }
-            canRun = false;
-            disposeChoices();
-            controller?.abort();
-            controller = new AbortController();
-            busy(true);
-            if (!subscriptionContext) {
-                document.getElementById("diagnostic-details")?.remove();
-                if (!linkErrors.length && status?.textContent !== parameterValidationMessage) {
-                    announce(initial ? "Loading report inputs…" : "Updating report inputs…", false, false);
-                }
-            }
-            try {
-                let result;
-                let hasLinkInputs = false;
-                if (linkInitialization) {
-                    linkInitialization = false;
-                    const link = await request("/api/reports/" + id + "/link-parameters", { query: entryQuery }, controller.signal);
-                    result = link.form;
-                    noExecute = link.noExecute;
-                    hasLinkInputs = link.hasParameters;
-                    autoExecute = link.hasParameters && !link.noExecute && !result.linkErrors?.length;
-                } else if (subscriptionContext) {
-                    result = await request("/api/subscriptions/parameters", {
-                        name: "Input preview", reportPath: report.dataset.reportPath, recipients: { to: [], cc: [], bcc: [] }, delivery: "attachment", format: "pdf",
-                        schedule: { kind: "once", startLocal: "2026-01-01T00:00:00" }, parameters: subscriptionSelection()
-                    }, controller.signal);
-                } else {
-                    result = await request("/api/reports/" + id + "/parameters", { values, initial, changed: [...pendingChanges], defaulted }, controller.signal);
-                }
-                if (revision !== version) { return; }
-                fields = result.fields;
-                inputsLoaded = true;
-                if (!subscriptionContext) {
-                    for (const field of fields) {
-                        if (!field.error) { invalidLinkedFields.delete(field.name); }
-                        else if (hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) {
-                            invalidLinkedFields.add(field.name);
-                        }
-                    }
-                    linkErrors = result.linkErrors || [];
-                }
-                values = result.values;
-                defaulted = result.defaulted;
-                pendingChanges.clear();
-                await draw(result);
-                if (revision !== version) { return; }
-                canRun = result.canRun;
-                if (!subscriptionContext) {
-                    parametersResolved = true;
-                    const showWarning = hasFieldErrors() || (!canRun && showParameterValidation && !fields.some(correctsRequiredError));
-                    if (showWarning) { revealInvalidParameters(); }
-                    if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
-                    if (linkErrors.length) { announce(linkErrors.join(" "), true); }
-                }
-            } catch (error) {
-                if (revision === version && error.name !== "AbortError") {
-                    if (subscriptionContext) {
-                        subscriptionContext.failure = error.message;
-                        report.dispatchEvent(new CustomEvent("portal:inputs-error", { detail: error.message }));
-                    } else {
-                        parametersResolved = false;
-                        showFailure(error);
-                    }
-                }
-            } finally {
-                if (revision === version) {
-                    busy(false);
-                    if (runFocusRevision === revision) {
-                        forgetRunFocus();
-                        if (!run.disabled && parametersExpanded() && !subscriptionInputs && document.activeElement === document.body && document.hasFocus()) {
-                            run.focus({ preventScroll: true });
-                        }
-                    }
-                }
-            }
-        };
         copyLink.addEventListener("click", async () => {
             activeDropdown?.close(false);
             ++dropdownIntent;
@@ -815,713 +1539,29 @@
                 linkFeedback.textContent = error.message || "The report link could not be copied. Allow clipboard access and try again.";
             }
         });
-        const getChoices = async (field, signal) => {
-            const cached = choicesCache.get(field.name);
-            if (cached?.key === field.optionsKey) { return cached.options; }
-            const found = await request("/api/reports/" + id + "/options/" + encodeURIComponent(field.name), { values, defaulted }, signal);
-            if (signal.aborted) { throw new DOMException("Cancelled", "AbortError"); }
-            if (found.optionsKey !== field.optionsKey) {
-                // Do not loop if a query keeps changing between requests, or mix
-                // a newly returned collection with an older parent/default context.
-                const error = new Error("The available choices changed. Refresh the report inputs and try again.");
-                error.choicesChanged = true;
-                throw error;
-            }
-            choicesCache.set(field.name, { key: field.optionsKey, options: found.options });
-            return found.options;
-        };
-        // Both controls use the same overlay geometry without changing field widths.
-        const watchChoicePopup = (control, popup, isOpen) => {
-            const position = () => {
-                if (!isOpen()) { return; }
-                const rect = control.getBoundingClientRect(), viewport = window.visualViewport;
-                const top = viewport?.offsetTop || 0, left = viewport?.offsetLeft || 0;
-                const height = viewport?.height || innerHeight, width = viewport?.width || innerWidth;
-                const anchorTop = Math.max(top + 8, Math.min(rect.top, top + height - 8));
-                const anchorBottom = Math.max(top + 8, Math.min(rect.bottom, top + height - 8));
-                const below = top + height - anchorBottom - 8, above = anchorTop - top - 8;
-                const popupWidth = Math.min(Math.max(rect.width, 360), width - 16);
-                const popupLeft = Math.max(left + 8, Math.min(rect.left, left + width - popupWidth - 8));
-                let down = below >= Math.min(400, height * .7) || below >= above;
-                let popupTop = anchorBottom + 4, available = down ? below : above;
-                const tab = toggle.getBoundingClientRect();
-                // Keep both the choices and the separator target unobstructed.
-                // Reuse the existing overlay positioning; field layout is unchanged.
-                if (down && popupLeft < tab.right && popupLeft + popupWidth > tab.left
-                    && popupTop < tab.bottom && popupTop + Math.min(440, height * .75, below) > tab.top) {
-                    const afterTab = top + height - tab.bottom - 12;
-                    if (afterTab >= above) { popupTop = tab.bottom + 4; available = afterTab; }
-                    else { down = false; available = above; }
-                }
-                popup.style.width = popupWidth + "px";
-                popup.style.left = popupLeft + "px";
-                popup.style.top = down ? popupTop + "px" : "auto";
-                popup.style.bottom = down ? "auto" : innerHeight - anchorTop + 4 + "px";
-                popup.style.maxHeight = Math.max(0, Math.min(440, height * .75, available)) + "px";
-            };
-            window.addEventListener("resize", position);
-            window.addEventListener("scroll", position, true);
-            window.visualViewport?.addEventListener("resize", position);
-            window.visualViewport?.addEventListener("scroll", position);
-            cleanups.add(() => {
-                window.removeEventListener("resize", position);
-                window.removeEventListener("scroll", position, true);
-                window.visualViewport?.removeEventListener("resize", position);
-                window.visualViewport?.removeEventListener("scroll", position);
-            });
-            return position;
-        };
-        const dismissOnFocusOut = (group, isOpen, close) => {
-            group.addEventListener("focusout", event => {
-                const check = target => {
-                    if (isOpen() && !group.contains(target) && target !== dropdownPointerTarget) { close(false); }
-                };
-                if (event.relatedTarget) { check(event.relatedTarget); }
-                else { queueMicrotask(() => check(document.activeElement)); }
-            });
-        };
-        const draw = async result => {
-            for (const [name, cached] of choicesCache) {
-                if (!result.fields.some(f => f.name === name && f.optionsKey === cached.key)) { choicesCache.delete(name); }
-            }
-            const drawVersion = version;
-            const active = document.activeElement?.id;
-            disposeChoices();
-            dropdownOpeners.clear();
-            parameterErrorRenderers.length = 0;
-            const root = document.getElementById("fields");
-            for (const input of root.querySelectorAll('input[type="number"]')) { input.onchange = input.onblur = null; }
-            for (const name of numericDrafts.keys()) {
-                if (!result.fields.some(field => field.name === name && isNumericInput(field))) { numericDrafts.delete(name); }
-            }
-            root.replaceChildren();
-            for (const [index, field] of result.fields.entries()) {
-                const prompt = field.prompt || field.name;
-                const controlId = "param-" + index;
-                const helpId = controlId + "-help";
-                const errorId = controlId + "-error";
-                const group = el("div", null, { class: "parameter-field" });
-                const label = el("label", prompt, { for: controlId, id: controlId + "-label" });
-                group.append(label);
-                const help = el("p", "", { id: helpId, class: "field-help" });
-                let control, nullable, error;
-                const renderError = message => {
-                    const descriptions = [help.textContent && helpId, message && errorId].filter(Boolean).join(" ");
-                    for (const input of nullable ? [control, nullable] : [control]) {
-                        if (descriptions) { input.setAttribute("aria-describedby", descriptions); }
-                        else { input.removeAttribute("aria-describedby"); }
-                    }
-                    control.setAttribute("aria-invalid", String(Boolean(message)));
-                    if (!message) { error?.remove(); error = null; return; }
-                    if (!error) {
-                        // CSS places sibling errors after the fields and actions.
-                        error = el("p", null, { id: errorId, class: "field-error" });
-                        root.append(error);
-                    }
-                    error.replaceChildren(el("span", prompt + ": ", { class: "parameter-error-label" }), document.createTextNode(message));
-                };
-                const renderValidation = () => renderError((nativeErrors.has(control) && control.validationMessage) || visibleParameterError(field));
-                const selected = () => values[field.name] || [];
-                const update = nextValues => {
-                    numericDrafts.delete(field.name);
-                    applyParameterEdit(field.name, nextValues);
-                    dirty();
-                    refresh();
-                };
-                group.classList.add("parameter-" + field.width);
-                if (field.hasOptions && !field.multiValue) {
-                    group.classList.add("option-select", "single-select");
-                    const summary = el("span", selected().length
-                        ? field.selectedOptions.find(o => o.value === selected()[0])?.label
-                            ?? (selected()[0] === null ? "No value" : String(selected()[0]))
-                        : "Select " + prompt + "…", { id: controlId + "-summary" });
-                    control = el("button", null, { id: controlId, type: "button", class: "choice-trigger single-trigger",
-                        "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": controlId + "-choices",
-                        "aria-labelledby": label.id + " " + summary.id });
-                    control.title = summary.textContent;
-                    control.append(summary, el("span", "⌄", { "aria-hidden": "true" }));
-                    const popup = el("div", null, { class: "choice-popup single-popup" });
-                    popup.hidden = true;
-                    // Search is a sibling of the listbox: only options belong inside it.
-                    const search = el("input", null, { type: "search", maxlength: "100", placeholder: "Search " + prompt + "…", "aria-label": "Search " + prompt });
-                    const list = el("div", null, { id: controlId + "-choices", class: "choice-list single-choices",
-                        role: "listbox", tabindex: "0", "aria-label": prompt + " choices" });
-                    list.hidden = true;
-                    const loading = el("p", "", { class: "field-help", role: "status", "aria-live": "polite", "aria-atomic": "true" });
-                    const retry = el("button", "Retry choices", { type: "button", class: "quiet" });
-                    retry.hidden = true;
-                    popup.append(search, list, loading, retry);
-                    group.append(control, popup);
-                    let opened = false, items, rows, visible = [], activeRow, optionController, revision = 0, choicesChanged = false;
-                    const position = watchChoicePopup(control, popup, () => opened);
-                    const sameValue = next => selected().length === next.length && selected()[0] === next[0];
-                    const activate = (entry, scroll = true) => {
-                        activeRow?.row.classList.remove("is-active");
-                        activeRow = entry;
-                        if (entry) {
-                            entry.row.classList.add("is-active");
-                            list.setAttribute("aria-activedescendant", entry.row.id);
-                            if (scroll) { entry.row.scrollIntoView({ block: "nearest" }); }
-                        } else { list.removeAttribute("aria-activedescendant"); }
-                    };
-                    const close = focus => {
-                        if (!opened) { return; }
-                        opened = false;
-                        ++dropdownIntent;
-                        ++revision;
-                        optionController?.abort();
-                        popup.hidden = true;
-                        control.setAttribute("aria-expanded", "false");
-                        if (activeDropdown?.group === group) { activeDropdown = null; }
-                        // Outside pointer/focus dismissal never takes focus from its target.
-                        if (focus && control.isConnected) { control.focus(); }
-                    };
-                    cleanups.add(() => close(false));
-                    const choose = entry => {
-                        if (!opened || !items || parameterBusy || drawVersion !== version || !entry || entry.row.hidden) { return; }
-                        const changed = !sameValue(entry.next);
-                        if (changed) { summary.textContent = entry.label; control.title = entry.label; }
-                        close(true);
-                        if (changed) { update(entry.next); }
-                    };
-                    const filter = () => {
-                        const query = search.value.toLowerCase();
-                        visible = [];
-                        for (const entry of rows || []) {
-                            const match = entry.searchLabel.includes(query);
-                            if (entry.row.hidden === match) { entry.row.hidden = !match; }
-                            if (match) { visible.push(entry); }
-                        }
-                        activate(visible.find(entry => sameValue(entry.next)) || visible[0], false);
-                        if (!visible.length && document.activeElement === list) { search.focus(); }
-                        list.hidden = !visible.length;
-                        list.scrollTop = 0;
-                        loading.textContent = visible.length ? "" : "No matching choices.";
-                    };
-                    const showOptions = () => {
-                        if (!rows) {
-                            const fragment = document.createDocumentFragment();
-                            // Preserve the existing explicit empty selection contract ([]),
-                            // separately from an SSRS blank string or true null choice.
-                            rows = [{ label: "Select " + prompt + "…", next: [] }, ...items.map(item => ({ label: item.label, next: [item.value] }))]
-                                .map((entry, index) => {
-                                    const row = el("div", entry.label, { id: controlId + "-option-" + index, class: "single-choice",
-                                        role: "option", "aria-selected": String(sameValue(entry.next)) });
-                                    const found = { ...entry, row, searchLabel: entry.label.toLowerCase() };
-                                    row.addEventListener("click", () => choose(found));
-                                    fragment.append(row);
-                                    return found;
-                                });
-                            list.replaceChildren(fragment);
-                        }
-                        filter();
-                        activate(activeRow);
-                    };
-                    const load = async focusChoices => {
-                        const current = ++revision;
-                        optionController?.abort();
-                        optionController = new AbortController();
-                        list.setAttribute("aria-busy", "true");
-                        loading.textContent = "Loading choices…";
-                        if (document.activeElement === retry) { search.focus(); }
-                        retry.hidden = true;
-                        try {
-                            const found = await getChoices(field, optionController.signal);
-                            if (!opened || !group.isConnected || current !== revision) { return; }
-                            items = found;
-                            showOptions();
-                            if (focusChoices && document.activeElement === search) { list.focus(); }
-                        } catch (error) {
-                            if (opened && group.isConnected && current === revision && error.name !== "AbortError") {
-                                loading.textContent = subscriptionInputs ? error.message : "Unable to load choices. Retry.";
-                                choicesChanged = Boolean(error.choicesChanged);
-                                retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
-                                retry.hidden = false;
-                                if (!subscriptionInputs) { showFailure(error); }
-                            }
-                        } finally { if (opened && current === revision) { list.setAttribute("aria-busy", "false"); } }
-                    };
-                    const open = async focusChoices => {
-                        activeDropdown?.close(false);
-                        if (activeDropdown) { return; }
-                        const intent = ++dropdownIntent;
-                        await settleParameters();
-                        if (intent !== dropdownIntent) { return; }
-                        if (!control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); return; }
-                        if (parameterBusy || executing || closing || control.disabled) { return; }
-                        if (drawVersion !== version) {
-                            // A failed form refresh leaves old controls visible. Recover
-                            // their context before allowing a choice from that old form.
-                            await refresh();
-                            if (intent === dropdownIntent && !control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); }
-                            return;
-                        }
-                        opened = true;
-                        search.value = "";
-                        popup.hidden = false;
-                        control.setAttribute("aria-expanded", "true");
-                        activeDropdown = { group, close, dispose: () => close(popup.contains(document.activeElement)), hasValidEdits: () => false };
-                        position();
-                        search.focus();
-                        load(focusChoices);
-                    };
-                    dropdownOpeners.set(field.name, open);
-                    control.addEventListener("click", () => opened ? close(true) : open(false));
-                    control.addEventListener("keydown", event => {
-                        if (event.key === "ArrowDown") { event.preventDefault(); if (!opened) { open(true); } else { list.focus(); } }
-                    });
-                    group.addEventListener("keydown", event => {
-                        if (event.key === "Escape" && opened) { event.preventDefault(); event.stopPropagation(); close(true); }
-                        if (event.key === "Enter" && opened && event.target.tagName !== "BUTTON") { event.preventDefault(); }
-                    });
-                    dismissOnFocusOut(group, () => opened, close);
-                    search.addEventListener("input", () => { if (items) { filter(); } });
-                    search.addEventListener("keydown", event => {
-                        if (event.key === "ArrowDown") { event.preventDefault(); if (visible.length) { list.focus(); activate(activeRow); } }
-                    });
-                    list.addEventListener("keydown", event => {
-                        const index = visible.indexOf(activeRow);
-                        const target = event.key === "ArrowDown" ? Math.min(index + 1, visible.length - 1)
-                            : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : undefined;
-                        if (target !== undefined) { event.preventDefault(); activate(visible[target]); }
-                        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(activeRow); }
-                    });
-                    retry.addEventListener("click", () => {
-                        if (choicesChanged) { close(true); refresh(); }
-                        else { load(false); }
-                    });
-                } else if (field.hasOptions) {
-                    group.classList.add("option-select", "multi-select");
-                    const summary = el("span", "", { id: controlId + "-summary", "aria-hidden": "true" });
-                    control = el("button", null, {
-                        id: controlId, type: "button", class: "choice-trigger multi-trigger", "aria-expanded": "false",
-                        "aria-controls": controlId + "-popup"
-                    });
-                    control.append(summary, el("span", "⌄", { "aria-hidden": "true" }));
-                    const popup = el("div", null, { id: controlId + "-popup", class: "choice-popup checkbox-popup", role: "group", "aria-labelledby": label.id });
-                    popup.hidden = true;
-                    const search = el("input", null, { type: "search", maxlength: "100", placeholder: "Search " + prompt + "…", "aria-label": "Search " + prompt });
-                    const all = el("input", null, { type: "checkbox", id: controlId + "-all" });
-                    const allRow = el("label", null, { for: all.id, class: "checkbox-choice select-all" });
-                    allRow.append(all, el("span", "(Select All)"));
-                    const retry = el("button", "Retry choices", { type: "button", class: "quiet" });
-                    retry.hidden = true;
-                    const list = el("div", null, { class: "choice-list checkbox-choices" });
-                    const loading = el("p", "", { class: "field-help", role: "status", "aria-live": "polite", "aria-atomic": "true" });
-                    const feedback = el("p", "", { class: "field-error", role: "alert", "aria-atomic": "true" });
-                    popup.append(search, list, loading, feedback, retry);
-                    group.append(control, popup);
-                    let draft = new Set(selected()), original, opened = false, items, itemValues, optionController, revision = 0, choicesChanged = false;
-                    let choiceRows, visibleChoices = [all];
-                    let draftBytes = 0, baseBytes = 0, localChanged = false;
-                    const encoder = new TextEncoder(), byteCosts = new Map();
-                    const valueBytes = value => {
-                        if (!byteCosts.has(value)) { byteCosts.set(value, encoder.encode(JSON.stringify(value)).length + 1); }
-                        return byteCosts.get(value);
-                    };
-                    const sumBytes = selection => { let bytes = 0; for (const value of selection) { bytes += valueBytes(value); } return bytes; };
-                    const requestBody = selection => ({ values: { ...values, [field.name]: selection }, initial: false,
-                        changed: [...new Set([...pendingChanges, field.name])], defaulted: defaulted.filter(name => name !== field.name) });
-                    const selectionError = (size = draft.size, bytes = draftBytes) => size > field.selectionLimit
-                        ? "Choose no more than " + field.selectionLimit + " values. Deselect choices to continue."
-                        : baseBytes + bytes - (size ? 1 : 0) > 224 * 1024
-                            ? "The selection exceeds the supported request size. Select fewer choices to continue." : "";
-                    function* displayOptions() {
-                        yield* (items || field.selectedOptions);
-                        // SSRS permits a typed null that is not a listed choice.
-                        if (items) { for (const item of field.selectedOptions) { if (!itemValues.has(item.value)) { yield item; } } }
-                    }
-                    const syncSummary = () => {
-                        // Keep only enough ordered text to overflow the actual control.
-                        // CSS handles pixel truncation; resize can expose more labels.
-                        const budget = Math.max(256, Math.ceil(control.clientWidth * 2));
-                        let text = "", count = 0;
-                        for (const item of displayOptions()) {
-                            if (!draft.has(item.value)) { continue; }
-                            const labelText = item.label;
-                            const remaining = budget - text.length;
-                            text += (text ? ", " : "") + (draft.size === 1 ? labelText : labelText.slice(0, Math.max(0, remaining)));
-                            count++;
-                            if (text.length >= budget && count < draft.size) { text += "…"; break; }
-                        }
-                        // A nullable value can exist outside the valid-value list.
-                        if (!text && draft.size) { text = field.selectedOptions.find(o => draft.has(o.value))?.label || "No value"; }
-                        summary.textContent = text || "Select " + prompt;
-                        control.title = text.slice(0, 320);
-                        control.setAttribute("aria-label", prompt + ", multi-select, " + draft.size + " values selected. Open to review or change choices.");
-                    };
-                    const summaryObserver = new ResizeObserver(syncSummary);
-                    summaryObserver.observe(control);
-                    syncSummary();
-                    const position = watchChoicePopup(control, popup, () => opened);
-                    const close = (focus, commit = true) => {
-                        if (!opened) { return; }
-                        const changed = commit && items && (draft.size !== original.size || [...draft].some(value => !original.has(value)));
-                        let committed;
-                        if (changed) {
-                            // Validate the current context once more at commit;
-                            // individual clicks only adjust cached byte costs.
-                            baseBytes = encoder.encode(JSON.stringify(requestBody([]))).length;
-                            if (selectionError()) { feedback.textContent = selectionError(); return; }
-                            committed = [...new Set(items.filter(item => draft.has(item.value)).map(item => item.value))];
-                            const available = new Set(committed);
-                            for (const value of draft) { if (!available.has(value)) { committed.push(value); } }
-                        }
-                        const hadFocus = popup.contains(document.activeElement);
-                        revision++;
-                        optionController?.abort();
-                        opened = false;
-                        ++dropdownIntent;
-                        popup.hidden = true;
-                        control.setAttribute("aria-expanded", "false");
-                        if (activeDropdown?.group === group) { activeDropdown = null; }
-                        if ((focus || hadFocus) && control.isConnected) { control.focus(); }
-                        if (changed) {
-                            // Preserve SSRS collection order and typed values. The
-                            // pseudo-option has no optionValue and never enters draft.
-                            update(committed);
-                        } else { controls(); }
-                    };
-                    cleanups.add(() => {
-                        close(false, false);
-                        summaryObserver.disconnect();
-                        if (dropdownOpeners.get(field.name) === open) { dropdownOpeners.delete(field.name); }
-                    });
-                    const sync = (bulk = false) => {
-                        if (bulk) { for (const choice of list.querySelectorAll("input[data-option]")) { choice.checked = draft.has(choice.optionValue); } }
-                        all.disabled = !items;
-                        let selectedCount = 0;
-                        if (items) { for (const item of items) { if (draft.has(item.value)) { selectedCount++; } } }
-                        all.checked = Boolean(items?.length) && selectedCount === items.length;
-                        all.indeterminate = selectedCount > 0 && selectedCount < items.length;
-                        syncSummary();
-                        controls();
-                    };
-                    const showOptions = () => {
-                        if (!items) { return; }
-                        if (!choiceRows) {
-                            const fragment = document.createDocumentFragment();
-                            fragment.append(allRow);
-                            choiceRows = items.map((item, optionIndex) => {
-                                const choice = el("input", null, { type: "checkbox", id: controlId + "-choice-" + optionIndex, "data-option": "" });
-                                choice.optionValue = item.value;
-                                choice.checked = draft.has(item.value);
-                                choice.addEventListener("change", () => {
-                                    feedback.textContent = "";
-                                    const bytes = valueBytes(item.value);
-                                    if (choice.checked) {
-                                        const error = selectionError(draft.size + 1, draftBytes + bytes);
-                                        if (error || item.value?.length > 2048) {
-                                            choice.checked = false;
-                                            feedback.textContent = error || "This choice exceeds the supported value size. Choose another value.";
-                                            return;
-                                        }
-                                        draft.add(item.value); draftBytes += bytes;
-                                    } else { draft.delete(item.value); draftBytes -= bytes; }
-                                    localChanged = true;
-                                    sync();
-                                });
-                                const row = el("label", null, { for: choice.id, class: "checkbox-choice" });
-                                row.append(choice, el("span", item.label));
-                                fragment.append(row);
-                                return { row, choice, label: item.label.toLowerCase() };
-                            });
-                            list.replaceChildren(fragment);
-                        }
-                        // Retain native controls/listeners across searches. Hiding
-                        // rows avoids rebuilding thousands of checked inputs and
-                        // keeps their identity and selection state intact.
-                        const query = search.value.toLowerCase();
-                        visibleChoices = [all];
-                        for (const item of choiceRows) {
-                            const matching = item.label.includes(query);
-                            if (!matching && item.row.contains(document.activeElement)) { search.focus(); }
-                            if (item.row.hidden === matching) { item.row.hidden = !matching; }
-                            if (matching) { visibleChoices.push(item.choice); }
-                        }
-                        list.scrollTop = 0;
-                        loading.textContent = visibleChoices.length === 1 ? "No matching choices." : "";
-                        sync();
-                    };
-                    const load = async focusChoices => {
-                        const current = ++revision;
-                        optionController?.abort();
-                        optionController = new AbortController();
-                        list.setAttribute("aria-busy", "true");
-                        loading.textContent = "Loading choices…";
-                        feedback.textContent = "";
-                        // Hiding a focused Retry button otherwise emits a null
-                        // focusout and closes/aborts its own replacement load.
-                        if (document.activeElement === retry) { search.focus(); }
-                        retry.hidden = true;
-                        sync();
-                        try {
-                            const found = await getChoices(field, optionController.signal);
-                            if (!opened || !group.isConnected || current !== revision) { return; }
-                            itemValues = new Set();
-                            items = found.filter(item => {
-                                if (itemValues.has(item.value)) { return false; }
-                                itemValues.add(item.value); return true;
-                            });
-                            showOptions();
-                            sync(true);
-                            if (focusChoices && document.activeElement === search) { all.focus(); }
-                        } catch (error) {
-                            if (opened && group.isConnected && current === revision && error.name !== "AbortError") {
-                                feedback.textContent = error.message;
-                                choicesChanged = Boolean(error.choicesChanged);
-                                retry.textContent = choicesChanged ? "Refresh inputs" : "Retry choices";
-                                loading.textContent = "";
-                                retry.hidden = false;
-                                if (!subscriptionInputs) { showFailure(error); }
-                            }
-                        } finally {
-                            if (opened && current === revision) { list.setAttribute("aria-busy", "false"); sync(); }
-                        }
-                    };
-                    const open = async focusChoices => {
-                        activeDropdown?.close(false);
-                        if (activeDropdown) { return; }
-                        const intent = ++dropdownIntent;
-                        await settleParameters();
-                        if (intent !== dropdownIntent) { return; }
-                        if (!control.isConnected) { dropdownOpeners.get(field.name)?.(focusChoices); return; }
-                        if (parameterBusy || executing || closing) { return; }
-                        opened = true;
-                        draft = new Set(selected());
-                        original = new Set(draft);
-                        draftBytes = sumBytes(draft);
-                        baseBytes = encoder.encode(JSON.stringify(requestBody([]))).length;
-                        localChanged = false;
-                        search.value = "";
-                        feedback.textContent = "";
-                        popup.hidden = false;
-                        control.setAttribute("aria-expanded", "true");
-                        activeDropdown = { group, close, dispose: () => close(false, false),
-                            hasValidEdits: () => localChanged && !selectionError() };
-                        position();
-                        search.focus();
-                        load(focusChoices);
-                    };
-                    dropdownOpeners.set(field.name, open);
-                    control.addEventListener("click", () => opened ? close(true) : open(false));
-                    control.addEventListener("keydown", event => {
-                        if (event.key === "ArrowDown") { event.preventDefault(); if (!opened) { open(true); } else { list.querySelector("input")?.focus(); } }
-                    });
-                    group.addEventListener("keydown", event => {
-                        if (event.key === "Escape" && opened) { event.preventDefault(); event.stopPropagation(); close(true); }
-                        if (event.key === "Enter" && opened && event.target.tagName !== "BUTTON") { event.preventDefault(); }
-                    });
-                    dismissOnFocusOut(group, () => opened, close);
-                    list.addEventListener("mousedown", event => {
-                        const row = event.target.closest(".checkbox-choice");
-                        // Keep focus inside until native label click activation.
-                        // Otherwise mousedown on text/padding blurs to the body,
-                        // and focusout dismisses the popup before click can run.
-                        if (event.button === 0 && row && event.target !== row.control) { event.preventDefault(); }
-                    });
-                    list.addEventListener("keydown", event => {
-                        const choices = visibleChoices;
-                        const index = choices.indexOf(document.activeElement);
-                        if (index < 0) { return; }
-                        const target = event.key === "ArrowDown" ? Math.min(index + 1, choices.length - 1)
-                            : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : undefined;
-                        if (target !== undefined) { event.preventDefault(); choices[target]?.focus(); }
-                    });
-                    search.addEventListener("keydown", event => {
-                        if (event.key === "ArrowDown") { event.preventDefault(); if (!all.disabled) { all.focus(); } }
-                    });
-                    search.addEventListener("input", showOptions);
-                    all.addEventListener("change", () => {
-                        if (!items) { return; }
-                        feedback.textContent = "";
-                        const next = all.checked ? new Set(items.map(o => o.value)) : new Set();
-                        const bytes = sumBytes(next), error = selectionError(next.size, bytes);
-                        if (error || [...next].some(value => value?.length > 2048)) {
-                            feedback.textContent = error || "A choice exceeds the supported value size. Select individual choices instead.";
-                            sync(); return;
-                        }
-                        draft = next; draftBytes = bytes; localChanged = true;
-                        sync(true);
-                    });
-                    retry.addEventListener("click", () => {
-                        if (choicesChanged) { close(true); refresh(); }
-                        else { load(false); }
-                    });
-                } else if (field.multiValue) {
-                    control = el("textarea", null, { id: controlId, rows: "4" });
-                    control.value = selected().map(value => value ?? "").join("\n");
-                    help.textContent = "Enter one value per line.";
-                    group.append(control);
-                } else if (field.type === "Boolean") {
-                    control = el("select", null, { id: controlId });
-                    for (const [value, labelText] of [["", "Choose…"], ["true", "Yes"], ["false", "No"]]) {
-                        const option = el("option", labelText, { value });
-                        option.selected = selected()[0] === value;
-                        control.append(option);
-                    }
-                    control.addEventListener("change", () => update(control.value ? [control.value] : []));
-                    group.append(control);
-                } else {
-                    const dateValue = selected()[0] ?? "";
-                    // Native datetime-local cannot represent offsets or sub-millisecond precision.
-                    const preciseDate = field.type === "DateTime" && (/(Z|[+-]\d{2}:\d{2})$/.test(dateValue) || /\.\d{4,}/.test(dateValue));
-                    // The native control holds malformed text that its value property cannot represent.
-                    const draft = numericDrafts.get(field.name);
-                    control = draft || el("input", null, { type: field.type === "DateTime" && !preciseDate ? "datetime-local" : isNumericInput(field) ? "number" : "text", maxlength: "2048" });
-                    control.id = controlId;
-                    if (field.type === "Float" || field.type === "DateTime") { control.step = "any"; }
-                    else if (draft) { control.removeAttribute("step"); }
-                    if (!draft) { control.value = selected()[0] ?? ""; }
-                    if (preciseDate) { group.classList.replace("parameter-date", "parameter-date-precise"); help.textContent = "Enter an ISO date and time, preserving the precision and timezone shown."; }
-                    group.append(control);
-                }
-                if (control.tagName === "TEXTAREA" || (control.tagName === "INPUT" && control.type !== "checkbox")) {
-                    const numeric = control.type === "number";
-                    let bufferedText = numericDrafts.has(field.name) ? control.value : undefined;
-                    const textValues = text => {
-                        if (text === "" && !(field.type === "String" && field.allowBlank)) { return []; }
-                        return field.multiValue ? text.split(/\r?\n/) : [text];
-                    };
-                    const commitText = () => {
-                        if (numeric && control.validity.badInput) { return; }
-                        bufferedText = control.value;
-                        if (numeric) {
-                            numericDrafts.set(field.name, control);
-                            refresh();
-                        } else { update(textValues(bufferedText)); }
-                    };
-                    const hasEdit = () => numeric ? numericDrafts.has(field.name) : pendingTextEdit;
-                    control.onchange = () => {
-                        // Blur or redraw can fire change after a submit already sent this edit.
-                        if (hasEdit() || control.value !== bufferedText) { commitText(); }
-                    };
-                    control.onblur = event => {
-                        if (hasEdit()) { commitText(); }
-                        // Tab can target View report just before committing the edit disables it.
-                        if (event.relatedTarget === run && parameterBusy && run.disabled) { runFocusRevision = version; }
-                    };
-                    control.oninvalid = () => {
-                        nativeErrors.add(control);
-                        renderValidation();
-                    };
-                    control.oninput = () => {
-                        bufferedText = control.value;
-                        if (numeric) { numericDrafts.set(field.name, control); }
-                        if (numeric || nativeErrors.has(control)) {
-                            renderValidation();
-                            if (!subscriptionInputs && (canRun || correctsRequiredError(field)) && status?.textContent === parameterValidationMessage && !hasFieldErrors()) {
-                                announce("", false, false);
-                            }
-                        }
-                        if (numeric) { dirty(); return; }
-                        // Protect in-progress text typing from an earlier dependency refresh.
-                        applyParameterEdit(field.name, textValues(bufferedText));
-                        pendingTextEdit = true;
-                        ++version;
-                        controller?.abort();
-                        busy(true);
-                    };
-                }
-                if (help.textContent) { group.append(help); }
-                if (field.nullable) {
-                    nullable = el("input", null, { type: "checkbox", id: controlId + "-null", "aria-label": prompt + ": No value" });
-                    nullable.checked = selected().length === 1 && selected()[0] === null;
-                    control.disabled = nullable.checked || control.getAttribute("aria-busy") === "true";
-                    nullable.addEventListener("change", () => update(nullable.checked ? [null] : []));
-                    const nullLabel = el("label", " No value", { for: nullable.id, class: "null-label" });
-                    nullLabel.prepend(nullable);
-                    const labelRow = el("div", null, { class: "parameter-label-row" });
-                    label.before(labelRow);
-                    labelRow.append(label, nullLabel);
-                }
-                if (subscriptionInputs) {
-                    const useDefault = el("input", null, { id: controlId + "-default", type: "checkbox", "aria-label": "Use default for " + prompt });
-                    useDefault.checked = subscriptionInputs.defaults.has(field.name);
-                    if (useDefault.checked) { for (const editor of group.querySelectorAll("input,select,textarea,button")) { editor.disabled = true; } }
-                    const defaultLabel = el("label", " Use default", { for: useDefault.id, class: "null-label subscription-default" });
-                    defaultLabel.prepend(useDefault);
-                    let row = group.querySelector(".parameter-label-row");
-                    if (!row) { row = el("div", null, { class: "parameter-label-row" }); label.before(row); row.append(label); }
-                    row.append(defaultLabel);
-                    useDefault.addEventListener("change", () => {
-                        numericDrafts.delete(field.name);
-                        if (useDefault.checked) { subscriptionInputs.explicit[field.name] = structuredClone(values[field.name] || []); subscriptionInputs.defaults.add(field.name); }
-                        else { subscriptionInputs.defaults.delete(field.name); if (field.name in subscriptionInputs.explicit) { values[field.name] = structuredClone(subscriptionInputs.explicit[field.name]); } }
-                        refresh();
-                    });
-                }
-                root.append(group);
-                parameterErrorRenderers.push(renderValidation);
-                renderValidation();
-            }
-            if (drawVersion === version) { document.getElementById(active)?.focus(); }
-        };
-        const subscriptionSelection = () => Object.fromEntries(fields.map(field => [field.name,
-            subscriptionInputs.defaults.has(field.name) ? { useDefault: true, values: [] } : { useDefault: false, values: values[field.name] || [] }]));
-        window.portalSubscriptionInputs = {
-            fragment: subscriptionFragment,
-            state: () => ({ busy: parameterBusy, loaded: inputsLoaded, executing: executing || toggling || closing }),
-            async begin(saved, signal) {
-                activeDropdown?.close(false); await settleParameters();
-                signal?.throwIfAborted();
-                if (executing || toggling || closing || !inputsLoaded) { throw new Error("Wait for the report inputs to finish loading."); }
-                if (saved && Object.keys(saved).some(name => !fields.some(field => field.name === name))) { throw new Error("This report's inputs changed. Recreate the subscription to remove unavailable settings."); }
-                const snapshot = { values: structuredClone(values), defaulted: [...defaulted], fields: structuredClone(fields), canRun, numericDrafts };
-                numericDrafts = new Map();
-                subscriptionInputs = { defaults: new Set(), explicit: Object.create(null), snapshot };
-                for (const field of fields) {
-                    const selection = saved?.[field.name];
-                    if (!selection || selection.useDefault) { subscriptionInputs.defaults.add(field.name); }
-                    if (selection && !selection.useDefault) { values[field.name] = structuredClone(selection.values); }
-                    subscriptionInputs.explicit[field.name] = structuredClone(values[field.name] || []);
-                }
-                const context = subscriptionInputs;
-                await refresh();
-                if (subscriptionInputs !== context || signal?.aborted) { return; }
-                if (context.failure) { throw new Error(context.failure); }
-            },
-            async selection() {
-                activeDropdown?.close(false); await settleParameters();
-                if (parameterBusy || numericDrafts.size || !canRun || !subscriptionInputs) { throw new Error("Review the highlighted report inputs before saving."); }
-                return subscriptionSelection();
-            },
-            async end() {
-                activeDropdown?.close(false); ++version; controller?.abort();
-                const snapshot = subscriptionInputs?.snapshot; subscriptionInputs = null;
-                if (snapshot) {
-                    values = snapshot.values; defaulted = snapshot.defaulted; fields = snapshot.fields; canRun = snapshot.canRun;
-                    numericDrafts = snapshot.numericDrafts;
-                    pendingTextEdit = false; pendingChanges.clear(); await draw(snapshot);
-                }
-                busy(false);
-            },
-            async retry() {
-                await refresh();
-                if (subscriptionInputs?.failure) { throw new Error(subscriptionInputs.failure); }
-            }
-        };
-        // Keep blur from disabling the button before its click can submit the buffered edit.
-        run.addEventListener("mousedown", event => {
+        const subscribe = document.getElementById("subscribe");
+        subscribe?.addEventListener("mousedown", event => {
             if (event.button === 0 && hasPendingTextEdit()) { event.preventDefault(); }
         });
-        // Enter can fire change before implicit submission on a single-value input.
-        form.addEventListener("keydown", event => {
-            if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented && hasPendingTextEdit() && !run.disabled &&
-                event.target.matches("#fields input:not([type=checkbox],[type=search])")) {
-                event.preventDefault();
-                form.requestSubmit(run);
-            }
+        subscribe?.addEventListener("click", async () => {
+            if (!await commitInputs() || !parametersResolved || subscribe.disabled) { return; }
+            if (numericDrafts.size) { form.reportValidity(); return; }
+            subscribe.disabled = true;
+            form.inert = true;
+            try {
+                const unresolved = fields.filter(field => field.state === "HasOutstandingDependencies").map(field => field.name);
+                const key = await request("/api/subscriptions/drafts", {
+                    reportId: report.dataset.id, values, defaulted: [...defaulted, ...unresolved], showValidation: showParameterValidation
+                });
+                history.replaceState({ ...history.state, subscriptionDraft: key }, "");
+                try { sessionStorage.setItem("subscribeFromReport", key); } catch { /* Cancel can still return to the canonical report. */ }
+                location.assign("/subscriptions/new/" + key);
+            } catch (error) { form.inert = false; controls(); showFailure(error); }
         });
         form.addEventListener("submit", async event => {
             event.preventDefault();
-            if (executing || toggling || closing || subscriptionInputs) { return; }
-            activeDropdown?.close(false);
-            ++dropdownIntent;
-            if (activeDropdown) { return; }
-            if (hasPendingTextEdit()) { refresh(); }
-            await settleParameters();
-            if (parameterBusy || hasPendingTextEdit() || !parametersResolved || executing || toggling || closing || subscriptionInputs) { return; }
+            if (executing || toggling || closing) { return; }
+            if (!await commitInputs() || !parametersResolved || executing || toggling || closing) { return; }
             if (!form.reportValidity()) { return; }
             if (!canRun) {
                 showReportParameterErrors();
@@ -1686,17 +1726,35 @@
                 }
             }
             linkInitialization = !activeSession && !retryExecution && Boolean(entryQuery);
+            const draftKey = history.state?.subscriptionDraft;
+            if (draftKey && subscribe) {
+                const { subscriptionDraft, ...state } = history.state;
+                history.replaceState(state, "");
+                try {
+                    const draft = await request("/api/subscriptions/drafts/" + encodeURIComponent(draftKey));
+                    if (draft.reportId === report.dataset.id) {
+                        values = draft.values;
+                        defaulted = draft.defaulted;
+                        showParameterValidation = draft.showValidation;
+                        if (linkInitialization) {
+                            const link = await request("/api/reports/" + id + "/link-parameters", { query: entryQuery });
+                            linkErrors = link.form.linkErrors || [];
+                            linkInitialization = false;
+                        }
+                    }
+                } catch { recoveryError ??= new Error("Previous report inputs are unavailable. Review the current values."); }
+            }
             await refresh(!activeSession && !retryExecution);
+            if (draftKey && parametersResolved && showParameterValidation && !canRun) { showReportParameterErrors(); }
             if (recoveryError) { showFailure(recoveryError); }
             else if (report.dataset.sessionMessage) {
                 remember(null);
                 showFailure(new Error(report.dataset.sessionMessage));
             }
-            if (!recoveryAttempted && autoExecute && canRun && !parameterBusy && !activeSession) {
+            if (!draftKey && !recoveryAttempted && autoExecute && canRun && !parameterBusy && !activeSession) {
                 remember(null); // Refresh/back after a failed attempt must not replay execution.
                 form.requestSubmit();
             }
-            report.dispatchEvent(new CustomEvent("portal:inputs-ready"));
         }).catch(showFailure);
     }
 })();

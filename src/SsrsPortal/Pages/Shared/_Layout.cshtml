@@ -22,6 +22,11 @@
     {
         <link rel="stylesheet" href="~/css/subscriptions.css" asp-append-version="true" />
         <script src="~/js/subscriptions.js" asp-append-version="true" defer></script>
+        @if (Model is SubscriptionEditorModel)
+        {
+            <script src="~/js/subscription-schedule.js" asp-append-version="true" defer></script>
+            <script src="~/js/subscription-editor.js" asp-append-version="true" defer></script>
+        }
     }
 </head>
 <body class="@(ViewData["ReportName"] != null ? "report-workspace" : null)">

@@ -104,6 +104,8 @@ public sealed class ScheduleTests
     [TestMethod]
     [DataRow("weekly", "2026-11-02T08:00", "2026-11-01T08:00", "America/New_York")]
     [DataRow("unknown", "2026-11-02T08:00", null, "America/New_York")]
+    [DataRow("daily", "2026-11-02T08:00", null, "America/Chicago")]
+    [DataRow("once", "2026-11-02T08:00", null, "UTC")]
     [DataRow("daily", "2026-11-02T08:00", null, "Not/AZone")]
     public void InvalidSchedulesReject(string kind, string start, string? end, string zone)
     {

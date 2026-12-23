@@ -207,12 +207,17 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             var selectedOptions = p.Options.Where(o => chosen.Contains(o.Value)).DistinctBy(o => o.Value)
                 .Concat(current[p.Name].Where(v => !available.Contains(v)).Select(v =>
                     new OptionValue(v, v == null ? "No value" : v.Length == 0 ? "(Blank)" : v))).ToArray();
+            var defaultErrors = new Dictionary<string, string>();
+            var defaults = Normalize(p, p.Defaults, defaultErrors);
+            var hasDefault = defaults.Length > 0 && defaultErrors.Count == 0 &&
+                p.State is not ("HasOutstandingDependencies" or "DynamicValuesUnavailable") &&
+                (!HasOptions(p) || defaults.All(value => value == null && p.Nullable || available.Contains(value)));
             return new ParameterField(p.Name, p.Prompt, p.Type, p.State,
                 p.Nullable, p.AllowBlank, p.MultiValue, p.QueryBased, p.Dependencies, current[p.Name],
                 [], p.Options.Length, errors.GetValueOrDefault(p.Name),
                 selectedOptions, HasOptions(p), SelectionLimit(options),
                 p.Options.Length > 0 && p.Options.Select(o => o.Value).ToHashSet().SetEquals(current[p.Name]),
-                HasOptions(p) ? ChoicesKey(p, fresh, current) : "", FieldWidth(p));
+                HasOptions(p) ? ChoicesKey(p, fresh, current) : "", FieldWidth(p), hasDefault);
         }).ToArray();
         VerifyAccess(report, ct);
         return (new ParameterForm(visible, current.Where(v => fresh.Any(p => p.Name == v.Key && !p.Hidden))

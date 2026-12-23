@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SsrsPortal.Core;
+using SsrsPortal.Services;
 using SsrsPortal.Subscriptions;
 
 namespace SsrsPortal.Controllers;
@@ -48,6 +49,22 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
         await Service.GetAsync(id, owner, ct);
         return await Store.HistoryAsync(id, owner, ct);
     }
+    [HttpPost("drafts")]
+    public async Task<Guid> Draft(SubscriptionDraft draft, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var owner = await Owner(ct);
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        return drafts.Add(owner, draft);
+    }
+
+    [HttpGet("drafts/{key:guid}")]
+    public async Task<SubscriptionDraft> ReadDraft(Guid key, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var draft = drafts.Get(await Owner(ct), key);
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        return draft;
+    }
+
     [HttpPost("parameters")]
     public async Task<ParameterForm> Parameters(SubscriptionDefinition input, CancellationToken ct)
     {

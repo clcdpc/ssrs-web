@@ -10,8 +10,9 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     const first = await create("Recovery A"), second = await create("Recovery B");
     const dispatch = await context.request.post("/api/subscriptions/synthetic-dispatch", { headers: { RequestVerificationToken: csrf }, data: { outcome: "Accepted" } }); assert.equal(dispatch.status(), 200);
     const row = item => page.locator(`tr[data-id="${item.id}"]`);
-    const dialog = page.locator("#subscription-editor");
-    const editUrl = item => "/report/" + item.definition.reportPath.slice(1).split("/").map(encodeURIComponent).join("/") + "?portal%3AnoExecute=true#subscription=" + item.id;
+    const editor = page.locator("#subscription-editor");
+    const editUrl = item => "/subscriptions/edit/" + item.id;
+    const report = async () => { await page.goto("/report/Training/Reports/Check%20Ins%20by%20Day%20of%20Week%20by%20Hour"); await inputsReady(); };
     const list = async () => { await page.goto("/subscriptions"); await row(first).waitFor(); };
     const deferred = () => {
         let resolve;
@@ -63,18 +64,18 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     await page.goto(editUrl(first)); await detailEntered.promise;
     assert.equal(await page.locator("#subscription-save").isDisabled(), true, "Save stays disabled while subscription details are loading.");
     await page.locator("#subscription-cancel").click();
-    await dialog.waitFor({ state: "hidden", timeout: 1000 }); detailRelease.resolve(); await detailFinished.promise; await page.unroute(detailPattern);
-    assert.equal(await dialog.isVisible(), false); assert.equal(await page.locator(".subscription-default").count(), 0);
-    // Escape also cancels a slow parameter preview and preserves the report drafts.
-    console.log("Subscription recovery: Escape cancels preview");
+    await editor.waitFor({ state: "hidden", timeout: 1000 }); detailRelease.resolve(); await detailFinished.promise; await page.unroute(detailPattern);
+    assert.equal(await editor.isVisible(), false); assert.equal(await page.locator(".subscription-default").count(), 0);
+    // Cancel also stops a slow parameter preview and preserves the report drafts.
+    console.log("Subscription recovery: cancel preview");
     const previewEntered = deferred(), previewRelease = deferred(), previewFinished = deferred(); let delayPreview = true;
     await page.route("**/api/subscriptions/parameters", async route => {
         if (!delayPreview) { await route.continue(); return; } delayPreview = false;
         const response = await route.fetch(); previewEntered.resolve(); await previewRelease.promise;
         try { await route.fulfill({ response }); } catch { /* Cancelled preview. */ } finally { previewFinished.resolve(); }
     });
-    await page.locator("#subscribe").click(); await previewEntered.promise; await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden", timeout: 1000 }); previewRelease.resolve(); await previewFinished.promise; await page.unroute("**/api/subscriptions/parameters");
+    await report(); await page.locator("#subscribe").click(); await previewEntered.promise; await page.locator("#subscription-cancel").click();
+    await editor.waitFor({ state: "hidden", timeout: 1000 }); previewRelease.resolve(); await previewFinished.promise; await page.unroute("**/api/subscriptions/parameters");
     assert.equal(await page.locator(".subscription-default").count(), 0); await inputsReady();
     // Deferred script loading must recover readiness and deep-linked editing.
     await list();
@@ -82,17 +83,17 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     const scriptEntered = deferred(), scriptRelease = deferred(), lateDetailEntered = deferred(), lateDetailRelease = deferred();
     await page.route("**/js/subscriptions.js?*", async route => { scriptEntered.resolve(); await scriptRelease.promise; await route.continue(); });
     await page.goto(editUrl(first), { waitUntil: "commit" }); await scriptEntered.promise;
-    await page.waitForFunction(() => { const state = window.portalSubscriptionInputs?.state(); return state?.loaded && !state.busy; });
+    await page.locator("#subscription-save:disabled").waitFor();
     await page.route(detailPattern, async route => { lateDetailEntered.resolve(); await lateDetailRelease.promise; await route.continue(); });
     scriptRelease.resolve(); await lateDetailEntered.promise;
     assert.equal(await page.locator("#subscription-save").isDisabled(), true, "Late script initialization also disables Save until edit readiness.");
     lateDetailRelease.resolve();
-    await page.locator("#subscription-editor[open]").waitFor();
+    await page.locator("#subscription-editor").waitFor();
     await page.locator("#subscription-save:not([disabled])").waitFor(); assert.equal(await page.locator("#subscription-name").inputValue(), "Recovery A");
     assert.match(await page.locator("#schedule-summary").innerText(), /Paused\. No delivery scheduled/);
-    await page.locator("#subscription-cancel").click(); await dialog.waitFor({ state: "hidden" }); await page.unroute("**/js/subscriptions.js?*"); await page.unroute(detailPattern);
+    await page.locator("#subscription-cancel").click(); await editor.waitFor({ state: "hidden" }); await page.unroute("**/js/subscriptions.js?*"); await page.unroute(detailPattern);
     // A failed, superseded response body cannot disable a newer valid preview.
-    await page.locator("#subscribe").click(); await page.locator("#subscription-save:not([disabled])").waitFor();
+    await report(); await page.locator("#subscribe").click(); await page.locator("#subscription-save:not([disabled])").waitFor();
     console.log("Subscription recovery: superseded failure");
     await page.evaluate(() => {
         const original = window.fetch; window.subscriptionTestFetch = original;
@@ -112,12 +113,12 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
         if (failNext) { failNext = false; await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ message: "Superseded preview failure" }) }); }
         else { await route.continue(); }
     });
-    await page.getByLabel("Use default for beginDate", { exact: true }).uncheck(); await page.waitForFunction(() => window.subscriptionTestBodyWaiting);
-    await page.getByLabel("Use default for beginDate", { exact: true }).check(); await page.locator("#subscription-save:not([disabled])").waitFor();
+    await page.getByLabel("Use report default for beginDate", { exact: true }).uncheck(); await page.waitForFunction(() => window.subscriptionTestBodyWaiting);
+    await page.getByLabel("Use report default for beginDate", { exact: true }).check(); await page.locator("#subscription-save:not([disabled])").waitFor();
     await page.evaluate(() => window.subscriptionTestReleaseBody());
     await page.waitForFunction(() => window.subscriptionTestBodyFinished && !document.querySelector("#subscription-save").disabled && !document.querySelector("#subscription-status").textContent.includes("Superseded"));
     await page.evaluate(() => { window.fetch = window.subscriptionTestFetch; }); await page.unroute("**/api/subscriptions/parameters");
-    await scan("Subscription cancellation and stale-response recovery"); await page.locator("#subscription-cancel").click(); await dialog.waitFor({ state: "hidden" });
+    await scan("Subscription cancellation and stale-response recovery"); await page.locator("#subscription-cancel").click(); await editor.waitFor({ state: "hidden" });
     // An unrelated edit preserves the original minimal schedule exactly.
     const minimal = await create("Minimal daily", { kind: "daily", startLocal: "2020-01-01T08:00:00" });
     await list();
@@ -126,17 +127,39 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     await Promise.all([page.waitForURL("**/subscriptions"), page.locator("#subscription-save").click()]);
     const after = await (await context.request.get(`/api/subscriptions/${minimal.id}`)).json(); assert.deepEqual(after.definition.schedule, minimal.definition.schedule); assert.equal(after.nextDueUtc, minimal.nextDueUtc);
     await scan("Minimal schedule preserved after name edit");
+    // Direct edit restores the remaining frequency-specific settings without rescheduling.
+    for (const [schedule, fields] of [
+        [{ kind: "interval", every: 10080 }, { every: "10080" }],
+        [{ kind: "monthDays", every: 4, monthDays: [31, 15] }, { every: "4", "month-days": "31, 15" }],
+        [{ kind: "monthWeekday", every: 3, week: -1, weekday: 6 }, { every: "3", week: "-1", weekday: "6" }],
+        [{ kind: "cron", cron: "5 17 * * 2" }, { cron: "5 17 * * 2" }]
+    ]) {
+        const item = await create("Edit " + schedule.kind, { ...schedule, startLocal: "2032-07-05T08:00:00" });
+        await page.goto(editUrl(item));
+        await page.locator("#subscription-save:enabled").waitFor();
+        assert.equal(await page.locator("#schedule-kind").inputValue(), schedule.kind);
+        for (const [field, expected] of Object.entries(fields)) {
+            const control = page.locator("#schedule-" + field);
+            assert.equal(await control.isVisible(), true);
+            assert.equal(await control.inputValue(), expected);
+        }
+        assert.equal(await page.locator("#schedule-limit").isChecked(), false);
+        await page.locator("#subscription-cancel").click();
+        await page.waitForURL("**/subscriptions");
+    }
     // All compact schedule variants reach the shared server preview with their actual semantics.
     await page.goto("/report/Training/Reports/One%20Input"); await inputsReady(); await page.locator("#subscribe").click(); await page.locator("#subscription-save:not([disabled])").waitFor();
-    const previewReady = async text => page.waitForFunction(expected => { const summary = document.querySelector("#schedule-summary"); return summary.textContent.includes(expected) && summary.textContent.includes("Next:") && !summary.classList.contains("error"); }, text);
+    const previewReady = async text => page.waitForFunction(expected => { const summary = document.querySelector("#schedule-summary"); return document.querySelector("#delivery-summary").textContent.includes(expected) && summary.textContent.includes("Next delivery") && !summary.classList.contains("error"); }, text);
     await page.locator("#schedule-kind").selectOption("interval"); await page.locator("#schedule-every").fill("720"); await page.locator("#schedule-every").blur(); await previewReady("Every 720 minutes");
-    await page.locator("#schedule-kind").selectOption("monthDays"); await page.locator("#schedule-month-days").fill("1, 15, 31"); await page.locator("#schedule-month-days").blur(); await previewReady("day 1, 15, 31");
+    await page.locator("#schedule-kind").selectOption("monthDays"); await page.locator("#schedule-month-days").fill("1, 15, 31"); await page.locator("#schedule-month-days").blur(); await previewReady("days 1, 15, 31");
     await page.locator("#schedule-kind").selectOption("cron"); await page.locator("#schedule-cron").fill("0 8 * * 1-5"); await page.locator("#schedule-cron").blur(); await previewReady("Cron 0 8 * * 1-5");
     await page.locator("#schedule-kind").selectOption("daily"); await page.locator("#schedule-every").fill("3"); await page.locator("#schedule-every").blur(); await previewReady("Every 3 days");
-    await page.locator("#schedule-end").fill("2000-01-01T00:00"); await page.locator("#schedule-end").blur(); await page.locator("#schedule-summary.error").waitFor();
-    await page.locator("#schedule-end").fill(""); await page.locator("#schedule-end").blur(); await previewReady("Every 3 days");
+    await page.locator("#schedule-limit").check(); await page.locator("#schedule-end-time").fill("00:00");
+    await page.locator("#schedule-end").fill("2000-01-01"); await page.locator("#schedule-end").blur(); await page.locator("#schedule-summary.error").waitFor();
+    await page.locator("#schedule-limit").uncheck(); await previewReady("Every 3 days");
     await scan("Subscription interval, monthly-day, cron and end validation controls");
-    await page.locator("#subscription-cancel").click(); await dialog.waitFor({ state: "hidden" });
+    page.once("dialog", prompt => prompt.accept());
+    await page.locator("#subscription-cancel").click(); await editor.waitFor({ state: "hidden" });
     // Unknown delivery has actionable history and is never automatically resent.
     const unknown = await create("Unknown delivery");
     await context.request.post("/api/subscriptions/synthetic-dispatch", { headers: { RequestVerificationToken: csrf }, data: { outcome: "Unknown" } });
@@ -148,11 +171,12 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     // A hidden-input report gives clear feedback and retains usable attachment delivery.
     await page.goto("/report/Training/Reports/Holds%20Ratio"); await inputsReady(); await page.locator("#subscribe").click(); await page.locator("#subscription-save:not([disabled])").waitFor();
     await page.locator("#subscription-name").fill("Hidden inputs attachment"); await page.locator("#subscription-to").fill("one@example.invalid"); await page.locator("#subscription-delivery").selectOption("both");
-    await page.locator("#schedule-start").fill(localPast()); await page.locator("#schedule-start").blur();
-    await page.getByLabel("Use default for Apply collection filter", { exact: true }).uncheck(); await page.locator("#subscription-save:not([disabled])").waitFor();
+    const [date, time] = localPast().split("T");
+    await page.locator("#schedule-start").fill(date); await page.locator("#schedule-start-time").fill(time);
+    assert.equal(await page.getByLabel("Use report default for Apply collection filter").count(), 0);
     await page.getByLabel("Apply collection filter", { exact: true }).selectOption("false"); await page.locator("#subscription-save:not([disabled])").waitFor(); await page.locator("#subscription-save").click();
     await page.locator("#subscription-status").filter({ hasText: "internal inputs" }).waitFor(); await scan("Hidden-input link validation feedback");
-    await page.locator("#subscription-delivery").selectOption("attachment"); await page.locator("#subscription-save").click(); await dialog.waitFor({ state: "hidden" });
+    await page.locator("#subscription-delivery").selectOption("attachment"); await page.locator("#subscription-save").click(); await editor.waitFor({ state: "hidden" });
     const hidden = (await (await context.request.get("/api/subscriptions")).json()).find(item => item.definition.name === "Hidden inputs attachment"); assert.ok(hidden);
     await context.request.post("/api/subscriptions/synthetic-dispatch", { headers: { RequestVerificationToken: csrf }, data: { outcome: "Accepted" } });
     assert.equal((await (await context.request.get(`/api/subscriptions/${hidden.id}/history`)).json())[0].status, "Delivered");

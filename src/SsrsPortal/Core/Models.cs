@@ -39,7 +39,7 @@ public sealed record ReportParameter(string Name, string Prompt, string Type, st
 public sealed record ParameterField(string Name, string Prompt, string Type, string State, bool Nullable,
     bool AllowBlank, bool MultiValue, bool QueryBased, string[] Dependencies, string?[] Selected,
     OptionValue[] Options, int OptionCount, string? Error, OptionValue[] SelectedOptions, bool HasOptions,
-    int SelectionLimit = 5000, bool AllSelected = false, string OptionsKey = "", string Width = "text");
+    int SelectionLimit = 5000, bool AllSelected = false, string OptionsKey = "", string Width = "text", bool HasDefault = false);
 public sealed record ParameterForm(ParameterField[] Fields, Dictionary<string, string?[]> Values, bool CanRun, string[] Defaulted, string[]? LinkErrors = null);
 public sealed record ReportLinkInput(string Query);
 public sealed record ReportLinkForm(ParameterForm Form, bool HasParameters, bool NoExecute);
