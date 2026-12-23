@@ -13,10 +13,14 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
 {
     private SubscriptionService Service => services.GetRequiredService<SubscriptionService>();
     private ISubscriptionStore Store => services.GetRequiredService<ISubscriptionStore>();
-    private async Task<SubscriptionOwner> Owner(CancellationToken ct)
+    private SubscriptionOwner CurrentOwner()
     {
         if (!options.Enabled) { throw new PortalException("notfound", 404); }
-        var owner = SubscriptionOwner.FromPrincipal(User);
+        return SubscriptionOwner.FromPrincipal(User);
+    }
+    private async Task<SubscriptionOwner> Owner(CancellationToken ct)
+    {
+        var owner = CurrentOwner();
         await Store.TouchAsync(owner, ct);
         return owner;
     }
@@ -58,11 +62,22 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
     }
 
     [HttpGet("drafts/{key:guid}")]
-    public async Task<SubscriptionDraft> ReadDraft(Guid key, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    [HttpGet("drafts/{key:guid}/report/{revision:int}")]
+    public async Task<SubscriptionDraft> ReadDraft(Guid key, [FromRoute] int? revision, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
     {
-        var draft = drafts.Get(await Owner(ct), key);
+        var draft = drafts.Get(await Owner(ct), key, revision);
         await catalog.ResolveAsync(draft.ReportId, ct);
         return draft;
+    }
+
+    [HttpPost("drafts/{key:guid}/report/{revision:int}")]
+    public async Task<IActionResult> UpdateReportDraft(Guid key, int revision, SubscriptionDraft draft,
+        SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var owner = CurrentOwner();
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        drafts.UpdateReport(owner, key, revision, draft);
+        return NoContent();
     }
 
     [HttpPost("parameters")]

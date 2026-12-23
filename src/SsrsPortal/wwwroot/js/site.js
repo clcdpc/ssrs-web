@@ -221,7 +221,10 @@
         let parametersResolved = false, pendingTextEdit = false, showParameterValidation = false;
         const numericDrafts = new Map();
         let runFocusRevision;
-        const invalidLinkedFields = new Set();
+        const invalidLinkedFields = new Map();
+        const restoreFieldErrors = errors => {
+            for (const [name, error] of Object.entries(errors || {})) { invalidLinkedFields.set(name, error); }
+        };
         let noExecute = linkQuery.getAll("portal:noExecute").some(v => v === "true" || v === "1");
         const dropdownOpeners = new Map();
         let parameterBusy = true, canRun = false, executing = false, paging = false, closing = false, committing = false, toggling = false;
@@ -246,6 +249,7 @@
             }
         };
         const showReportParameterErrors = () => {
+            if (!showParameterValidation) { markReportEdit(); }
             showParameterValidation = true;
             for (const render of parameterErrorRenderers) { render(); }
             revealInvalidParameters();
@@ -270,6 +274,7 @@
             values[name] = nextValues;
             defaulted = defaulted.filter(defaultName => defaultName !== name);
             pendingChanges.add(name);
+            if (report) { markReportEdit(); }
         };
         const choicesCache = new Map();
         const cleanups = new Set();
@@ -350,19 +355,28 @@
                         schedule: { kind: "once", startLocal: "2026-01-01T00:00:00" }, parameters: subscriptionSelection()
                     }, controller.signal);
                 } else {
-                    result = await request("/api/reports/" + id + "/parameters", { values, initial, changed: [...pendingChanges], defaulted }, controller.signal);
+                    const unresolved = [...invalidLinkedFields.keys()].filter(name => !pendingChanges.has(name));
+                    result = await request("/api/reports/" + id + "/parameters", {
+                        values, initial, changed: [...pendingChanges], defaulted, unresolved: unresolved.length ? unresolved : undefined
+                    }, controller.signal);
                 }
                 if (revision !== version) { return; }
                 fields = result.fields;
+                // A link may have resolved to just the valid subset. Revalidating
+                // that subset cannot repair the original error on an unrelated edit.
+                for (const field of fields) {
+                    const linked = hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"));
+                    if (linked || (invalidLinkedFields.has(field.name) && pendingChanges.has(field.name))) {
+                        if (field.error) { invalidLinkedFields.set(field.name, field.error); }
+                        else { invalidLinkedFields.delete(field.name); }
+                    } else if (invalidLinkedFields.has(field.name)) {
+                        if (inputsLoaded && field.error) { invalidLinkedFields.set(field.name, field.error); }
+                        field.error = invalidLinkedFields.get(field.name);
+                    }
+                }
                 inputsLoaded = true;
                 if (!subscriptionContext) {
-                    for (const field of fields) {
-                        if (!field.error) { invalidLinkedFields.delete(field.name); }
-                        else if (hasLinkInputs && (linkQuery.has(field.name) || linkQuery.has(field.name + ":isnull"))) {
-                            invalidLinkedFields.add(field.name);
-                        }
-                    }
-                    if (result.linkErrors || !initial) { linkErrors = result.linkErrors || []; }
+                    if (result.linkErrors || pendingChanges.size) { linkErrors = result.linkErrors || []; }
                 } else {
                     // A default awaiting its parent must remain omitted on the next request.
                     for (const field of fields) {
@@ -377,13 +391,14 @@
                 pendingChanges.clear();
                 await draw(result);
                 if (revision !== version) { return; }
-                canRun = result.canRun;
+                canRun = result.canRun && !invalidLinkedFields.size;
                 if (!subscriptionContext) {
                     parametersResolved = true;
                     const showWarning = hasFieldErrors() || (!canRun && showParameterValidation && !fields.some(correctsRequiredError));
                     if (showWarning) { revealInvalidParameters(); }
                     if (!executing && !paging) { announce(showWarning ? parameterValidationMessage : "Report inputs updated.", false, showWarning); }
                     if (linkErrors.length) { announce(linkErrors.join(" "), true); }
+                    if (!numericDrafts.size) { await saveReportDraft(); }
                 }
             } catch (error) {
                 if (revision === version && error.name !== "AbortError") {
@@ -409,7 +424,9 @@
         const getChoices = async (field, signal) => {
             const cached = choicesCache.get(field.name);
             if (cached?.key === field.optionsKey) { return cached.options; }
-            const found = await request("/api/reports/" + id + "/options/" + encodeURIComponent(field.name), { values, defaulted }, signal);
+            const found = await request("/api/reports/" + id + "/options/" + encodeURIComponent(field.name), {
+                values, defaulted, unresolved: invalidLinkedFields.size ? [...invalidLinkedFields.keys()] : undefined
+            }, signal);
             if (signal.aborted) { throw new DOMException("Cancelled", "AbortError"); }
             if (found.optionsKey !== field.optionsKey) {
                 // Do not loop if a query keeps changing between requests, or mix
@@ -1009,7 +1026,11 @@
                                 announce("", false, false);
                             }
                         }
-                        if (numeric) { dirty(); return; }
+                        if (numeric) {
+                            if (report) { markReportEdit(); }
+                            dirty();
+                            return;
+                        }
                         // Protect in-progress text typing from an earlier dependency refresh.
                         applyParameterEdit(field.name, textValues(bufferedText));
                         pendingTextEdit = true;
@@ -1050,6 +1071,7 @@
                     control.parentElement.append(defaultLabel);
                     useDefault.addEventListener("change", () => {
                         numericDrafts.delete(field.name);
+                        pendingChanges.add(field.name);
                         const { explicit } = subscriptionInputs;
                         if (useDefault.checked) {
                             explicit.set(field.name, values[field.name] || []);
@@ -1091,9 +1113,10 @@
         });
         if (editor) {
             window.portalSubscriptionInputs = {
-                async begin(parameters, signal) {
+                async begin(parameters, signal, fieldErrors) {
                     await initialize(signal);
                     signal.throwIfAborted();
+                    restoreFieldErrors(fieldErrors);
                     values = Object.fromEntries(Object.entries(parameters).map(([name, item]) => [name, item.values]));
                     defaulted = Object.keys(parameters).filter(name => parameters[name].useDefault);
                     await refresh();
@@ -1540,6 +1563,38 @@
             }
         });
         const subscribe = document.getElementById("subscribe");
+        const draftKey = subscribe && history.state?.subscriptionDraft;
+        let draftRevision = history.state?.reportDraftRevision || 0;
+        let draftChanged = false;
+        const draftUrl = () => "/api/subscriptions/drafts/" + encodeURIComponent(draftKey) + "/report/" + draftRevision;
+        const markReportEdit = () => {
+            if (!draftKey || draftChanged) { return; }
+            // Record the expected revision before leaving. A failed write must
+            // never make an older selection look like the current report draft.
+            draftChanged = true;
+            history.replaceState({ ...history.state, reportDraftRevision: ++draftRevision }, "");
+        };
+        const reportDraft = () => ({
+            reportId: report.dataset.id, values, defaulted, showValidation: showParameterValidation,
+            fieldErrors: Object.fromEntries(invalidLinkedFields), linkErrors, changed: [...pendingChanges]
+        });
+        const saveReportDraft = async (leaving = false) => {
+            if (!draftChanged) { return; }
+            draftChanged = false;
+            const draft = reportDraft();
+            // History navigation can precede blur or a dependency response.
+            if (leaving && numericDrafts.size) {
+                draft.values = { ...values };
+                for (const [name, input] of numericDrafts) {
+                    if (input.validity.badInput) { return; }
+                    draft.values[name] = input.value ? [input.value] : [];
+                    draft.changed.push(name);
+                }
+            }
+            try { await request(draftUrl(), draft, undefined, leaving); }
+            catch { /* Recovery reports the missing revision without disrupting the live report. */ }
+        };
+        window.addEventListener("pagehide", () => { void saveReportDraft(true); });
         subscribe?.addEventListener("mousedown", event => {
             if (event.button === 0 && hasPendingTextEdit()) { event.preventDefault(); }
         });
@@ -1549,11 +1604,11 @@
             subscribe.disabled = true;
             form.inert = true;
             try {
-                const unresolved = fields.filter(field => field.state === "HasOutstandingDependencies").map(field => field.name);
-                const key = await request("/api/subscriptions/drafts", {
-                    reportId: report.dataset.id, values, defaulted: [...defaulted, ...unresolved], showValidation: showParameterValidation
-                });
-                history.replaceState({ ...history.state, subscriptionDraft: key }, "");
+                const draft = reportDraft();
+                const unresolved = fields.filter(field => field.state === "HasOutstandingDependencies" && !invalidLinkedFields.has(field.name));
+                draft.defaulted = [...defaulted, ...unresolved.map(field => field.name)];
+                const key = await request("/api/subscriptions/drafts", draft);
+                history.replaceState({ ...history.state, subscriptionDraft: key, reportDraftRevision: 0 }, "");
                 try { sessionStorage.setItem("subscribeFromReport", key); } catch { /* Cancel can still return to the canonical report. */ }
                 location.assign("/subscriptions/new/" + key);
             } catch (error) { form.inert = false; controls(); showFailure(error); }
@@ -1567,10 +1622,12 @@
                 showReportParameterErrors();
                 return;
             }
+            if (showParameterValidation || linkErrors.length) { markReportEdit(); }
             showParameterValidation = false;
             // An explicit View report acknowledges link-only errors (for example
             // an unknown query key) after reviewing the valid visible selections.
             linkErrors = [];
+            void saveReportDraft();
             await loadExecution({ values: structuredClone(values), defaulted: [...defaulted], replaceToken: activeSession?.valid ? activeSession.token : null });
         });
         const loadExecution = async (input, retry) => {
@@ -1726,22 +1783,17 @@
                 }
             }
             linkInitialization = !activeSession && !retryExecution && Boolean(entryQuery);
-            const draftKey = history.state?.subscriptionDraft;
-            if (draftKey && subscribe) {
-                const { subscriptionDraft, ...state } = history.state;
-                history.replaceState(state, "");
+            if (draftKey) {
                 try {
-                    const draft = await request("/api/subscriptions/drafts/" + encodeURIComponent(draftKey));
-                    if (draft.reportId === report.dataset.id) {
-                        values = draft.values;
-                        defaulted = draft.defaulted;
-                        showParameterValidation = draft.showValidation;
-                        if (linkInitialization) {
-                            const link = await request("/api/reports/" + id + "/link-parameters", { query: entryQuery });
-                            linkErrors = link.form.linkErrors || [];
-                            linkInitialization = false;
-                        }
-                    }
+                    const draft = await request(draftUrl());
+                    if (draft.reportId !== report.dataset.id) { throw new Error(); }
+                    values = draft.values;
+                    defaulted = draft.defaulted;
+                    showParameterValidation = draft.showValidation;
+                    for (const name of draft.changed || []) { pendingChanges.add(name); }
+                    restoreFieldErrors(draft.fieldErrors);
+                    linkErrors = draft.linkErrors || [];
+                    linkInitialization = false;
                 } catch { recoveryError ??= new Error("Previous report inputs are unavailable. Review the current values."); }
             }
             await refresh(!activeSession && !retryExecution);

@@ -37,7 +37,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
     {
         VerifyAccess(report, ct);
         var incoming = input.Values ?? new Dictionary<string, string?[]>(StringComparer.Ordinal);
-        var strictExplicit = link != null || preserveExplicit;
+        var unresolved = input.Unresolved ?? [];
         if (incoming.Count > options.MaxParameters || incoming.Any(p => p.Key.Length > 128 || p.Value == null ||
             p.Value.Length > options.MaxOptions || p.Value.Any(v => v?.Length > 2048)))
         {
@@ -57,6 +57,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             }
         }
         if (input.Defaulted?.Length > options.MaxParameters || input.Changed?.Length > options.MaxParameters ||
+            unresolved.Length > options.MaxParameters || unresolved.Any(k => !incoming.ContainsKey(k ?? "")) ||
             (input.Defaulted ?? []).Any(k => !incoming.ContainsKey(k ?? "") || !schema.Any(p => p.Name == k && !p.Hidden)) ||
             incoming.Keys.Any(k => !schema.Any(p => p.Name == k && !p.Hidden)) ||
             (input.Changed ?? []).Any(k => !incoming.ContainsKey(k ?? "") || !schema.Any(p => p.Name == k && !p.Hidden)))
@@ -70,6 +71,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
         var edited = new HashSet<string>(input.Changed ?? [], StringComparer.Ordinal);
         var affected = new HashSet<string>(edited, StringComparer.Ordinal);
         defaulted.ExceptWith(edited);
+        defaulted.ExceptWith(unresolved);
         foreach (var p in schema)
         {
             if (p.Dependencies.Any(affected.Contains))
@@ -78,7 +80,8 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             }
             var supplied = !p.Hidden && incoming.TryGetValue(p.Name, out _);
             current[p.Name] = Normalize(p, supplied ? incoming[p.Name] : [], errors);
-            if (!supplied || (!edited.Contains(p.Name) && affected.Contains(p.Name) && (current[p.Name].Length == 0 || defaulted.Contains(p.Name))))
+            if (!supplied || (!edited.Contains(p.Name) && !unresolved.Contains(p.Name) && affected.Contains(p.Name) &&
+                (current[p.Name].Length == 0 || defaulted.Contains(p.Name))))
             {
                 pending.Add(p.Name);
                 current[p.Name] = [];
@@ -119,6 +122,7 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             foreach (var p in fresh)
             {
                 var prior = current[p.Name];
+                var strictExplicit = link != null || preserveExplicit || unresolved.Contains(p.Name);
                 string?[] next = prior;
                 if (p.Dependencies.Any(d => !current[d].SequenceEqual(sent[d])))
                 {
@@ -192,6 +196,10 @@ public sealed class ParameterService(SsrsClient soap, PortalOptions options)
             else if (p.State != "HasValidValue")
             {
                 throw new PortalException("service");
+            }
+            else if (unresolved.Contains(p.Name))
+            {
+                errors.TryAdd(p.Name, "A previous choice is no longer valid. Choose again.");
             }
         }
         if (execute && errors.Count > 0)

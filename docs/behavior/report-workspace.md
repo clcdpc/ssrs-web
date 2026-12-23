@@ -50,6 +50,8 @@ Report rows and global search results open a canonical `/report/...` URL made fr
 
 Query parameter names match SSRS names case-sensitively. Repeated keys carry multiselect values; `:isnull=true` distinguishes null from blank. Boolean values accept `true`/`false` and `1`/`0`. Unsupported controls, duplicate scalars, hidden/unknown names, invalid encodings, and oversized selections produce actionable feedback. Invalid explicit dependent values are not replaced by unrelated defaults.
 
+An invalid linked choice remains flagged through unrelated edits and subscription navigation, even if part of a multiselect is valid. Correct the affected input before executing, copying or saving. The [subscription editor](../operations/subscriptions.md#editing-and-scheduling) starts with a separate copy. Back and Forward preserve the report's latest draft independently of displayed output and do not replay execution.
+
 A bare path or a link containing only the reserved `portal:noExecute` control populates and validates the form without running. A link with real, valid report inputs submits the ordinary authenticated, antiforgery-protected Run form once. The control accepts `true`, `1`, `false`, or `0`, occurs at most once, and is never sent to SOAP. A failed automatic run is not replayed on refresh.
 
 **Copy report link** waits for pending dependency resolution and copies the current visible selections, including edits not yet run. It uses repeated multiselect keys and explicit null notation, retains precision/offset text, and excludes hidden inputs, catalog IDs, execution tokens, authentication, and CSRF state. Invalid or oversized selections leave the clipboard unchanged and show feedback. Clipboard use requires the browser permission.

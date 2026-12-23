@@ -110,7 +110,7 @@
                 }
                 for (const name of ["cc", "bcc"]) { optional(name, Boolean(field(name).value)); }
                 deliveryState();
-                await inputs.begin(parameters, lifetime.signal);
+                await inputs.begin(parameters, lifetime.signal, data.fieldErrors);
                 lifetime.signal.throwIfAborted();
                 schedule = window.subscriptionSchedule(editing, describeDelivery);
             } else { await inputs.retry(); }

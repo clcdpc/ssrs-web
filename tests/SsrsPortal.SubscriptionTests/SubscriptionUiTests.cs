@@ -88,6 +88,34 @@ public sealed class SubscriptionUiTests
     }
 
     [TestMethod]
+    public async Task ReportHistoryRejectsStaleOrForeignUpdatesAndKeepsCreationSnapshot()
+    {
+        using var factory = SubscriptionTests.Factory();
+        using var user = await factory.Login();
+        using var other = await factory.Login("staff-two");
+        var catalog = (await user.Http.GetFromJsonAsync<Core.CatalogEntry[]>("/api/catalog"))!;
+        var id = catalog.Single(item => item.Name == "One Input").Id;
+        var original = new SubscriptionDraft(id, new() { ["OrganizationID"] = ["49"] }, [], false);
+        using var creation = await user.Post("/api/subscriptions/drafts", original);
+        var api = "/api/subscriptions/drafts/" + await creation.Content.ReadFromJsonAsync<Guid>();
+        var latest = original with { Values = new() { ["OrganizationID"] = ["55"] } };
+        using var update = await user.Post(api + "/report/2", latest);
+        Assert.AreEqual(HttpStatusCode.NoContent, update.StatusCode);
+        using var late = await user.Post(api + "/report/1", original);
+        Assert.IsFalse(late.IsSuccessStatusCode);
+        using var denied = await other.Post(api + "/report/3", original);
+        Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
+        using var mismatch = await user.Post(api + "/report/3", original with { ReportId = catalog.Single(i => i.Name == "Default Showcase").Id });
+        Assert.AreEqual(HttpStatusCode.NotFound, mismatch.StatusCode);
+        using var missing = await user.Http.GetAsync(api + "/report/3");
+        Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
+        using var foreign = await other.Http.GetAsync(api + "/report/2");
+        Assert.AreEqual(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.AreEqual("55", (await user.Http.GetFromJsonAsync<SubscriptionDraft>(api + "/report/2"))!.Values["OrganizationID"].Single());
+        Assert.AreEqual("49", (await user.Http.GetFromJsonAsync<SubscriptionDraft>(api))!.Values["OrganizationID"].Single());
+    }
+
+    [TestMethod]
     public async Task DisabledFeatureHidesUiAndRejectsSyntheticControl()
     {
         using var factory = new PortalFactory(); using var user = await factory.Login();

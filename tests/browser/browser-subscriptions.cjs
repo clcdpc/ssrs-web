@@ -241,7 +241,8 @@ module.exports = async ({ page, context, browser, baseURL, scan, inputsReady }) 
     await page.locator("#subscription-cancel").click(); await inputsReady();
     assert.equal(await page.getByLabel("OrganizationID", { exact: true }).inputValue(), initial);
     await page.locator("#run").click(); await page.locator("#viewer:not([hidden])").waitFor(); await scan("Report execution after cancelled subscription");
+    await require("./browser-subscription-navigation.cjs")({ page, context, reportUrl, scan, inputsReady });
     await require("./browser-subscription-editor.cjs")({ browser, context, baseURL, reportUrl });
     const recovery = await require("./browser-subscription-recovery.cjs")({ page, context, baseURL, scan, inputsReady, definition: created.definition, localPast });
-    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", subscriptionInitializationDraftIsolation: true, screenshots: 14, ...recovery };
+    return { dividerLayouts: 6, subscriptionExecutions: 1, attachmentFormats: ["PDF", "XLSX edit"], browserCoverage: "create/defaults/explicit/cascade/link/fresh-recipient/history/edit/monthly/timezone/pause/resume/filter/delete/cancel", subscriptionInitializationDraftIsolation: true, subscriptionNavigation: true, screenshots: 17, ...recovery };
 };

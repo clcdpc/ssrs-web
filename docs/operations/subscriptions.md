@@ -81,7 +81,9 @@ Link and combined delivery check the portal's encoded byte limits and round-trip
 
 Open a report and select **Subscribe** before or after running it. The editor starts with the report name, available staff email and current visible selections. **Use report default** reevaluates a default each time the report runs. An explicit value stays explicit even when it matches a default.
 
-The creation page references an owner-bound selection in a bounded, process-local cache for up to 30 minutes. Refresh starts the editor again from that selection. After expiry, eviction or a worker change, reopen the report and select **Subscribe** again. **My subscriptions** opens saved definitions directly. Saving returns there. Cancel returns to the report for creation and to the list for edits.
+The creation page references an owner-bound selection in a bounded, process-local cache for up to 30 minutes. Refresh starts the editor again from that selection. Returning to the report restores its own inputs and validation, including later edits made between visits. If a report link contains an invalid selection, correct the affected field before running or saving. Corrections in the editor apply only to the subscription.
+
+After expiry, eviction or a worker change, review the report inputs and select **Subscribe** again. **My subscriptions** opens saved definitions directly. Saving returns there. Cancel returns to the report for creation and to the list for edits.
 
 Schedule definitions are independent of Hangfire job IDs. Options include one-time; elapsed-minute intervals (5–10080 minutes); local daily/every N days; selected weekdays/every N weeks; selected month days; relative weekdays (first through fourth or last); and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
 
