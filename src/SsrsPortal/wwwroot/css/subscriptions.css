@@ -13,7 +13,7 @@
 #subscription-editor h1{font-size:1.75rem;margin:0 0 1.25rem}
 #subscription-editor h2{display:flex;align-items:center;gap:.8rem;font-size:1.0625rem;font-weight:650;margin:1.35rem 0 .8rem}
 #subscription-editor h2::after{content:"";height:1px;background:#c8d3df;flex:1}
-#subscription-editor h2 span{font-weight:400;color:#536b85;font-size:.8125rem}
+#subscription-editor h2 span{order:1;font-weight:400;color:#536b85;font-size:.8125rem}
 #subscription-settings{padding:0;margin:0;border:none;min-width:0}
 #subscription-editor .editor-row:not([hidden]),#subscription-editor .parameter-field{
     display:grid;grid-template-columns:var(--label) minmax(0,1fr);width:100%;align-items:baseline;margin:.65rem 0;row-gap:.25rem

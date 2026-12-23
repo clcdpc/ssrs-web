@@ -101,6 +101,10 @@ module.exports = async ({ browser, context, baseURL, reportUrl }) => {
                 await page.setViewportSize({ width, height: width === 320 ? 460 : 800 });
                 await page.screenshot({ path: "artifacts/browser/holds-subscription-" + width + ".png", fullPage: true });
                 assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+                const eastern = schedule("heading").getByText("All times Eastern", { exact: true });
+                const rightGap = await eastern.evaluate(label =>
+                    label.parentElement.getBoundingClientRect().right - label.getBoundingClientRect().right);
+                assert.ok(Math.abs(rightGap) < 1, `Eastern label aligns with the heading's right edge at ${width}px`);
                 if (width >= 768) {
                     const offsets = await page.locator("#subscription-name,#subscription-to,#schedule-kind,#param-0,#param-1").evaluateAll(
                         nodes => nodes.map(node => Math.round(node.getBoundingClientRect().left)));
