@@ -370,7 +370,9 @@
                         if (field.error) { invalidLinkedFields.set(field.name, field.error); }
                         else { invalidLinkedFields.delete(field.name); }
                     } else if (invalidLinkedFields.has(field.name)) {
-                        if (inputsLoaded && field.error) { invalidLinkedFields.set(field.name, field.error); }
+                        // Subscription previews only see the normalized subset. A generic
+                        // required-field error cannot explain why the link was rejected.
+                        if (!subscriptionContext && inputsLoaded && field.error) { invalidLinkedFields.set(field.name, field.error); }
                         field.error = invalidLinkedFields.get(field.name);
                     }
                 }
@@ -1070,15 +1072,29 @@
                     defaultLabel.prepend(useDefault);
                     control.parentElement.append(defaultLabel);
                     useDefault.addEventListener("change", () => {
-                        numericDrafts.delete(field.name);
-                        pendingChanges.add(field.name);
+                        const { name } = field;
+                        numericDrafts.delete(name);
                         const { explicit } = subscriptionInputs;
                         if (useDefault.checked) {
-                            explicit.set(field.name, values[field.name] || []);
-                            defaulted.push(field.name);
+                            // A default suspends the explicit draft. Only an edit to that draft
+                            // can resolve a rejected link, even when its remaining values are valid.
+                            explicit.set(name, {
+                                values: values[name],
+                                linkedError: invalidLinkedFields.get(name),
+                                changed: pendingChanges.has(name)
+                            });
+                            pendingChanges.delete(name);
+                            invalidLinkedFields.delete(name);
+                            defaulted.push(name);
                         } else {
-                            defaulted = defaulted.filter(name => name !== field.name);
-                            if (explicit.has(field.name)) { values[field.name] = explicit.get(field.name); }
+                            defaulted = defaulted.filter(key => key !== name);
+                            const draft = explicit.get(name);
+                            if (draft) {
+                                explicit.delete(name);
+                                values[name] = draft.values;
+                                if (draft.linkedError) { invalidLinkedFields.set(name, draft.linkedError); }
+                                if (draft.changed) { pendingChanges.add(name); }
+                            }
                         }
                         refresh();
                     });

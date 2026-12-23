@@ -79,6 +79,21 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         }
         await page.setViewportSize({ width: 1280, height: 800 });
         assert.equal(saves, 0);
+
+        // Neither toggle edits the linked selection. Its valid subset still needs correction.
+        const definitions = async () => (await context.request.get("/api/subscriptions")).json();
+        const before = await definitions();
+        const workstationDefault = page.getByLabel("Use report default for Default workstations");
+        await workstationDefault.check(); await ready();
+        assert.equal(await multi.getAttribute("aria-invalid"), "false");
+        assert.equal(await multi.isDisabled(), true);
+        await workstationDefault.press("Space"); await ready();
+        assert.equal(await workstationDefault.evaluate(input => input === document.activeElement), true);
+        await checkInvalid(multi, "Default workstations");
+        await save.click();
+        await page.locator("#subscription-status[role=alert]:focus").filter({ hasText: "Review the highlighted" }).waitFor();
+        assert.equal(saves, 0);
+        assert.deepEqual(await definitions(), before);
         await cancel();
         await checkInvalid(multi, "Default workstations");
         await change(page.getByLabel("Multiple entries", { exact: true }), "Unrelated");
@@ -89,16 +104,39 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         await subscribe();
         await page.getByLabel("Use report default for Multiple entries").check(); await ready();
         await checkInvalid(multi, "Default workstations");
+        // Restore the explicit draft before the default preview completes, then retry a failed refresh.
+        const preview = "**/api/subscriptions/parameters";
+        const started = Promise.withResolvers(), release = Promise.withResolvers(), finished = Promise.withResolvers();
+        await page.route(preview, async route => {
+            const response = await route.fetch();
+            started.resolve();
+            await release.promise;
+            try { await route.fulfill({ response }); }
+            catch { /* Superseded request was cancelled. */ }
+            finally { finished.resolve(); }
+        }, { times: 1 });
+        await workstationDefault.check(); await started.promise;
+        const failPreview = () => page.route(preview, route => route.fulfill({
+            status: 502, json: { message: "Preview unavailable" }
+        }), { times: 1 });
+        const retry = page.getByRole("button", { name: "Retry report inputs" });
+        await failPreview();
+        await workstationDefault.uncheck();
+        await retry.click(); await ready();
+        release.resolve(); await finished.promise;
+        await checkInvalid(multi, "Default workstations");
         await multi.click();
         await page.locator(".multi-select").getByRole("searchbox").fill("4192");
         await page.getByRole("checkbox", { name: "Synthetic workstation 4192", exact: true }).check();
         await page.keyboard.press("Escape"); await ready();
         assert.equal(await multi.getAttribute("aria-invalid"), "false");
         assert.equal(await multi.evaluate(input => input === document.activeElement), true);
+        await workstationDefault.check(); await ready();
+        await workstationDefault.uncheck(); await ready();
+        assert.equal(await multi.getAttribute("aria-invalid"), "false");
         await page.locator("#subscription-name").fill("Corrected workstation selection");
         await save.click(); await page.waitForURL("**/subscriptions");
-        const saved = (await (await context.request.get("/api/subscriptions")).json())
-            .find(item => item.definition.name === "Corrected workstation selection");
+        const saved = (await definitions()).find(item => item.definition.name === "Corrected workstation selection");
         assert.deepEqual(saved.definition.parameters.workstations, { useDefault: false, values: ["3500", "4192"] });
         assert.equal(saved.definition.parameters.lines.useDefault, true);
         assert.equal(saves, 1);
@@ -114,6 +152,13 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         await open("Default Showcase", "?branch=2&child=1-false");
         await subscribe(); await checkInvalid(department, "Department");
         assert.match(await errors.innerText(), /no longer valid/);
+        const departmentDefault = page.getByLabel("Use report default for Department");
+        await departmentDefault.check(); await ready();
+        assert.equal(await department.getAttribute("aria-invalid"), "false");
+        await departmentDefault.uncheck(); await ready();
+        await checkInvalid(department, "Department");
+        assert.match(await errors.innerText(), /no longer valid/);
+        assert.match(await department.innerText(), /Select Department/);
         await cancel(); await checkInvalid(department, "Department");
         assert.match(await errors.innerText(), /no longer valid/);
         await scan("Invalid linked department on return to report");
@@ -123,6 +168,16 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         assert.match(await department.innerText(), /Select Department/, "A parent change cannot supply an unchosen department");
         await selectSingle("Department", "Department for branch 2");
         await page.goForward(); await ready(); await checkInvalid(department, "Department");
+        // A real correction still needs validation if its preview failed before a mode switch.
+        await failPreview();
+        const editorChoices = require("./single-choice-helpers.cjs")(page, () => retry.waitFor());
+        await editorChoices.selectSingle("Department", "Department for branch 2");
+        assert.equal(await save.isDisabled(), true);
+        await departmentDefault.check(); await ready();
+        await departmentDefault.uncheck(); await ready();
+        assert.equal(await department.getAttribute("aria-invalid"), "false");
+        assert.match(await department.innerText(), /Department for branch 2/);
+        page.once("dialog", prompt => prompt.accept());
         await cancel();
         assert.equal(await department.getAttribute("aria-invalid"), "false");
         await subscribe();
@@ -171,5 +226,15 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         assert.doesNotMatch(await page.locator("#status").innerText(), /unknown/i);
         assert.equal(runs, 2, "Acknowledging a link warning executes only once");
         assert.equal(saves, 1);
+
+        await open("Default Showcase", "?workstations=3500&workstations=9999");
+        await subscribe(); await checkInvalid(multi, "Default workstations");
+        await workstationDefault.check(); await ready();
+        await page.locator("#subscription-name").fill("Dynamic workstation selection");
+        await save.click(); await page.waitForURL("**/subscriptions");
+        const dynamic = (await definitions()).find(item => item.definition.name === "Dynamic workstation selection");
+        assert.deepEqual(dynamic.definition.parameters.workstations, { useDefault: true, values: [] });
+        assert.equal(saves, 2);
+        assert.equal(runs, 2);
     } finally { page.off("request", count); }
 };
