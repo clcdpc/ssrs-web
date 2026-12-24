@@ -57,7 +57,9 @@ public sealed class SubscriptionUiTests
         using var creation = await user.Post("/api/subscriptions", new SubscriptionWrite(definition));
         var view = (await creation.Content.ReadFromJsonAsync<SubscriptionView>())!;
         var url = $"/subscriptions/edit/{view.Id}";
-        StringAssert.Contains(await user.Http.GetStringAsync(url), "Edit subscription");
+        var html = await user.Http.GetStringAsync(url);
+        StringAssert.Contains(html, "Edit subscription");
+        Assert.IsFalse(html.Contains("<footer>"));
         using var other = await factory.Login("staff-two");
         using var denied = await other.Http.GetAsync(url);
         Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
@@ -76,6 +78,8 @@ public sealed class SubscriptionUiTests
         var api = $"/api/subscriptions/drafts/{key}";
         var html = await user.Http.GetStringAsync(url);
         StringAssert.Contains(html, "Create subscription");
+        Assert.IsFalse(html.Contains("<footer>"));
+        StringAssert.Contains(await user.Http.GetStringAsync("/subscriptions"), "<footer>");
         Assert.IsFalse(html.Contains("7351234"));
         var loaded = await user.Http.GetFromJsonAsync<SubscriptionDraft>(api);
         Assert.AreEqual("7351234", loaded!.Values["OrganizationID"].Single());

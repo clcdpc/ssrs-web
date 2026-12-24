@@ -59,7 +59,7 @@
         }
     </header>
     <main id="main" class="@ViewData["MainClass"]">@RenderBody()</main>
-    @if (reportName == null)
+    @if (reportName == null && Model is not SubscriptionEditorModel)
     {
         <footer>Reports are visible only when approved for staff access. Contact support with the reference shown if a request fails.</footer>
     }
