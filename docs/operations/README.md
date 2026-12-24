@@ -96,6 +96,8 @@ $configFile = Join-Path $appDataDirectory 'Config/application.json'
 
 A trusted deployable binary can also print the exact data directory with `dotnet SsrsPortal.dll --clc-appdata-directory` without creating directories or starting the host. In local Synthetic development, normal startup can create a missing starter file and then stop with setup instructions.
 
+Keep `appsettings.json` out of the application directory. The portal uses a fixed ProgramData directory. Discovery rejects a conflicting `ClcConfiguration:ApplicationDirectoryName` override, and first startup refuses to create a starter file when deployment-local `appsettings.json` is present.
+
 Replace every literal `REPLACE_ME` with the approved portal hostname, HTTPS SSRS `/ReportServer` endpoint, roots/exclusions, Entra ID/secret and approved tenants. Restrict the file's NTFS ACL before storing credentials and verify runtime read access after saving. Keep existing configuration and review it in place. Startup requires `Portal`, `Entra` and `AllowedHosts` and rejects remaining placeholders. Deployment validation and `--clc-appdata-directory` are read-only. The optional SQL monitor has its own [prerequisites and live checks](catalog-monitor.md).
 
 ### Post-initialization NTFS permissions
