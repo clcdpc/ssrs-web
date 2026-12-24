@@ -210,8 +210,16 @@ module.exports = async ({ page, context, reportUrl, scan, inputsReady }) => {
         assert.equal(await page.locator("#dirty").isVisible(), true);
         assert.equal(await page.locator("#viewer").isVisible(), true);
         await page.goForward(); await ready();
-        await page.route("**/api/subscriptions/drafts/**", route => route.fulfill({ status: 404 }), { times: 1 });
+        // A one-shot route would disable interception as the fallback parameter request starts.
+        const missingDraft = "**/api/subscriptions/drafts/*/report/*";
+        let draftReads = 0;
+        await page.route(missingDraft, route => {
+            draftReads++;
+            return route.fulfill({ status: 404 });
+        });
         await cancel();
+        await page.unroute(missingDraft);
+        assert.equal(draftReads, 1);
         await page.locator("#status[role=alert]").filter({ hasText: "Previous report inputs are unavailable" }).waitFor();
         assert.equal(await number.inputValue(), "31");
         assert.equal(await token(), active);

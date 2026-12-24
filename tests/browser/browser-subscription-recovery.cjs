@@ -64,7 +64,12 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     await page.goto(editUrl(first)); await detailEntered.promise;
     assert.equal(await page.locator("#subscription-save").isDisabled(), true, "Save stays disabled while subscription details are loading.");
     await page.locator("#subscription-cancel").click();
-    await editor.waitFor({ state: "hidden", timeout: 1000 }); detailRelease.resolve(); await detailFinished.promise; await page.unroute(detailPattern);
+    await editor.waitFor({ state: "hidden", timeout: 1000 });
+    detailRelease.resolve(); await detailFinished.promise;
+    // Removing the last Playwright route can interrupt requests starting on the
+    // destination page. Keep interception stable until that page is ready.
+    await row(first).waitFor();
+    await page.unroute(detailPattern);
     assert.equal(await editor.isVisible(), false); assert.equal(await page.locator(".subscription-default").count(), 0);
     // Cancel also stops a slow parameter preview and preserves the report drafts.
     console.log("Subscription recovery: cancel preview");
@@ -74,9 +79,20 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
         const response = await route.fetch(); previewEntered.resolve(); await previewRelease.promise;
         try { await route.fulfill({ response }); } catch { /* Cancelled preview. */ } finally { previewFinished.resolve(); }
     });
-    await report(); await page.locator("#subscribe").click(); await previewEntered.promise; await page.locator("#subscription-cancel").click();
-    await editor.waitFor({ state: "hidden", timeout: 1000 }); previewRelease.resolve(); await previewFinished.promise; await page.unroute("**/api/subscriptions/parameters");
-    assert.equal(await page.locator(".subscription-default").count(), 0); await inputsReady();
+    await report();
+    const beginDate = page.getByLabel("beginDate", { exact: true });
+    const draftDate = "2026-09-08T12:34";
+    await beginDate.fill(draftDate); await beginDate.press("Tab"); await inputsReady();
+    await page.locator("#subscribe").click(); await previewEntered.promise;
+    await page.locator("#subscription-cancel").click();
+    await editor.waitFor({ state: "hidden", timeout: 1000 });
+    // Returning to the report must not depend on the cancelled preview finishing.
+    await inputsReady();
+    assert.equal(await beginDate.inputValue(), draftDate);
+    previewRelease.resolve(); await previewFinished.promise;
+    await page.unroute("**/api/subscriptions/parameters");
+    assert.equal(await page.locator(".subscription-default").count(), 0);
+    assert.equal(await beginDate.inputValue(), draftDate);
     // Deferred script loading must recover readiness and deep-linked editing.
     await list();
     console.log("Subscription recovery: delayed script initialization");
@@ -91,7 +107,9 @@ module.exports = async ({ page, context, scan, inputsReady, definition, localPas
     await page.locator("#subscription-editor").waitFor();
     await page.locator("#subscription-save:not([disabled])").waitFor(); assert.equal(await page.locator("#subscription-name").inputValue(), "Recovery A");
     assert.match(await page.locator("#schedule-summary").innerText(), /Paused\. No delivery scheduled/);
-    await page.locator("#subscription-cancel").click(); await editor.waitFor({ state: "hidden" }); await page.unroute("**/js/subscriptions.js?*"); await page.unroute(detailPattern);
+    await page.locator("#subscription-cancel").click(); await editor.waitFor({ state: "hidden" });
+    await row(first).waitFor();
+    await page.unroute("**/js/subscriptions.js?*"); await page.unroute(detailPattern);
     // A failed, superseded response body cannot disable a newer valid preview.
     await report(); await page.locator("#subscribe").click(); await page.locator("#subscription-save:not([disabled])").waitFor();
     console.log("Subscription recovery: superseded failure");
