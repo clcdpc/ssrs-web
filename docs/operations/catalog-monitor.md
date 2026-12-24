@@ -26,7 +26,7 @@ Use the existing AD service account and protect the external configuration file.
 
 ## SQL driver compatibility
 
-The portal uses `Microsoft.Data.SqlClient` 7.1.1 and `Microsoft.Data.SqlClient.SNI.runtime` 7.1.0. Both SQL features require Windows `Integrated Security=true`, not Entra SQL authentication (`Authentication=Active Directory ...`). The [7.x Azure authentication split](https://github.com/dotnet/SqlClient/blob/main/release-notes/7.0/7.0.0.md) therefore needs no `Microsoft.Data.SqlClient.Extensions.Azure` package here. The dependency graph excludes Azure.Identity, MSAL and Microsoft.Identity.Client.NativeInterop. Portal Entra sign-in is separate; IdentityModel/Validators packages remain aligned at 8.16.0.
+The portal uses `Microsoft.Data.SqlClient` 7.1.2 and `Microsoft.Data.SqlClient.SNI.runtime` 7.1.2. Both SQL features require Windows `Integrated Security=true`, not Entra SQL authentication (`Authentication=Active Directory ...`). The [7.x Azure authentication split](https://github.com/dotnet/SqlClient/blob/main/release-notes/7.0/7.0.0.md) therefore needs no `Microsoft.Data.SqlClient.Extensions.Azure` package here. The dependency graph excludes Azure.Identity, MSAL and Microsoft.Identity.Client.NativeInterop. Portal Entra sign-in is separate; IdentityModel/Validators packages remain aligned at 8.25.0.
 
 Keep the existing encryption and certificate policy. Do not use the removed `Type System Version=SQL Server 2000` setting or enable new pooling/async switches during this upgrade. See the [7.1 release notes](https://github.com/dotnet/SqlClient/blob/main/release-notes/7.1/7.1.0.md). The [licensing guide](../licensing-and-distribution.md) covers SNI redistribution requirements.
 

@@ -5,20 +5,22 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Clc.Configuration" Version="[0.1.0-beta.5]" />
+    <PackageReference Include="Clc.Configuration" Version="[0.1.0-beta.7]" />
     <PackageReference Include="Clc.Logging" Version="[0.3.0-beta.1]" />
     <PackageReference Include="Clc.Deployment.AspNetCore" Version="[0.1.0-beta.20]" />
-    <PackageReference Include="AngleSharp" Version="1.8.4" />
+    <PackageReference Include="AngleSharp" Version="1.11.3" />
     <PackageReference Include="Cronos" Version="0.13.0" />
-    <PackageReference Include="Dapper" Version="2.1.89" />
+    <PackageReference Include="Dapper" Version="2.1.100" />
     <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />
     <PackageReference Include="Hangfire.SqlServer" Version="1.8.25" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.9" />
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.1" />
-    <PackageReference Include="Microsoft.IdentityModel.Validators" Version="8.16.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <!-- IdentityModel.Tokens 8.25.0 requests 10.0.2, affected by GHSA-jhxf-6qff-p2jg. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Include="Microsoft.IdentityModel.Validators" Version="8.25.0" />
     <PackageReference Include="NLog" Version="6.2.2" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="9.0.21" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

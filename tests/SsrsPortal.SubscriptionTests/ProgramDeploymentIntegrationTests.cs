@@ -237,6 +237,22 @@ public sealed class ProgramDeploymentIntegrationTests
             File.Move(publishedExample, hiddenExample);
             try
             {
+                // Keep the example hidden so even a regression cannot copy it to a second directory.
+                var localSettings = Path.Combine(publish, "appsettings.json");
+                File.WriteAllText(localSettings, """{"ClcConfiguration":{"ApplicationDirectoryName":"unexpected-portal-root"}}""");
+                try
+                {
+                    var redirected = await RunPublishedArguments(publish, ["--clc-appdata-directory"]);
+                    Assert.AreEqual(1, redirected.ExitCode);
+                    Assert.AreEqual("", redirected.StandardOutput);
+                    var rejected = await RunPublishedArguments(publish, []);
+                    Assert.AreNotEqual(0, rejected.ExitCode);
+                    StringAssert.Contains(rejected.StandardError, "Remove deployment-local appsettings.json");
+                    Assert.IsFalse(Directory.Exists(configDirectory));
+                    Assert.IsFalse(Directory.Exists(Path.Combine(programData, "unexpected-portal-root")));
+                }
+                finally { File.Delete(localSettings); }
+
                 var noExample = await RunPublishedArguments(publish, []);
                 Assert.AreNotEqual(0, noExample.ExitCode);
                 StringAssert.Contains(noExample.StandardError, "Configuration bootstrap example file is missing");

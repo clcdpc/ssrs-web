@@ -155,7 +155,7 @@ foreach ($entry in $packageEntries) {
     if ($packageId -cmatch '\AHangfire\.' -and $packageVersion -cne '1.8.25') { throw "ThirdParty.HangfireVersionNeedsReview:$packageId/$packageVersion" }
     if ($packageId -cmatch '\AHangfire\.') { $hangfirePackages.Add("$packageId/$packageVersion") }
     if ($packageId -ceq 'Microsoft.Data.SqlClient.SNI.runtime') {
-        if ($packageVersion -cne '7.1.0') { throw "ThirdParty.SniVersionNeedsReview:$packageVersion" }
+        if ($packageVersion -cne '7.1.2') { throw "ThirdParty.SniVersionNeedsReview:$packageVersion" }
         $sniPackage = "$packageId/$packageVersion"
         $sniPackageDirectory = $packageDirectory
         $sniLicensePath = $packageLicensePath
@@ -166,7 +166,7 @@ foreach ($entry in $packageEntries) {
 }
 
 if ($sniPackage) {
-    $trackedSniLicense = Join-Path $licenseSourceRoot 'Microsoft.Data.SqlClient.SNI.runtime-7.1.0-LICENSE.txt'
+    $trackedSniLicense = Join-Path $licenseSourceRoot 'Microsoft.Data.SqlClient.SNI.runtime-7.1.2-LICENSE.txt'
     if (-not (Test-LicenseTextWithNormalizedLineEndings $trackedSniLicense $sniLicensePath)) { throw 'ThirdParty.SniLicenseTextMismatch' }
     if ($dependencies.runtimeTarget.name -ceq '.NETCoreApp,Version=v10.0/win-x64') {
         $packageNative = Join-Path $sniPackageDirectory 'runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll'

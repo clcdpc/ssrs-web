@@ -49,6 +49,12 @@ internal static class ExternalConfigurationLoader
             RequireLocalPath(path);
             if (!File.Exists(path))
             {
+                // Clc.Configuration can redirect bootstrap through deployment-local appsettings.json.
+                // The portal requires the same fixed ProgramData root for configuration, keys and logs.
+                if (File.Exists(Path.Combine(AppContext.BaseDirectory, "appsettings.json")))
+                {
+                    throw new InvalidOperationException("Remove deployment-local appsettings.json before creating the external application configuration.");
+                }
                 // Only normal startup can create the starter file in verified ProgramData.
                 ProgramDataPath.WithVerifiedCommonApplicationData(() =>
                     builder.AddClcConfigurationWithBootstrap(Program.ApplicationDirectoryName, "application.Example.json"));
