@@ -19,6 +19,7 @@ public static class SubscriptionHosting
             s.GetRequiredService<SubscriptionSoap>().Parameters, s.GetRequiredService<SubscriptionSoap>().Client, options, portal));
         builder.Services.AddSingleton<ISubscriptionReportRunner>(s => s.GetRequiredService<SubscriptionReportRunner>());
         builder.Services.AddSingleton<SubscriptionService>();
+        builder.Services.AddSingleton<SubscriptionDrafts>();
         builder.Services.AddSingleton<SubscriptionWorker>();
         if (portal.UseMock && portal.TestAuth)
         {

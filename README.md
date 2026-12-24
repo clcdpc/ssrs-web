@@ -90,7 +90,7 @@ dotnet run --project src/SsrsPortal --no-launch-profile -- --environment Develop
 
 Open [https://localhost:7443](https://localhost:7443). The external file supplies operational settings and loads once at startup. Restart after edits. Placeholders or invalid configuration stop startup. Use mock authentication and temporary configuration overrides only for isolated Development tests.
 
-Subscriptions are disabled by default. Follow the [local subscription setup](docs/operations/subscriptions.md#local-development-initialization) to enable them in Development.
+Subscriptions are disabled by default. When enabled, **Subscribe** opens a dedicated editor from a report without running it. Use **My subscriptions** to edit or pause deliveries. All schedules and delivery times use Eastern Time. Follow the [local subscription setup](docs/operations/subscriptions.md#local-development-initialization) to enable them in Development.
 
 ## Documentation
 

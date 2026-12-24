@@ -8,6 +8,32 @@ namespace SsrsPortal.Tests;
 public sealed class ReportLinkParameterTests
 {
     [Fact]
+    public async Task InvalidLinkedChildCannotAcquireANewDefaultWhenItsParentChanges()
+    {
+        using var factory = new PortalFactory();
+        using var user = await factory.Login();
+        var catalog = (await user.Http.GetFromJsonAsync<CatalogEntry[]>("/api/catalog"))!;
+        var id = catalog.Single(item => item.Name == "Holds Ratio Report").Id;
+        var url = $"/api/reports/{id}/parameters";
+        foreach (var prior in new[] { Array.Empty<string>(), new[] { "1-on-1" } })
+        {
+            var values = new { library = new[] { "2" }, applyCollectionFilter = new[] { "true" }, collections = prior };
+            using var response = await user.Post(url, new { values, changed = new[] { "library" }, unresolved = new[] { "collections" } });
+            var form = (await response.Content.ReadFromJsonAsync<ParameterForm>())!;
+            Assert.False(form.CanRun);
+            Assert.Empty(form.Values["collections"]);
+            Assert.DoesNotContain("collections", form.Defaulted);
+            Assert.NotNull(form.Fields.Single(f => f.Name == "collections").Error);
+            using var ordinary = await user.Post(url, new { values, changed = new[] { "library" } });
+            var normal = (await ordinary.Content.ReadFromJsonAsync<ParameterForm>())!;
+            Assert.Equal("2-on-1", Assert.Single(normal.Values["collections"]));
+            Assert.Contains("collections", normal.Defaulted);
+        }
+        using var unknown = await user.Post(url, new { values = new { library = new[] { "2" } }, unresolved = new[] { "Library" } });
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+    }
+
+    [Fact]
     public async Task ExplicitValuesDefaultsNullBlankAndRepeatedSelectionsUseTheExecutionPipeline()
     {
         using var h = new Harness(); var report = await h.Report("Default Showcase");

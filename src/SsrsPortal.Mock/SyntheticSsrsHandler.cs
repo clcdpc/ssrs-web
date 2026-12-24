@@ -13,6 +13,7 @@ public sealed record SyntheticCatalogItem(string Path, string Type = "Report", b
 public sealed class SyntheticSsrsHandler : HttpMessageHandler
 {
     public const string Root = "/Training";
+    public const string HoldsSchedule = "/Training/Reports/Holds Ratio Report";
     public const string Holds = "/Training/Reports/Holds Ratio";
     public const string Workstations = "/Training/Reports/Circulation By Workstation";
     public const string Link = "/Training/Shortcuts/Holds Link";
@@ -249,7 +250,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
     private static SyntheticCatalogItem[] DefaultCatalog =>
         [
             new("/Training/Reports", "Folder"), new("/Training/Shortcuts", "Folder"),
-            new(Holds), new(Workstations), new(Details), new(Defaults), new(BranchDates), new(SingleChoices), new(CompactInputs), new(OneInput), new(Expandable), new(Link, "LinkedReport"),
+            new(Holds), new(HoldsSchedule), new(Workstations), new(Details), new(Defaults), new(BranchDates), new(SingleChoices), new(CompactInputs), new(OneInput), new(Expandable), new(Link, "LinkedReport"),
             new("/Training/Reports/User Identity"), new("/Training/Reports/Prompted"), new("/Training/Reports/Broken"),
             new("/Training/Reports/Hidden", Hidden: true), new("/Training/Reports/Additional Report"),
             new("/Training/Reports/Blocked Subreport"), new("/Training/Shortcuts/Unsafe Link", "LinkedReport"),
@@ -414,10 +415,18 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             Add("internal", "String", "Hidden default", hidden: true, queryDefault: true, dependencies: ["branch"],
                 defaults: Pick("branch") == null ? [] : ["internal-" + Pick("branch")], state: Pick("branch") == null ? "HasOutstandingDependencies" : null);
         }
-        else if (path is Holds or Link)
+        else if (path is Holds or Link or HoldsSchedule)
         {
             Add("library", "Integer", "Library", query: true, defaults: ["1"], choices: Enumerable.Range(1, 19).Select(i => (i.ToString(), "Synthetic library " + i)).ToArray());
-            Add("applyCollectionFilter", "Boolean", "Apply collection filter");
+            if (path == HoldsSchedule)
+            {
+                Add("ratio", "Float", "Ratio limit", defaults: ["1.5"]);
+                Add("minimum", "Integer", "Minimum holds", defaults: ["3"]);
+                var materials = Enumerable.Range(1, 52).Select(i => (i.ToString(), "Synthetic material " + i)).ToArray();
+                Add("materials", "String", "Types of material", multi: true, defaults: materials.Select(c => c.Item1).ToArray(), choices: materials);
+                Add("exclude", "String", "Exclusion record set", nullable: true, blank: true, defaults: [null]);
+            }
+            Add("applyCollectionFilter", "Boolean", "Apply collection filter", defaults: path == HoldsSchedule ? ["true"] : null);
             var upstream = Pick("library") != null && Pick("applyCollectionFilter") != null;
             var count = Pick("library") switch { "2" => 73, "3" => 72, _ => 71 };
             var prefix = Pick("library") + "-" + (Pick("applyCollectionFilter") == "true" ? "on-" : "off-");
@@ -425,6 +434,7 @@ public sealed class SyntheticSsrsHandler : HttpMessageHandler
             Add("collections", "String", "Collections", multi: true, query: true, queryDefault: true,
                 dependencies: ["library", "applyCollectionFilter"], defaults: upstream ? [prefix + "1"] : [], choices: choices,
                 state: upstream ? null : "HasOutstandingDependencies");
+            if (path == HoldsSchedule) { return new XElement("result", list); }
             Add("start", "DateTime", "Start date", defaults: ["2026-01-01T00:00:00"]);
             Add("ratio", "Float", "Minimum ratio", defaults: ["1.5"]);
             Add("note", "String", "Optional note", nullable: true, blank: true, defaults: [null]);

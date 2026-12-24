@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SsrsPortal.Core;
 
 public sealed class PortalException(string code, int status = 502, string? message = null, Exception? innerException = null)
@@ -39,7 +41,7 @@ public sealed record ReportParameter(string Name, string Prompt, string Type, st
 public sealed record ParameterField(string Name, string Prompt, string Type, string State, bool Nullable,
     bool AllowBlank, bool MultiValue, bool QueryBased, string[] Dependencies, string?[] Selected,
     OptionValue[] Options, int OptionCount, string? Error, OptionValue[] SelectedOptions, bool HasOptions,
-    int SelectionLimit = 5000, bool AllSelected = false, string OptionsKey = "", string Width = "text");
+    int SelectionLimit = 5000, bool AllSelected = false, string OptionsKey = "", string Width = "text", bool HasDefault = false);
 public sealed record ParameterForm(ParameterField[] Fields, Dictionary<string, string?[]> Values, bool CanRun, string[] Defaulted, string[]? LinkErrors = null);
 public sealed record ReportLinkInput(string Query);
 public sealed record ReportLinkForm(ParameterForm Form, bool HasParameters, bool NoExecute);
@@ -47,7 +49,10 @@ public sealed record ReportLinkForm(ParameterForm Form, bool HasParameters, bool
 // [null] and [""] are distinct selected values. Changed identifies user edits
 // so dependent defaults can follow the new parent context. Defaulted tracks which
 // selections still came from SSRS, preserving valid choices edited by the user.
-public sealed record ParameterInput(Dictionary<string, string?[]>? Values, bool Initial = false, string[]? Changed = null, string[]? Defaulted = null, string? ReplaceToken = null);
+// Unresolved names flag rejected link selections until the user corrects them.
+public sealed record ParameterInput(Dictionary<string, string?[]>? Values, bool Initial = false, string[]? Changed = null,
+    string[]? Defaulted = null, string? ReplaceToken = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Unresolved = null);
 public sealed record ParameterChoices(OptionValue[] Options, string OptionsKey);
 public sealed record OptionSelection(OptionValue[] Options);
 public sealed record ExecutionInfo(string ExecutionId, int NumPages, bool CredentialsRequired, bool ParametersRequired);

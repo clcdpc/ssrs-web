@@ -77,9 +77,17 @@ All settings belong under `Subscriptions` in the existing external file. Default
 
 Link and combined delivery check the portal's encoded byte limits and round-trip the resolved inputs through the report link parser at creation, editing, resumption and execution. If a dynamic default fits the byte limits but cannot be reproduced, the execution fails before rendering or delivery with diagnostic `report-link-inputs`. Choose fewer or shorter inputs, or attachment-only delivery. Remove the former `Subscriptions:MaxLinkCharacters` setting before upgrading. [Report link hosting and migration](README.md#report-link-hosting)
 
+## Editing and scheduling
+
+Open a report and select **Subscribe** before or after running it. The editor starts with the report name, available staff email and current visible selections. **Use report default** reevaluates a default each time the report runs. An explicit value stays explicit even when it matches a default.
+
+The creation page references an owner-bound selection in a bounded, process-local cache for up to 30 minutes. Refresh starts the editor again from that selection. Returning to the report restores its own inputs and validation, including later edits made between visits. If a report link contains an invalid selection, correct the affected field before running or saving. Corrections in the editor apply only to the subscription.
+
+After expiry, eviction or a worker change, review the report inputs and select **Subscribe** again. **My subscriptions** opens saved definitions directly. Saving returns there. Cancel returns to the report for creation and to the list for edits.
+
 Schedule definitions are independent of Hangfire job IDs. Options include one-time; elapsed-minute intervals (5–10080 minutes); local daily/every N days; selected weekdays/every N weeks; selected month days; relative weekdays (first through fourth or last); and five-field [Cronos cron](https://github.com/HangfireIO/Cronos).
 
-Weekly groups start Sunday, anchored to the start week. Monthly groups anchor to the start month; absent day 31 is skipped. Start and optional end are inclusive local wall times in the selected zone. Eastern (`America/New_York`) is the default.
+Weekly groups start Sunday, anchored to the start week. Monthly groups anchor to the start month; absent day 31 is skipped. Start and optional end are inclusive Eastern wall times. The server requires `America/New_York` for all schedules. Previews, next delivery and history display Eastern Time regardless of browser location. Due times and occurrences remain UTC in storage.
 
 Calendar schedules move a DST gap to the first valid minute. Ambiguous wall times run once, at the earlier UTC instant. Elapsed intervals preserve elapsed minutes through both transitions. Advanced cron follows Cronos's DST semantics, which can differ from calendar schedules. Calendar intervals are not disguised as cron strings.
 
@@ -162,7 +170,7 @@ Before declaring DEV acceptance, use the separate administrator-managed setup ar
 
 1. Migrations, TLS and least-privilege runtime/operator roles on dedicated DEV `SsrsWeb`. Confirm Hangfire version 9, application schema 3, restart persistence and no production runtime DDL.
 2. Actual IIS identity and enabled startup configuration. Exercise query-default dates; explicit, null, blank, multiselect and cascading parameters; hidden-input restrictions; all delivery modes/formats; recipient normalization; attachments; and canonical links under real authentication.
-3. Schedules in the selected zone and across DST; pause/resume/edit; recycle/stop/restart without an interactive user; latest missed occurrence recovery; and multiple instances, if deployed.
+3. Eastern schedules across DST and browser time zones; pause/resume/edit; recycle/stop/restart without an interactive user; latest missed occurrence recovery; and multiple instances, if deployed.
 4. Revocation during rendering and provider acceptance; reinstatement while paused; transient rejection retries; and ambiguous outcomes that stay Unknown and are never automatically resent.
 5. Bounded logs with codes/IDs but no output, parameter/recipient content, tokens or provider secrets. Verify durable history, owner audit and rollback preserving definitions/backups.
 

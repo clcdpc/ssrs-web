@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SsrsPortal.Core;
+using SsrsPortal.Services;
 using SsrsPortal.Subscriptions;
 
 namespace SsrsPortal.Controllers;
@@ -12,10 +13,14 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
 {
     private SubscriptionService Service => services.GetRequiredService<SubscriptionService>();
     private ISubscriptionStore Store => services.GetRequiredService<ISubscriptionStore>();
-    private async Task<SubscriptionOwner> Owner(CancellationToken ct)
+    private SubscriptionOwner CurrentOwner()
     {
         if (!options.Enabled) { throw new PortalException("notfound", 404); }
-        var owner = SubscriptionOwner.FromPrincipal(User);
+        return SubscriptionOwner.FromPrincipal(User);
+    }
+    private async Task<SubscriptionOwner> Owner(CancellationToken ct)
+    {
+        var owner = CurrentOwner();
         await Store.TouchAsync(owner, ct);
         return owner;
     }
@@ -48,6 +53,33 @@ public sealed class SubscriptionsController(SubscriptionOptions options, IServic
         await Service.GetAsync(id, owner, ct);
         return await Store.HistoryAsync(id, owner, ct);
     }
+    [HttpPost("drafts")]
+    public async Task<Guid> Draft(SubscriptionDraft draft, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var owner = await Owner(ct);
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        return drafts.Add(owner, draft);
+    }
+
+    [HttpGet("drafts/{key:guid}")]
+    [HttpGet("drafts/{key:guid}/report/{revision:int}")]
+    public async Task<SubscriptionDraft> ReadDraft(Guid key, [FromRoute] int? revision, SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var draft = drafts.Get(await Owner(ct), key, revision);
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        return draft;
+    }
+
+    [HttpPost("drafts/{key:guid}/report/{revision:int}")]
+    public async Task<IActionResult> UpdateReportDraft(Guid key, int revision, SubscriptionDraft draft,
+        SubscriptionDrafts drafts, CatalogService catalog, CancellationToken ct)
+    {
+        var owner = CurrentOwner();
+        await catalog.ResolveAsync(draft.ReportId, ct);
+        drafts.UpdateReport(owner, key, revision, draft);
+        return NoContent();
+    }
+
     [HttpPost("parameters")]
     public async Task<ParameterForm> Parameters(SubscriptionDefinition input, CancellationToken ct)
     {

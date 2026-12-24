@@ -108,7 +108,7 @@ public sealed class SecurityTests
     public async Task GlobalCatalogPolicyPreservesHierarchyOpaqueIdsAndDirectRestrictions()
     {
         using var h = new Harness(); var items = await h.Catalog.BrowseAsync(default);
-        Assert.Equal(new[] { "Additional Report", "Blocked Subreport", "Broken", "Circulation By Workstation", "Compact Inputs", "One Input", "Default Showcase", "Details", "Expandable Groups", "Holds Link", "Holds Ratio", "Prompted", "Reports", "Shortcuts", "Single Choice Showcase", "Training", "Unsafe Link", "User Identity",
+        Assert.Equal(new[] { "Additional Report", "Blocked Subreport", "Broken", "Circulation By Workstation", "Compact Inputs", "One Input", "Default Showcase", "Details", "Expandable Groups", "Holds Link", "Holds Ratio", "Holds Ratio Report", "Prompted", "Reports", "Shortcuts", "Single Choice Showcase", "Training", "Unsafe Link", "User Identity",
             "Check Ins by Day of Week by Hour", "Sorting fixture", "~Tech Services", "Tech sample", "~Archives", "Archive sample", "Administration", "Admin sample", "Circulation", "Circ sample", "Alpha sample", "Linked sample", "~Report sample",
             "Custom", "Regional activity", "Circulation", "Hourly transactions", "Check Ins by Day of Week by Hour with a very long report name for regional circulation review and historical comparisons" }.Order().ToArray(), items.Select(i => i.Name).Order().ToArray());
         Assert.All(items, i => Assert.Matches("^[0-9a-f]{64}$", i.Id));

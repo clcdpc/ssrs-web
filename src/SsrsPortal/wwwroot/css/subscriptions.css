@@ -1,10 +1,68 @@
 .subscription-dialog{width:min(72rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);padding:1.25rem;border:1px solid #8e9fb2;border-radius:9px;color:#213951;background:#fff;overflow:auto;overscroll-behavior:contain}
-.subscription-dialog::backdrop{background:#142a4166}.subscription-dialog form{margin:0}.subscription-heading,.subscription-footer,.subscriptions-title{display:flex;align-items:center;justify-content:space-between;gap:1rem}.subscription-heading h2{margin:0;font-size:1.25rem}.subscription-heading button{padding:.25rem .7rem;font-size:1.25rem}.subscription-details,.schedule-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem 1rem}.subscription-details label,.schedule-grid label,.subscription-filters label{font-size:.8125rem;margin-bottom:.2rem}.subscription-name{grid-column:1/-1}.subscription-dialog input,.subscription-dialog select{min-height:36px;padding:.4rem .55rem}.subscription-dialog fieldset{border:0;border-top:1px solid #d6dee8;padding:.7rem 0 0;margin:1rem 0 0;min-width:0}.subscription-dialog legend{font-weight:650;font-size:.95rem;padding:0 .6rem 0 0}.schedule-zone{grid-column:span 2}.schedule-weekdays{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin-top:.35rem}.schedule-weekdays label{display:flex;align-items:center;gap:.2rem;font-size:.8125rem;margin:0}.schedule-weekdays input,.subscription-dialog .subscription-default input{width:15px;min-height:15px;height:15px;margin:0}.subscription-default{white-space:nowrap}.subscription-dialog #subscription-parameter-host{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.55rem 1rem;padding:0}.subscription-dialog .parameter-field{--parameter-width:21rem}.subscription-dialog .parameter-choice{--parameter-width:21rem}.subscription-dialog .parameter-label-row>label:first-child{flex-basis:auto}.subscription-dialog #fields>.field-error{order:1;flex:0 0 100%}.subscription-dialog .field-help{line-height:1.4}.subscription-dialog .error{color:#962f15}.subscription-footer{border-top:1px solid #d6dee8;margin-top:.8rem;padding-top:.8rem;font-size:.875rem}.subscription-footer>div{display:flex;gap:.5rem}.subscription-dialog #subscription-status:empty{display:none}.subscriptions-title h1{margin:.2rem 0}.subscription-filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:1rem;margin:1.4rem 0}.subscription-filters>div:first-child{flex:1;min-width:12rem}.subscription-filters>div{min-width:9rem}.subscriptions-table-scroll{max-width:100%;overflow:auto}.subscriptions-table{border-collapse:collapse;width:100%;text-align:left;font-size:.875rem}.subscriptions-table th{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:#536b85}.subscriptions-table td,.subscriptions-table th{border-bottom:1px solid #d6dee8;padding:.85rem .7rem;vertical-align:top;overflow-wrap:anywhere}.subscriptions-table td:first-child{min-width:10rem}.subscriptions-table td>*{display:block}.subscriptions-table small{font-size:.78rem;color:#536b85;margin-top:.35rem}.subscription-row-actions{display:flex!important;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:11rem}.subscription-row-actions button,.subscriptions-table td>button{font-size:.78rem;padding:.35rem .55rem;min-height:32px}.subscriptions-table td>button{margin-top:.4rem}.subscription-enabled,.subscription-paused{font-size:.78rem;font-weight:650}.subscription-enabled{color:#226044}.subscription-paused{color:#6d5831}#subscribe{position:absolute;right:calc(var(--report-controls-inset,.9rem) + var(--report-copy-width) + 4px);top:2px;min-height:24px;padding:.15rem .65rem;font-size:.75rem}#subscription-history{width:min(65rem,calc(100vw - 2rem))}
-@media(max-width:700px){.subscription-dialog{padding:.8rem;width:calc(100vw - 1rem);max-height:calc(100dvh - 1rem)}.subscription-details,.schedule-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.subscription-details input,.schedule-grid input,.schedule-grid select{min-height:42px}.subscription-dialog .parameter-field{flex-basis:100%;width:100%}.subscription-details>div:first-child,.schedule-zone{grid-column:1/-1}.subscription-dialog .subscription-footer{align-items:flex-start;gap:.5rem;flex-wrap:wrap}.subscription-filters{gap:.6rem}.account{gap:.55rem}.account>a{max-width:6rem;font-size:.75rem}.subscriptions-table td,.subscriptions-table th{padding:.65rem .5rem}#subscribe{top:0;min-height:24px}}
+.subscription-dialog::backdrop{background:#142a4166}.subscription-heading,.subscription-footer,.subscriptions-title{display:flex;align-items:center;justify-content:space-between;gap:1rem}.subscription-heading h2{margin:0;font-size:1.25rem}.subscription-heading button{padding:.25rem .7rem;font-size:1.25rem}.subscription-filters label{font-size:.8125rem;margin-bottom:.2rem}.subscriptions-title h1{margin:.2rem 0}.subscription-filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:1rem;margin:1.4rem 0}.subscription-filters>div:first-child{flex:1;min-width:12rem}.subscription-filters>div{min-width:9rem}.subscriptions-table-scroll{max-width:100%;overflow:auto}.subscriptions-table{border-collapse:collapse;width:100%;text-align:left;font-size:.875rem}.subscriptions-table th{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:#536b85}.subscriptions-table td,.subscriptions-table th{border-bottom:1px solid #d6dee8;padding:.85rem .7rem;vertical-align:top;overflow-wrap:anywhere}.subscriptions-table td:first-child{min-width:10rem}.subscriptions-table td>*{display:block}.subscriptions-table small{font-size:.78rem;color:#536b85;margin-top:.35rem}.subscription-row-actions{display:flex!important;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:11rem}.subscription-row-actions button,.subscriptions-table td>button{font-size:.78rem;padding:.35rem .55rem;min-height:32px}.subscriptions-table td>button{margin-top:.4rem}.subscription-enabled,.subscription-paused{font-size:.78rem;font-weight:650}.subscription-enabled{color:#226044}.subscription-paused{color:#6d5831}#subscribe{position:absolute;right:calc(var(--report-controls-inset,.9rem) + var(--report-copy-width) + 4px);top:2px;min-height:24px;padding:.15rem .65rem;font-size:.75rem}#subscription-history{width:min(65rem,calc(100vw - 2rem))}
+@media(max-width:700px){.subscription-dialog{padding:.8rem;width:calc(100vw - 1rem);max-height:calc(100dvh - 1rem)}.subscription-filters{gap:.6rem}.account{gap:.55rem}.account>a{max-width:6rem;font-size:.75rem}.subscriptions-table td,.subscriptions-table th{padding:.65rem .5rem}#subscribe{top:0;min-height:24px}}
 @media(prefers-reduced-motion:reduce){.subscription-dialog *{scroll-behavior:auto}}
-.subscriptions-table small{letter-spacing:normal}.subscription-dialog input:disabled,.subscription-dialog select:disabled,.subscription-dialog textarea:disabled{background:#f1f4f8;color:#52677e}
-.shell-header .account>a{color:var(--ssrs-header-foreground,#213951)}
-@media(max-width:480px){.subscription-details,.schedule-grid{grid-template-columns:minmax(0,1fr)}.subscription-details>div,.schedule-grid>div{grid-column:1/-1}.subscription-dialog .subscription-heading h2{font-size:1.125rem}}
+.subscriptions-table small{letter-spacing:normal}.shell-header .account>a{color:var(--ssrs-header-foreground,#213951)}
+@media(max-width:480px){.subscription-dialog .subscription-heading h2{font-size:1.125rem}}
 @media(max-width:700px){.subscriptions-table,.subscriptions-table tbody{display:block}.subscriptions-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.subscriptions-table tr{display:grid;grid-template-columns:minmax(0,1fr);padding:.6rem 0;border-bottom:1px solid #d6dee8}.subscriptions-table td{display:block;min-width:0;padding:.4rem .5rem;border:0}.subscriptions-table td::before{content:attr(data-label);display:block;margin-bottom:.2rem;font-size:.7rem;letter-spacing:.04em;text-transform:uppercase;color:#536b85}.subscription-row-actions button,.subscriptions-table td>button{min-height:40px}.subscriptions-table strong{font-size:1rem}}
 /* Keep the full label clear of the centered toggle on the narrowest supported view. */
 @media(max-width:360px){#subscribe{padding-inline:.3rem}}
+
+.subscription-main{max-width:54rem;padding:1.6rem 2rem 2.5rem}
+#subscription-editor{--label:12.5rem;font-size:.9375rem;overflow-wrap:anywhere}
+#subscription-editor h1{font-size:1.75rem;margin:0 0 1.25rem}
+#subscription-editor h2{display:flex;align-items:center;gap:.8rem;font-size:1.0625rem;font-weight:650;margin:1.35rem 0 .8rem}
+#subscription-editor h2::after{content:"";height:1px;background:#c8d3df;flex:1}
+#subscription-editor h2 span{order:1;font-weight:400;color:#536b85;font-size:.8125rem}
+#subscription-settings{padding:0;margin:0;border:none;min-width:0}
+#subscription-editor .editor-row:not([hidden]),#subscription-editor .parameter-field{
+    display:grid;grid-template-columns:var(--label) minmax(0,1fr);width:100%;align-items:baseline;margin:.65rem 0;row-gap:.25rem
+}
+#subscription-editor label{margin:0;font-size:.875rem}
+#subscription-editor .editor-row>label,#subscription-editor .parameter-field>label,#schedule-weekdays-label{padding-right:.8rem}
+#schedule-weekdays-label{font-size:.875rem;font-weight:600}
+.editor-row>div,.editor-inline{min-width:0}
+.editor-inline{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem}
+.editor-inline>span{color:#536b85;font-size:.875rem}
+#subscription-editor :is(input:not([type=checkbox]),select,textarea){min-height:38px;padding:.35rem .55rem;max-width:100%;font:inherit}
+#subscription-editor :is(select,input[type=date],input[type=time],input[type=datetime-local]){width:auto;justify-self:start}
+#subscription-editor input[type=number]{width:7rem}
+#subscription-editor .choice-trigger,#subscription-editor textarea{flex:1 1 min(12rem,100%);min-width:0}
+#subscription-editor .parameter-field .editor-inline>input[type=text]{flex:1 1 12rem}
+#subscription-editor textarea{border:1px solid #8e9fb2;border-radius:6px;resize:vertical}
+#subscription-editor :is(input,textarea,select,.choice-trigger):disabled{background:#edf1f6;color:#495f76;opacity:1}
+#subscription-editor :is(.editor-check,.null-label){display:inline-flex;align-items:center;gap:.35rem;min-height:30px;font-weight:400;cursor:pointer}
+#subscription-editor .null-label{font-size:.8125rem;white-space:nowrap}
+#subscription-editor input[type=checkbox]{width:1rem;height:1rem;margin:0;accent-color:#164f85}
+#subscription-editor .editor-check,#subscription-editor .parameter-field>.field-help{grid-column:2}
+#subscription-editor .field-help{margin:.25rem 0 0;line-height:1.4}
+#subscription-editor #recipient-help,#subscription-editor #fields>.field-error{margin:-.25rem 0 .6rem var(--label)}
+#subscription-editor .addresses textarea{field-sizing:content;max-height:9rem;color:inherit;line-height:1.5}
+#subscription-editor .addresses button{background:transparent;color:#164f85;padding:.3rem .2rem;font-size:.875rem;min-height:36px}
+#subscription-editor .addresses button:hover{text-decoration:underline}
+#subscription-editor .weekdays{gap:.35rem}
+#subscription-editor .weekdays label{position:relative;cursor:pointer;border-radius:6px;border:1px solid #8e9fb2;background:white;padding:.45rem .65rem;font-weight:500}
+#subscription-editor .weekdays label:has(:checked){background:#164f85;border-color:#164f85;color:white}
+#subscription-editor .weekdays label:has(:focus-visible){outline:3px solid #ab5c00;outline-offset:3px}
+#subscription-editor .weekdays input{position:absolute;opacity:0;inset:0;width:100%;height:100%;cursor:pointer}
+#subscription-editor .error{color:#962f15}
+#subscription-status:empty,#subscription-success:empty{display:none}
+.subscription-footer{border-top:1px solid #c8d3df;margin-top:1.25rem;padding-top:1rem;flex-wrap:wrap;font-size:.875rem}
+.subscription-footer>div:first-child{flex:1 1 23rem;min-width:0}
+#schedule-summary{font-weight:600}
+@media(max-width:740px){
+    .subscription-main{padding:1.25rem 1rem 2rem}
+    #subscription-editor{--label:0rem}
+    #subscription-editor .editor-row:not([hidden]),#subscription-editor .parameter-field{grid-template-columns:minmax(0,1fr);margin:.85rem 0}
+    #subscription-editor .editor-check,#subscription-editor .parameter-field>.field-help{grid-column:1}
+    #subscription-editor :is(input:not([type=checkbox]),select,.choice-trigger,.null-label,.editor-check){min-height:42px}
+    .subscription-footer{align-items:flex-start;flex-direction:column}
+    .subscription-footer>div:first-child{flex:auto}
+    #subscription-editor .addresses>textarea{flex-basis:8rem}
+    #subscription-editor .weekdays label{min-height:42px;display:grid;place-items:center}
+}
+@media(max-width:370px){
+    #subscription-editor :is(input[type=date],input[type=time]){padding-inline:.2rem;font-size:.875rem}
+    #subscription-editor .editor-inline>span[aria-hidden]{display:none}
+    #subscription-editor .subscription-footer button{padding-inline:.75rem}
+}
