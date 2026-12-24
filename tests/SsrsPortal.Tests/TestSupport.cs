@@ -112,15 +112,29 @@ public sealed class PortalFactory(Dictionary<string, string?>? overrides = null,
             configureServices?.Invoke(s);
         });
     }
-    protected override void Dispose(bool disposing)
-    {
-        try { base.Dispose(disposing); }
-        finally { if (disposing) { ConfigurationFile.Dispose(); } }
-    }
     public override async ValueTask DisposeAsync()
     {
+        // WebApplicationFactory also routes synchronous disposal through DisposeAsync.
+        // Host stop may complete inline before Program's finally closes the writer.
         try { await base.DisposeAsync(); }
-        finally { ConfigurationFile.Dispose(); }
+        finally
+        {
+            var writer = Path.Combine(Path.GetDirectoryName(ConfigurationFile.Path)!, "Logs", ".clc-logging-writer.lock");
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            while (File.Exists(writer))
+            {
+                try
+                {
+                    using var closed = File.Open(writer, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    break;
+                }
+                catch (IOException) when (elapsed.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    await Task.Delay(10).ConfigureAwait(false);
+                }
+            }
+            ConfigurationFile.Dispose();
+        }
     }
     public HttpClient Browser() => CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
     public SyntheticSsrsHandler Mock => Services.GetRequiredService<SyntheticSsrsHandler>();

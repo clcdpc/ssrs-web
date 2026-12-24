@@ -22,9 +22,9 @@
       },
       "Clc.Logging": {
         "type": "Direct",
-        "requested": "[0.1.0-beta.2, 0.1.0-beta.2]",
-        "resolved": "0.1.0-beta.2",
-        "contentHash": "MDOCqnkZseRYvEl7Hyl1CUBApHgnDaR2yxOUtaQWluEhd6gPjqXlzeVyj2YnVHb+JIW0K4qtn1IWPBB0hdyVrw==",
+        "requested": "[0.3.0-beta.1, 0.3.0-beta.1]",
+        "resolved": "0.3.0-beta.1",
+        "contentHash": "aEa1ovOOLhpv7LknrOuG5PVLP5oPhRyuiYDplKWEfKd8uLZMEOtq81zckxgpgnXchA8PaeSJSexxgHJfWFOeVg==",
         "dependencies": {
           "Clc.Configuration": "0.1.0-beta.5",
           "NLog": "6.2.2",

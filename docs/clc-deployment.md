@@ -262,7 +262,7 @@ Provision the file before deploying the managed application.
    [IO.File]::Copy($reviewedExample, $configFile, $false)
    ```
 
-   **Existing configuration only.** Skip the copy and review the file in place. Remove the rejected legacy `Logging:File:Rotation` setting, including `"Rotation": "Daily"`. [Logging reference](operations/troubleshooting.md#persistent-file-logging)
+   **Existing configuration only.** Skip the copy and review the file in place. Before validation or deployment, remove `MaxFileSizeBytes`, `MaxArchiveFiles` and `Rotation` from `Logging:File`. Keep `Enabled` and `RetentionDays` or omit the section for defaults. Update collectors to read `Logs/yyyy-MM-dd.log`. [Logging reference](operations/troubleshooting.md#persistent-file-logging)
 
 3. Restrict the file to administrative control and worker read access before entering credentials. Store secrets in the protected external file. Keep them out of command lines, GitHub variables, source control and the managed `Application` directory.
 4. Set `AllowedHosts` to the approved portal hostname or hostnames. Include each IIS hostname intended to serve this portal.

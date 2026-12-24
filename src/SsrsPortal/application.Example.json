@@ -48,7 +48,6 @@
   "Logging": {
     "File": {
       "Enabled": true,
-      "MaxFileSizeBytes": 52428800,
       "RetentionDays": 30
     },
     "LogLevel": {

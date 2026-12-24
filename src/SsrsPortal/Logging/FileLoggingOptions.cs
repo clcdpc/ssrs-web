@@ -22,15 +22,14 @@ internal static class FileLoggingOptions
                 { throw new InvalidOperationException("Logging:File:Enabled must be true or false."); }
                 continue;
             }
-            var (name, minimum, maximum) = child.Key.ToUpperInvariant() switch
+            if (!child.Key.Equals("RetentionDays", StringComparison.OrdinalIgnoreCase))
             {
-                "MAXFILESIZEBYTES" => ("MaxFileSizeBytes", 1024L, 1073741824L),
-                "RETENTIONDAYS" => ("RetentionDays", 1L, 3650L),
-                "MAXARCHIVEFILES" => ("MaxArchiveFiles", 1L, 10000L),
-                _ => throw new InvalidOperationException("Logging:File supports only Enabled, MaxFileSizeBytes, RetentionDays and MaxArchiveFiles. Remove legacy Rotation and unsupported settings; filesystem path overrides are not supported.")
-            };
-            if (child.GetChildren().Any() || !long.TryParse(child.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < minimum || value > maximum)
-            { throw new InvalidOperationException($"Logging:File:{name} must be an integer between {minimum} and {maximum}."); }
+                throw new InvalidOperationException("Logging:File supports only Enabled and RetentionDays. Remove MaxFileSizeBytes, MaxArchiveFiles, Rotation and any other unsupported settings.");
+            }
+            if (child.GetChildren().Any() || !int.TryParse(child.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var days) || days is < 1 or > 3650)
+            {
+                throw new InvalidOperationException("Logging:File:RetentionDays must be an integer between 1 and 3650.");
+            }
         }
     }
 }
