@@ -11,6 +11,7 @@ using PageResult = Microsoft.AspNetCore.Mvc.RazorPages.PageResult;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class CatalogNavigationTests
 {
     private static readonly CatalogEntry[] Tree =
@@ -28,92 +29,95 @@ public sealed class CatalogNavigationTests
         return new(h.Catalog) { Folder = folder, Q = query, Root = root, PageContext = new PageContext { HttpContext = context } };
     }
 
-    [Fact]
+    [TestMethod]
     public void SingleFolderOpensExactlyOneLevelWithoutRedirectOrSoapCalls()
     {
         using var h = new Harness(); var page = Model(h);
-        Assert.IsType<PageResult>(page.Populate(Tree));
-        Assert.Equal("root", page.Folder);
-        Assert.Equal(new[] { "Reports", "Shortcuts" }, page.Entries.Select(e => e.Name));
-        Assert.Equal("Training", Assert.Single(page.Breadcrumbs.Items).Name);
-        Assert.True(page.Breadcrumbs.Items[0].IsCurrent);
-        Assert.Empty(h.Mock.Calls);
+        Assert.IsExactInstanceOfType<PageResult>(page.Populate(Tree));
+        Assert.AreEqual("root", page.Folder);
+        Assert.AreSequenceEqual(new[] { "Reports", "Shortcuts" }, page.Entries.Select(e => e.Name));
+        Assert.AreEqual("Training", Assert.ContainsSingle(page.Breadcrumbs.Items).Name);
+        Assert.IsTrue(page.Breadcrumbs.Items[0].IsCurrent);
+        Assert.IsEmpty(h.Mock.Calls);
     }
 
-    [Theory]
-    [InlineData("Folder")]
-    [InlineData("Report")]
-    [InlineData("LinkedReport")]
+    [TestMethod]
+    [DataRow("Folder")]
+    [DataRow("Report")]
+    [DataRow("LinkedReport")]
     public void AdditionalRootEntryKeepsRootAccessible(string type)
     {
         using var h = new Harness(); var page = Model(h);
         page.Populate([.. Tree, new("extra", null, "Other", type)]);
-        Assert.Null(page.Folder); Assert.Equal(2, page.Entries.Length);
-        Assert.Equal(new BreadcrumbItem("All folders", null, true), Assert.Single(page.Breadcrumbs.Items));
-        Assert.Contains(page.Entries, e => e.Id == "extra");
+        Assert.IsNull(page.Folder); Assert.AreEqual(2, page.Entries.Length);
+        Assert.AreEqual(new BreadcrumbItem("All folders", null, true), Assert.ContainsSingle(page.Breadcrumbs.Items));
+        Assert.Contains(e => e.Id == "extra", page.Entries);
     }
 
-    [Fact]
+    [TestMethod]
     public void EmptyCatalogHasNoAutomaticFolderAndIdentifiesTheRoot()
     {
         using var h = new Harness(); var page = Model(h);
-        Assert.IsType<PageResult>(page.Populate([]));
-        Assert.Empty(page.Entries); Assert.Null(page.Folder);
-        Assert.Equal(new BreadcrumbItem("All folders", null, true), Assert.Single(page.Breadcrumbs.Items));
+        Assert.IsExactInstanceOfType<PageResult>(page.Populate([]));
+        Assert.IsEmpty(page.Entries); Assert.IsNull(page.Folder);
+        Assert.AreEqual(new BreadcrumbItem("All folders", null, true), Assert.ContainsSingle(page.Breadcrumbs.Items));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void ExplicitRootNeverReentersTheAutomaticFolder(bool emptyFolder)
     {
         using var h = new Harness(); var page = Model(h, root: !emptyFolder, emptyFolder: emptyFolder);
         page.Populate(Tree);
-        Assert.Null(page.Folder); Assert.Equal("root", Assert.Single(page.Entries).Id);
-        Assert.Equal(new BreadcrumbItem("All folders", null, true), Assert.Single(page.Breadcrumbs.Items));
+        Assert.IsNull(page.Folder); Assert.AreEqual("root", Assert.ContainsSingle(page.Entries).Id);
+        Assert.AreEqual(new BreadcrumbItem("All folders", null, true), Assert.ContainsSingle(page.Breadcrumbs.Items));
     }
 
-    [Theory]
-    [InlineData("reports", "root,reports")]
-    [InlineData("nested", "root,reports,nested")]
+    [TestMethod]
+    [DataRow("reports", "root,reports")]
+    [DataRow("nested", "root,reports,nested")]
     public void ExplicitFolderHasAnOrderedNonRepeatingParentChain(string folder, string chain)
     {
         using var h = new Harness(); var page = Model(h, folder);
         page.Populate(Tree);
-        Assert.Equal(folder, page.Folder);
-        Assert.Equal(chain.Split(','), page.Breadcrumbs.Items.Select(e => e.FolderId));
-        Assert.Equal(page.Breadcrumbs.Items.Length, page.Breadcrumbs.Items.Select(e => e.FolderId).Distinct().Count());
-        Assert.True(page.Breadcrumbs.Items.Last().IsCurrent);
-        Assert.All(page.Entries, e => Assert.Equal(folder, e.ParentId));
+        Assert.AreEqual(folder, page.Folder);
+        Assert.AreSequenceEqual(chain.Split(','), page.Breadcrumbs.Items.Select(e => e.FolderId));
+        Assert.AreEqual(page.Breadcrumbs.Items.Length, page.Breadcrumbs.Items.Select(e => e.FolderId).Distinct().Count());
+        Assert.IsTrue(page.Breadcrumbs.Items.Last().IsCurrent);
+        foreach (var e in page.Entries)
+        {
+            Assert.AreEqual(folder, e.ParentId);
+        }
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("reports")]
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("reports")]
     public void SearchAlwaysIncludesReportsAcrossFolders(string? folder)
     {
         using var h = new Harness(); var page = Model(h, folder, "match");
         page.Populate(Tree);
-        Assert.Equal(new[] { "Deep match", "Outside match" }, page.Entries.Select(e => e.Name));
+        Assert.AreSequenceEqual(new[] { "Deep match", "Outside match" }, page.Entries.Select(e => e.Name));
         var cleared = Model(h, query: ""); cleared.Populate(Tree);
-        Assert.Equal("root", cleared.Folder);
+        Assert.AreEqual("root", cleared.Folder);
     }
 
-    [Fact]
+    [TestMethod]
     public void FoldersSortBeforeAlphabetizedReportsAndUnknownIdsAreRejected()
     {
         using var h = new Harness(); var page = Model(h, "reports");
         page.Populate(Tree.Reverse().ToArray());
-        Assert.Equal(new[] { "Nested", "Alpha", "Zulu" }, page.Entries.Select(e => e.Name));
-        Assert.IsType<NotFoundResult>(Model(h, "unknown").Populate(Tree));
-        Assert.IsType<NotFoundResult>(Model(h, "a").Populate(Tree));
+        Assert.AreSequenceEqual(new[] { "Nested", "Alpha", "Zulu" }, page.Entries.Select(e => e.Name));
+        Assert.IsExactInstanceOfType<NotFoundResult>(Model(h, "unknown").Populate(Tree));
+        Assert.IsExactInstanceOfType<NotFoundResult>(Model(h, "a").Populate(Tree));
     }
 
-    [Theory]
-    [InlineData(null, false)]
-    [InlineData("nested", false)]
-    [InlineData("root", false)]
-    [InlineData(null, true)]
+    [TestMethod]
+    [DataRow(null, false)]
+    [DataRow("nested", false)]
+    [DataRow("root", false)]
+    [DataRow(null, true)]
     public void TildeFolderPriorityIsConsistentInAutomaticNestedAndExplicitRootViews(string? folder, bool root)
     {
         using var h = new Harness(); var page = Model(h, folder, root: root);
@@ -127,26 +131,29 @@ public sealed class CatalogNavigationTests
             new("space", parent, " ~Not tilde priority", "Folder")
         ];
         page.Populate([.. Tree, .. choices]);
-        Assert.Equal(new[] { "~Archives", "~Tech Services", " ~Not tilde priority", "Administration", "circulation" },
+        Assert.AreSequenceEqual(new[] { "~Archives", "~Tech Services", " ~Not tilde priority", "Administration", "circulation" },
             page.Entries.Where(e => choices.Any(c => c.Id == e.Id) && e.Type == "Folder").Select(e => e.Name));
-        Assert.Equal(new[] { "~Report", "Alpha report", "Beta linked", "Zulu report" }.Order(StringComparer.OrdinalIgnoreCase),
+        Assert.AreSequenceEqual(new[] { "~Report", "Alpha report", "Beta linked", "Zulu report" }.Order(StringComparer.OrdinalIgnoreCase),
             page.Entries.Where(e => choices.Any(c => c.Id == e.Id) && e.Type != "Folder").Select(e => e.Name));
-        Assert.All(page.Entries.SkipWhile(e => e.Type == "Folder"), e => Assert.NotEqual("Folder", e.Type));
-        Assert.Empty(h.Mock.Calls);
+        foreach (var e in page.Entries.SkipWhile(e => e.Type == "Folder"))
+        {
+            Assert.AreNotEqual("Folder", e.Type);
+        }
+        Assert.IsEmpty(h.Mock.Calls);
     }
 
-    [Fact]
+    [TestMethod]
     public void GlobalSearchRemainsAlphabeticalAcrossEveryFolderIncludingTildeReports()
     {
         using var h = new Harness(); var page = Model(h, "reports", "match");
         page.Populate([.. Tree, new("tilde", "shortcuts", "~Match", "Report"), new("aMatch", "nested", "a match", "LinkedReport"),
             new("notReport", "root", "~Matching folder", "Folder")]);
-        Assert.Equal(new[] { "Deep match", "Outside match", "~Match", "a match" }.Order(StringComparer.OrdinalIgnoreCase), page.Entries.Select(e => e.Name));
+        Assert.AreSequenceEqual(new[] { "Deep match", "Outside match", "~Match", "a match" }.Order(StringComparer.OrdinalIgnoreCase), page.Entries.Select(e => e.Name));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task RenderedSortingAndFolderReturnUseTheSameAuthorizedCachedSnapshot(bool multipleRoots)
     {
         var settings = multipleRoots ? new Dictionary<string, string?> { ["Portal:AllowedRoots:1"] = "/Other" } : null;
@@ -167,35 +174,35 @@ public sealed class CatalogNavigationTests
             await user.Http.GetStringAsync(origin);
             // Also works without a Referer or any history in the request.
             var report = parser.ParseDocument(await user.Http.GetStringAsync(entry.ReportUrl + "?path=/inaccessible/forged"));
-            Assert.Null(report.QuerySelector(".back"));
-            Assert.Equal("/?folder=" + entry.ParentId, report.QuerySelectorAll(".breadcrumbs .breadcrumb-folder a").Last().GetAttribute("href"));
-            Assert.Equal("/", report.QuerySelector(".brand")!.GetAttribute("href"));
+            Assert.IsNull(report.QuerySelector(".back"));
+            Assert.AreEqual("/?folder=" + entry.ParentId, report.QuerySelectorAll(".breadcrumbs .breadcrumb-folder a").Last().GetAttribute("href"));
+            Assert.AreEqual("/", report.QuerySelector(".brand")!.GetAttribute("href"));
             Assert.Contains("report-main", report.QuerySelector("main")!.ClassList);
-            Assert.NotNull(report.QuerySelector(".workspace-feedback #status"));
-            Assert.Null(report.QuerySelector("#status.notice"));
+            Assert.IsNotNull(report.QuerySelector(".workspace-feedback #status"));
+            Assert.IsNull(report.QuerySelector("#status.notice"));
         }
         if (!multipleRoots)
         {
             var sorting = parser.ParseDocument(await user.Http.GetStringAsync("/?folder=" + catalog.Single(e => e.Name == "Sorting fixture").Id));
-            Assert.Equal(new[] { "~Archives", "~Tech Services", "Administration", "Circulation", "Alpha sample", "Linked sample", "~Report sample" }.Take(4),
+            Assert.AreSequenceEqual(new[] { "~Archives", "~Tech Services", "Administration", "Circulation", "Alpha sample", "Linked sample", "~Report sample" }.Take(4),
                 sorting.QuerySelectorAll(".catalog-name").Take(4).Select(e => e.TextContent));
-            Assert.DoesNotContain(catalog, e => e.Name.Contains("Hidden", StringComparison.Ordinal) || e.Name is "Internal" or "Custom_Restored");
+            Assert.DoesNotContain(e => e.Name.Contains("Hidden", StringComparison.Ordinal) || e.Name is "Internal" or "Custom_Restored", catalog);
         }
-        Assert.Equal(before, factory.Mock.Calls.Values.Sum());
+        Assert.AreEqual(before, factory.Mock.Calls.Values.Sum());
     }
 
-    [Fact]
+    [TestMethod]
     public void MissingContainingFolderUsesExplicitRootWithoutInventingAnId()
     {
         var root = ReportModel.ContainingFolderRoute(null);
-        Assert.Equal("true", root["root"]);
-        Assert.False(root.ContainsKey("folder"));
+        Assert.AreEqual("true", root["root"]);
+        Assert.IsFalse(root.ContainsKey("folder"));
         var folder = ReportModel.ContainingFolderRoute("opaque-parent");
-        Assert.Equal("opaque-parent", folder["folder"]);
-        Assert.False(folder.ContainsKey("root"));
+        Assert.AreEqual("opaque-parent", folder["folder"]);
+        Assert.IsFalse(folder.ContainsKey("root"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task HiddenExcludedAndUnknownAncestorsNeverProduceReportReturnLinks()
     {
         using var h = new Harness();
@@ -203,12 +210,12 @@ public sealed class CatalogNavigationTests
             new("/Training/Reports/~Hidden", "Folder", Hidden: true), new("/Training/Reports/~Hidden/Secret"),
             new("/Training/Internal", "Folder"), new("/Training/Internal/Blocked"), new("/Training/Missing/Unknown")];
         var entries = await h.Catalog.BrowseAsync(default);
-        Assert.DoesNotContain(entries, e => e.Name is "Secret" or "Blocked" or "Unknown" or "~Hidden" or "Internal");
+        Assert.DoesNotContain(e => e.Name is "Secret" or "Blocked" or "Unknown" or "~Hidden" or "Internal", entries);
         var report = await h.Report("Visible");
-        Assert.Equal(entries.Single(e => e.Name == "Reports").Id, report.ParentId);
+        Assert.AreEqual(entries.Single(e => e.Name == "Reports").Id, report.ParentId);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RenderedNavigationUsesFilteredCatalogAndExplicitRootLinks()
     {
         await using var factory = new PortalFactory(); using var user = await factory.Login();
@@ -216,26 +223,26 @@ public sealed class CatalogNavigationTests
         var before = factory.Mock.Calls.Values.Sum();
         var parser = new HtmlParser();
         var page = parser.ParseDocument(await user.Http.GetStringAsync("/"));
-        Assert.Equal("Training", page.QuerySelector("[aria-current=page]")!.TextContent);
-        Assert.Equal(2, page.QuerySelectorAll(".catalog-row").Length);
-        Assert.Null(page.QuerySelector(".intro"));
-        Assert.Null(page.QuerySelector(".breadcrumbs a"));
-        Assert.NotNull(page.QuerySelector("header.workspace-header .breadcrumbs"));
-        Assert.Null(page.QuerySelector("main nav"));
+        Assert.AreEqual("Training", page.QuerySelector("[aria-current=page]")!.TextContent);
+        Assert.AreEqual(2, page.QuerySelectorAll(".catalog-row").Length);
+        Assert.IsNull(page.QuerySelector(".intro"));
+        Assert.IsNull(page.QuerySelector(".breadcrumbs a"));
+        Assert.IsNotNull(page.QuerySelector("header.workspace-header .breadcrumbs"));
+        Assert.IsNull(page.QuerySelector("main nav"));
         var root = parser.ParseDocument(await user.Http.GetStringAsync("/?root=true"));
-        Assert.Equal("All folders", root.QuerySelector("[aria-current=page]")!.TextContent);
-        Assert.Equal("Training", Assert.Single(root.QuerySelectorAll(".catalog-name")).TextContent);
+        Assert.AreEqual("All folders", root.QuerySelector("[aria-current=page]")!.TextContent);
+        Assert.AreEqual("Training", Assert.ContainsSingle(root.QuerySelectorAll(".catalog-name")).TextContent);
         var id = catalog.Single(e => e.Name == "Reports").Id;
         var folder = parser.ParseDocument(await user.Http.GetStringAsync("/?folder=" + id));
-        Assert.Equal("Reports", folder.QuerySelector("[aria-current=page]")!.TextContent);
+        Assert.AreEqual("Reports", folder.QuerySelector("[aria-current=page]")!.TextContent);
         foreach (var query in new[] { "Hidden", "System", "Old" })
         {
             var search = parser.ParseDocument(await user.Http.GetStringAsync("/?q=" + query));
-            Assert.DoesNotContain(search.QuerySelectorAll(".catalog-name"), e => e.TextContent == query);
+            Assert.DoesNotContain(e => e.TextContent == query, search.QuerySelectorAll(".catalog-name"));
         }
         var global = parser.ParseDocument(await user.Http.GetStringAsync("/?folder=" + id + "&q=Holds%20Link"));
         Assert.Contains("Holds Link", global.QuerySelector(".catalog-list")!.TextContent);
-        Assert.Equal(before, factory.Mock.Calls.Values.Sum());
-        Assert.Equal(HttpStatusCode.NotFound, (await user.Http.GetAsync("/?folder=unknown")).StatusCode);
+        Assert.AreEqual(before, factory.Mock.Calls.Values.Sum());
+        Assert.AreEqual(HttpStatusCode.NotFound, (await user.Http.GetAsync("/?folder=unknown")).StatusCode);
     }
 }

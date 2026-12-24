@@ -1,13 +1,13 @@
 using System.Diagnostics;
 using System.Text.Json;
 using SsrsPortal.Services;
-using Xunit.Abstractions;
 
 namespace SsrsPortal.Tests;
 
-public sealed class CatalogMonitorMeasurementTests(ITestOutputHelper output)
+[TestClass]
+public sealed class CatalogMonitorMeasurementTests(TestContext output)
 {
-    [Fact]
+    [TestMethod]
     public async Task RecordActualSyntheticProviderAndSoapActivityAtFourThousandCatalogItems()
     {
         using var h = new MonitorHarness();
@@ -25,8 +25,8 @@ public sealed class CatalogMonitorMeasurementTests(ITestOutputHelper output)
             h.Source(reports[i], shared[i % shared.Length], "shared source reference");
         }
         h.UpdateSnapshot();
-        Assert.Equal(4000, h.Provider.Snapshot.Catalog.Count);
-        Assert.Equal(3997, h.Provider.Snapshot.DataSources.Count);
+        Assert.AreEqual(4000, h.Provider.Snapshot.Catalog.Count);
+        Assert.AreEqual(3997, h.Provider.Snapshot.DataSources.Count);
         var measurements = new List<object>();
 
         async Task<Dictionary<string, int>> Stage(string scenario, Func<Task> action)
@@ -57,63 +57,63 @@ public sealed class CatalogMonitorMeasurementTests(ITestOutputHelper output)
 
         var startup = await Stage("initial application startup: baseline and cold browse", async () =>
         {
-            Assert.Equal(CatalogPollOutcome.Baseline, await h.Monitor.PollAsync(default));
-            Assert.Equal(2200, (await h.Portal.Catalog.BrowseAsync(default)).Count(e => e.Type == "Report"));
+            Assert.AreEqual(CatalogPollOutcome.Baseline, await h.Monitor.PollAsync(default));
+            Assert.AreEqual(2200, (await h.Portal.Catalog.BrowseAsync(default)).Count(e => e.Type == "Report"));
         });
-        Assert.Equal(1, startup["ListChildren"]);
-        Assert.Equal(1, startup["GetProperties"]);
+        Assert.AreEqual(1, startup["ListChildren"]);
+        Assert.AreEqual(1, startup["GetProperties"]);
         var unchanged = await Stage("ten unchanged SQL snapshots", async () =>
         {
             for (var i = 0; i < 10; i++)
             {
                 h.Portal.Clock.Advance(TimeSpan.FromSeconds(30));
-                Assert.Equal(CatalogPollOutcome.Unchanged, await h.Monitor.PollAsync(default));
+                Assert.AreEqual(CatalogPollOutcome.Unchanged, await h.Monitor.PollAsync(default));
                 await h.Portal.Catalog.BrowseAsync(default);
             }
         });
-        Assert.Empty(unchanged);
+        Assert.IsEmpty(unchanged);
         var report = await Stage("one changed report", async () =>
         {
             h.ModifyCatalog(reports[0], i => i with { ModifiedDate = "2026-10-10T01:00:00Z" });
             h.UpdateSnapshot();
-            Assert.Equal(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
+            Assert.AreEqual(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
         });
-        Assert.Equal(1, report["ListChildren"]);
+        Assert.AreEqual(1, report["ListChildren"]);
         var source = await Stage("one changed shared data source", async () =>
         {
             h.Source(shared[1], null, "changed shared-source credential fingerprint");
             h.UpdateSnapshot();
-            Assert.Equal(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
-            Assert.Contains(await h.Portal.Catalog.BrowseAsync(default), e => e.Name == "Report 0001");
+            Assert.AreEqual(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
+            Assert.Contains(e => e.Name == "Report 0001", await h.Portal.Catalog.BrowseAsync(default));
         });
-        Assert.Equal(1, source["ListChildren"]);
-        Assert.False(source.ContainsKey("GetItemDefinition"));
+        Assert.AreEqual(1, source["ListChildren"]);
+        Assert.IsFalse(source.ContainsKey("GetItemDefinition"));
         var deletion = await Stage("one report deletion", async () =>
         {
             h.Delete(reports[2]);
             h.UpdateSnapshot();
-            Assert.Equal(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
+            Assert.AreEqual(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
         });
-        Assert.Equal(1, deletion["ListChildren"]);
-        Assert.False(deletion.ContainsKey("GetItemDefinition"));
+        Assert.AreEqual(1, deletion["ListChildren"]);
+        Assert.IsFalse(deletion.ContainsKey("GetItemDefinition"));
         var failure = await Stage("SQL snapshot failure", async () =>
         {
             h.Provider.BeforeRead = _ => throw new TimeoutException("synthetic unavailable database");
-            Assert.Equal(CatalogPollOutcome.Failed, await h.Monitor.PollAsync(default));
+            Assert.AreEqual(CatalogPollOutcome.Failed, await h.Monitor.PollAsync(default));
         });
-        Assert.Empty(failure);
+        Assert.IsEmpty(failure);
         var recovery = await Stage("SQL recovery with missed report modification", async () =>
         {
             h.ModifyCatalog(reports[3], i => i with { ModifiedDate = "2026-10-10T02:00:00Z" });
             h.UpdateSnapshot();
             h.Provider.BeforeRead = null;
-            Assert.Equal(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
+            Assert.AreEqual(CatalogPollOutcome.Refreshed, await h.Monitor.PollAsync(default));
         });
-        Assert.Equal(1, recovery["ListChildren"]);
-        Assert.Equal(0, h.Provider.Active);
-        Assert.Equal(1, h.Provider.Peak);
-        Assert.Equal(0, h.Portal.Mock.ActiveCalls);
-        Assert.Equal(1, h.Portal.Mock.MaxActiveCalls);
+        Assert.AreEqual(1, recovery["ListChildren"]);
+        Assert.AreEqual(0, h.Provider.Active);
+        Assert.AreEqual(1, h.Provider.Peak);
+        Assert.AreEqual(0, h.Portal.Mock.ActiveCalls);
+        Assert.AreEqual(1, h.Portal.Mock.MaxActiveCalls);
         CatalogCacheTests.MetadataOnly(h.Portal);
         var json = JsonSerializer.Serialize(new
         {

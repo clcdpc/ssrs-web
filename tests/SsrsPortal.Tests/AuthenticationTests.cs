@@ -18,6 +18,7 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class AuthenticationTests
 {
     internal const string Tenant = "00000000-0000-0000-0000-000000000001";
@@ -38,71 +39,71 @@ public sealed class AuthenticationTests
         new Claim[] { new("tid", tenant), new("oid", Subject), new("iss", StaffAuthorization.Issuer(tenant)), new("aud", Client), new("roles", "ReportViewer") }
             .Concat(additional), CookieAuthenticationDefaults.AuthenticationScheme, "name", "roles"));
 
-    [Theory]
-    [InlineData("valid", true)]
-    [InlineData("second-tenant", true)]
-    [InlineData("unknown-tenant", false)]
-    [InlineData("no-role", false)]
-    [InlineData("group-only", false)]
-    [InlineData("wrong-role-case", false)]
-    [InlineData("overage-no-role", false)]
-    [InlineData("overage-role", true)]
-    [InlineData("missing-tid", false)]
-    [InlineData("malformed-tid", false)]
-    [InlineData("empty-tid", false)]
-    [InlineData("missing-oid", false)]
-    [InlineData("malformed-oid", false)]
-    [InlineData("empty-oid", false)]
-    [InlineData("missing-sub", false)]
-    [InlineData("issuer-tenant-mismatch", false)]
-    [InlineData("untrusted-issuer", false)]
-    [InlineData("consumer", false)]
-    [InlineData("wrong-audience", false)]
-    [InlineData("wrong-signature", false)]
-    [InlineData("wrong-key-issuer", false)]
-    [InlineData("wrong-algorithm", false)]
-    [InlineData("unsigned", false)]
-    [InlineData("expired", false)]
-    [InlineData("wrong-nonce", false)]
+    [TestMethod]
+    [DataRow("valid", true)]
+    [DataRow("second-tenant", true)]
+    [DataRow("unknown-tenant", false)]
+    [DataRow("no-role", false)]
+    [DataRow("group-only", false)]
+    [DataRow("wrong-role-case", false)]
+    [DataRow("overage-no-role", false)]
+    [DataRow("overage-role", true)]
+    [DataRow("missing-tid", false)]
+    [DataRow("malformed-tid", false)]
+    [DataRow("empty-tid", false)]
+    [DataRow("missing-oid", false)]
+    [DataRow("malformed-oid", false)]
+    [DataRow("empty-oid", false)]
+    [DataRow("missing-sub", false)]
+    [DataRow("issuer-tenant-mismatch", false)]
+    [DataRow("untrusted-issuer", false)]
+    [DataRow("consumer", false)]
+    [DataRow("wrong-audience", false)]
+    [DataRow("wrong-signature", false)]
+    [DataRow("wrong-key-issuer", false)]
+    [DataRow("wrong-algorithm", false)]
+    [DataRow("unsigned", false)]
+    [DataRow("expired", false)]
+    [DataRow("wrong-nonce", false)]
     public async Task RealOidcCodeCallbackEnforcesTokenTenantRoleAndSigningAuthority(string scenario, bool accepted)
     {
         using var identityProvider = new SyntheticOidc(scenario);
         await using var f = new PortalFactory(RealAuthSettings(), configureServices: identityProvider.Configure);
         using var browser = f.Browser();
         var options = f.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(OpenIdConnectDefaults.AuthenticationScheme);
-        Assert.Equal(StaffAuthorization.Authority, options.Authority);
-        Assert.True(options.RequireHttpsMetadata); Assert.True(options.UsePkce);
-        Assert.Equal("code", options.ResponseType); Assert.False(options.SaveTokens); Assert.False(options.MapInboundClaims);
-        Assert.True(options.ProtocolValidator.RequireNonce);
-        Assert.True(options.TokenValidationParameters.ValidateIssuer);
-        Assert.True(options.TokenValidationParameters.ValidateIssuerSigningKey);
-        Assert.True(options.TokenValidationParameters.ValidateAudience);
+        Assert.AreEqual(StaffAuthorization.Authority, options.Authority);
+        Assert.IsTrue(options.RequireHttpsMetadata); Assert.IsTrue(options.UsePkce);
+        Assert.AreEqual("code", options.ResponseType); Assert.IsFalse(options.SaveTokens); Assert.IsFalse(options.MapInboundClaims);
+        Assert.IsTrue(options.ProtocolValidator.RequireNonce);
+        Assert.IsTrue(options.TokenValidationParameters.ValidateIssuer);
+        Assert.IsTrue(options.TokenValidationParameters.ValidateIssuerSigningKey);
+        Assert.IsTrue(options.TokenValidationParameters.ValidateAudience);
 
         var challenge = await browser.GetAsync("/signin");
-        Assert.Equal(HttpStatusCode.Found, challenge.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Found, challenge.StatusCode);
         var location = challenge.Headers.Location!;
-        Assert.Equal("login.microsoftonline.com", location.Host);
+        Assert.AreEqual("login.microsoftonline.com", location.Host);
         Assert.StartsWith("/organizations/", location.AbsolutePath);
         var query = QueryHelpers.ParseQuery(location.Query);
-        Assert.Equal("S256", query["code_challenge_method"].ToString());
+        Assert.AreEqual("S256", query["code_challenge_method"].ToString());
         identityProvider.Nonce = query["nonce"].ToString();
         var callback = await browser.PostAsync("/signin-oidc", new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["code"] = "synthetic-authorization-code", ["state"] = query["state"].ToString()
         }));
-        Assert.Equal(HttpStatusCode.Found, callback.StatusCode);
-        Assert.Equal(accepted ? "/" : "/Denied", callback.Headers.Location!.OriginalString);
-        Assert.Equal(1, identityProvider.TokenRequests);
-        Assert.True(identityProvider.SawPkceVerifier);
-        Assert.Equal(accepted ? HttpStatusCode.OK : HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/csrf")).StatusCode);
-        Assert.Equal(accepted, callback.Headers.TryGetValues("Set-Cookie", out var cookies) && cookies.Any(c => c.StartsWith("__Host-Portal=", StringComparison.Ordinal)));
-        Assert.Equal(HttpStatusCode.NotFound, (await browser.GetAsync("/TestLogin")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Found, callback.StatusCode);
+        Assert.AreEqual(accepted ? "/" : "/Denied", callback.Headers.Location!.OriginalString);
+        Assert.AreEqual(1, identityProvider.TokenRequests);
+        Assert.IsTrue(identityProvider.SawPkceVerifier);
+        Assert.AreEqual(accepted ? HttpStatusCode.OK : HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/csrf")).StatusCode);
+        Assert.AreEqual(accepted, callback.Headers.TryGetValues("Set-Cookie", out var cookies) && cookies.Any(c => c.StartsWith("__Host-Portal=", StringComparison.Ordinal)));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await browser.GetAsync("/TestLogin")).StatusCode);
     }
 
-    [Theory]
-    [InlineData("missing-state")]
-    [InlineData("tampered-state")]
-    [InlineData("missing-correlation")]
+    [TestMethod]
+    [DataRow("missing-state")]
+    [DataRow("tampered-state")]
+    [DataRow("missing-correlation")]
     public async Task OidcStateAndCorrelationCannotBeSkipped(string scenario)
     {
         using var provider = new SyntheticOidc("valid");
@@ -117,20 +118,20 @@ public sealed class AuthenticationTests
             ["code"] = "synthetic-authorization-code",
             ["state"] = scenario switch { "missing-state" => "", "tampered-state" => "invalid", _ => query["state"].ToString() }
         }));
-        Assert.Equal("/Denied", callback.Headers.Location!.OriginalString);
-        Assert.Equal(0, provider.TokenRequests);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/csrf")).StatusCode);
+        Assert.AreEqual("/Denied", callback.Headers.Location!.OriginalString);
+        Assert.AreEqual(0, provider.TokenRequests);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/csrf")).StatusCode);
     }
 
-    [Theory]
-    [InlineData("no-role")]
-    [InlineData("group-only")]
-    [InlineData("unknown-tenant")]
-    [InlineData("duplicate-tid")]
-    [InlineData("duplicate-oid")]
-    [InlineData("malformed-oid")]
-    [InlineData("issuer-mismatch")]
-    [InlineData("audience-mismatch")]
+    [TestMethod]
+    [DataRow("no-role")]
+    [DataRow("group-only")]
+    [DataRow("unknown-tenant")]
+    [DataRow("duplicate-tid")]
+    [DataRow("duplicate-oid")]
+    [DataRow("malformed-oid")]
+    [DataRow("issuer-mismatch")]
+    [DataRow("audience-mismatch")]
     public async Task ProtectedCookiesAreReauthorizedOnEveryRequest(string scenario)
     {
         await using var f = new PortalFactory(); using var browser = f.Browser();
@@ -155,82 +156,82 @@ public sealed class AuthenticationTests
         var protectedTicket = cookie.TicketDataFormat.Protect(new AuthenticationTicket(principal, new AuthenticationProperties(), CookieAuthenticationDefaults.AuthenticationScheme));
         browser.DefaultRequestHeaders.Add("Cookie", "__Host-Portal=" + protectedTicket);
         var denied = await browser.GetAsync("/api/catalog");
-        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
-        Assert.Contains(denied.Headers.GetValues("Set-Cookie"), c => c.StartsWith("__Host-Portal=;", StringComparison.Ordinal));
-        Assert.Empty(f.Mock.Observations);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, denied.StatusCode);
+        Assert.Contains(c => c.StartsWith("__Host-Portal=;", StringComparison.Ordinal), denied.Headers.GetValues("Set-Cookie"));
+        Assert.IsEmpty(f.Mock.Observations);
     }
 
-    [Theory]
-    [InlineData("abcdef01-2345-6789-abcd-ef0123456789", true)]
-    [InlineData("00000000-0000-0000-0000-000000000000", false)]
-    [InlineData("9188040d-6c67-4c5b-b112-36a304b66dad", false)]
+    [TestMethod]
+    [DataRow("abcdef01-2345-6789-abcd-ef0123456789", true)]
+    [DataRow("00000000-0000-0000-0000-000000000000", false)]
+    [DataRow("9188040d-6c67-4c5b-b112-36a304b66dad", false)]
     public void StaffAndStoredOwnersRequireTheSameOrganizationalGuid(string tenant, bool approved)
     {
         var options = new EntraOptions { ClientId = Client, AllowedTenantIds = [tenant.ToUpperInvariant()] };
-        Assert.Equal(approved, StaffAuthorization.Approved(Principal(tenant), options));
-        Assert.Equal(approved, options.AllowsTenant(Guid.Parse(tenant)));
+        Assert.AreEqual(approved, StaffAuthorization.Approved(Principal(tenant), options));
+        Assert.AreEqual(approved, options.AllowsTenant(Guid.Parse(tenant)));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RemovingAnAllowedTenantRejectsExistingCookieAndCancelsItsExecutions()
     {
         await using var f = new PortalFactory(); using var user = await f.Login();
         await user.Run();
-        Assert.Equal(1, f.Services.GetRequiredService<SessionStore>().Snapshot().Count);
+        Assert.AreEqual(1, f.Services.GetRequiredService<SessionStore>().Snapshot().Count);
         f.Services.GetRequiredService<EntraOptions>().AllowedTenantIds = [SecondTenant];
-        Assert.Equal(HttpStatusCode.Unauthorized, (await user.Http.GetAsync("/api/catalog")).StatusCode);
-        Assert.Equal(0, f.Services.GetRequiredService<SessionStore>().Snapshot().Count);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await user.Http.GetAsync("/api/catalog")).StatusCode);
+        Assert.AreEqual(0, f.Services.GetRequiredService<SessionStore>().Snapshot().Count);
         // The synthetic fixture does not impersonate whichever tenant is currently allowed.
         using var rejected = await f.Login();
-        Assert.Equal(HttpStatusCode.Unauthorized, (await rejected.Http.GetAsync("/api/catalog")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await rejected.Http.GetAsync("/api/catalog")).StatusCode);
     }
 
-    [Theory]
-    [InlineData("staff-other-tenant")]
-    [InlineData("role-overage")]
+    [TestMethod]
+    [DataRow("staff-other-tenant")]
+    [DataRow("role-overage")]
     public async Task RoleAuthorizedProfilesShareTheSameCatalog(string profile)
     {
         await using var f = new PortalFactory(); using var first = await f.Login(); using var second = await f.Login(profile);
         var a = await first.Http.GetFromJsonAsync<SsrsPortal.Core.CatalogEntry[]>("/api/catalog");
         var b = await second.Http.GetFromJsonAsync<SsrsPortal.Core.CatalogEntry[]>("/api/catalog");
-        Assert.Equal(a, b);
+        Assert.AreSequenceEqual(a, b);
         if (profile == "staff-other-tenant")
         {
-            Assert.NotEqual(StaffAuthorization.Owner(Principal()), StaffAuthorization.Owner(Principal(SecondTenant)));
+            Assert.AreNotEqual(StaffAuthorization.Owner(Principal()), StaffAuthorization.Owner(Principal(SecondTenant)));
             var execution = await first.Run();
             foreach (var route in new[] { "info", "viewer", "streams/x", "exports/pdf" })
             {
-                Assert.Equal(HttpStatusCode.NotFound, (await second.Http.GetAsync("/api/executions/" + execution.Token + "/" + route)).StatusCode);
+                Assert.AreEqual(HttpStatusCode.NotFound, (await second.Http.GetAsync("/api/executions/" + execution.Token + "/" + route)).StatusCode);
             }
-            Assert.Equal(HttpStatusCode.NotFound, (await second.Post("/api/executions/" + execution.Token + "/page/2", new { })).StatusCode);
-            Assert.Equal(HttpStatusCode.NotFound, (await second.Post("/api/executions/" + execution.Token + "/cancel", new { })).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await first.Http.GetAsync("/api/executions/" + execution.Token + "/viewer")).StatusCode);
+            Assert.AreEqual(HttpStatusCode.NotFound, (await second.Post("/api/executions/" + execution.Token + "/page/2", new { })).StatusCode);
+            Assert.AreEqual(HttpStatusCode.NotFound, (await second.Post("/api/executions/" + execution.Token + "/cancel", new { })).StatusCode);
+            Assert.AreEqual(HttpStatusCode.OK, (await first.Http.GetAsync("/api/executions/" + execution.Token + "/viewer")).StatusCode);
         }
     }
 
-    [Theory]
-    [InlineData("Portal:ApprovedReports", "[]")]
-    [InlineData("Portal:ApprovedReports", "[\"/Training/A\"]")]
-    [InlineData("Entra:TenantId", "\"00000000-0000-0000-0000-000000000001\"")]
-    [InlineData("Entra:GroupId", "\"00000000-0000-0000-0000-000000000002\"")]
+    [TestMethod]
+    [DataRow("Portal:ApprovedReports", "[]")]
+    [DataRow("Portal:ApprovedReports", "[\"/Training/A\"]")]
+    [DataRow("Entra:TenantId", "\"00000000-0000-0000-0000-000000000001\"")]
+    [DataRow("Entra:GroupId", "\"00000000-0000-0000-0000-000000000002\"")]
     public void LegacyKeysIncludingEmptyArraysCannotSilentlyActivateTheNewModel(string key, string value)
     {
         var parts = key.Split(':');
         using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"" + parts[0] + "\":{\"" + parts[1] + "\":" + value + "}}"));
         var configuration = new ConfigurationBuilder().AddJsonStream(stream).Build();
-        Assert.Contains(key, Assert.Throws<InvalidOperationException>(() => SsrsPortal.Core.ConfigurationContract.RejectLegacy(configuration)).Message);
+        Assert.Contains(key, Assert.ThrowsExactly<InvalidOperationException>(() => SsrsPortal.Core.ConfigurationContract.RejectLegacy(configuration)).Message);
     }
 
-    [Theory]
-    [InlineData("Portal:ApprovedReports:0", "/Training/A")]
-    [InlineData("Portal:ReportAccessPolicy", "")]
-    [InlineData("Entra:AllowedTenantIds:0", "malformed")]
-    [InlineData("Entra:AllowedTenantIds:0", "00000000-0000-0000-0000-000000000000")]
-    [InlineData("Entra:AllowedTenantIds:0", "9188040d-6c67-4c5b-b112-36a304b66dad")]
+    [TestMethod]
+    [DataRow("Portal:ApprovedReports:0", "/Training/A")]
+    [DataRow("Portal:ReportAccessPolicy", "")]
+    [DataRow("Entra:AllowedTenantIds:0", "malformed")]
+    [DataRow("Entra:AllowedTenantIds:0", "00000000-0000-0000-0000-000000000000")]
+    [DataRow("Entra:AllowedTenantIds:0", "9188040d-6c67-4c5b-b112-36a304b66dad")]
     public async Task InvalidOrLegacyStartupConfigurationIsRejected(string key, string value)
     {
         await using var f = new PortalFactory(new() { [key] = value });
-        Assert.Throws<InvalidOperationException>(() => f.Browser());
+        Assert.ThrowsExactly<InvalidOperationException>(() => f.Browser());
     }
 
     private sealed class SyntheticOidc(string scenario) : HttpMessageHandler
@@ -268,10 +269,10 @@ public sealed class AuthenticationTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Assert.Equal("https://synthetic.invalid/token", request.RequestUri!.AbsoluteUri);
+            Assert.AreEqual("https://synthetic.invalid/token", request.RequestUri!.AbsoluteUri);
             var form = QueryHelpers.ParseQuery(await request.Content!.ReadAsStringAsync(ct));
-            Assert.Equal("authorization_code", form["grant_type"].ToString());
-            Assert.Equal("synthetic-authorization-code", form["code"].ToString());
+            Assert.AreEqual("authorization_code", form["grant_type"].ToString());
+            Assert.AreEqual("synthetic-authorization-code", form["code"].ToString());
             SawPkceVerifier = form["code_verifier"].ToString().Length >= 43;
             TokenRequests++;
             var tenant = scenario switch

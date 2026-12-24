@@ -11,66 +11,67 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class BrandingTests
 {
-    [Theory]
-    [InlineData("https://dev.example/ReportServer", "https://dev.example/Reports/api/v2.0/")]
-    [InlineData("https://training.example:8443/ReportServer/", "https://training.example:8443/Reports/api/v2.0/")]
-    [InlineData("https://prod.example/ReportServer", "https://prod.example/Reports/api/v2.0/")]
-    [InlineData("https://[::1]:9443/ReportServer", "https://[::1]:9443/Reports/api/v2.0/")]
+    [TestMethod]
+    [DataRow("https://dev.example/ReportServer", "https://dev.example/Reports/api/v2.0/")]
+    [DataRow("https://training.example:8443/ReportServer/", "https://training.example:8443/Reports/api/v2.0/")]
+    [DataRow("https://prod.example/ReportServer", "https://prod.example/Reports/api/v2.0/")]
+    [DataRow("https://[::1]:9443/ReportServer", "https://[::1]:9443/Reports/api/v2.0/")]
     public void OnlyConfiguredHttpsOriginAndPortAreUsed(string reportServer, string prefix)
     {
         foreach (var key in new[] { "logo", "colors" })
         {
-            Assert.Equal(prefix + "SafeGetSystemResourceContent(type='UniversalBrand',key='" + key + "')",
+            Assert.AreEqual(prefix + "SafeGetSystemResourceContent(type='UniversalBrand',key='" + key + "')",
                 SsrsBrandingService.ResourceUri(reportServer, key).AbsoluteUri);
         }
     }
 
-    [Theory]
-    [InlineData("http://host/ReportServer")]
-    [InlineData("https://host/Reports")]
-    [InlineData("https://user:secret@host/ReportServer")]
-    [InlineData("https://host/ReportServer?url=https://evil.invalid")]
-    [InlineData("https://host/ReportServer#fragment")]
-    [InlineData("https://host/ReportServer/../../Reports")]
+    [TestMethod]
+    [DataRow("http://host/ReportServer")]
+    [DataRow("https://host/Reports")]
+    [DataRow("https://user:secret@host/ReportServer")]
+    [DataRow("https://host/ReportServer?url=https://evil.invalid")]
+    [DataRow("https://host/ReportServer#fragment")]
+    [DataRow("https://host/ReportServer/../../Reports")]
     public void EndpointValidationRemainsStrict(string value) =>
-        Assert.Throws<InvalidOperationException>(() => SsrsBrandingService.ResourceUri(value, "logo"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => SsrsBrandingService.ResourceUri(value, "logo"));
 
-    [Fact]
-    public void ArbitraryResourceKeysAreRejected() => Assert.Throws<ArgumentOutOfRangeException>(() =>
+    [TestMethod]
+    public void ArbitraryResourceKeysAreRejected() => Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
         SsrsBrandingService.ResourceUri("https://host/ReportServer", "https://evil.invalid"));
 
-    [Fact]
+    [TestMethod]
     public async Task ProductionTransportRetainsServiceIdentityAndRejectsRedirectsAndCookies()
     {
         await using var factory = new PortalFactory(new()
         {
             ["Portal:UseMock"] = "false", ["Portal:TestAuth"] = "false", ["Entra:ClientSecret"] = "synthetic-only"
         });
-        var handler = Assert.IsType<HttpClientHandler>(factory.Services.GetRequiredService<HttpMessageHandler>());
-        Assert.True(handler.UseDefaultCredentials);
-        Assert.False(handler.AllowAutoRedirect);
-        Assert.False(handler.UseCookies);
-        Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
+        var handler = Assert.IsExactInstanceOfType<HttpClientHandler>(factory.Services.GetRequiredService<HttpMessageHandler>());
+        Assert.IsTrue(handler.UseDefaultCredentials);
+        Assert.IsFalse(handler.AllowAutoRedirect);
+        Assert.IsFalse(handler.UseCookies);
+        Assert.AreEqual(DecompressionMethods.None, handler.AutomaticDecompression);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RawBinaryPngAndJsonColorsPopulateCoherentSnapshotAndCache()
     {
         using var h = new BrandingHarness(SyntheticBranding.Dark);
         var first = await h.Service.RefreshAsync();
-        Assert.Equal(SyntheticBranding.WideLogo, first.Logo);
-        Assert.Equal("#183A53", first.Background); Assert.Equal("#FFFFFF", first.Foreground);
-        Assert.False(first.Degraded);
-        Assert.Equal(h.Clock.GetUtcNow() + TimeSpan.FromMinutes(10), first.RefreshAfter);
-        for (var i = 0; i < 30; i++) { Assert.Same(first, h.Service.GetSnapshot()); }
+        Assert.AreSequenceEqual(SyntheticBranding.WideLogo, first.Logo);
+        Assert.AreEqual("#183A53", first.Background); Assert.AreEqual("#FFFFFF", first.Foreground);
+        Assert.IsFalse(first.Degraded);
+        Assert.AreEqual(h.Clock.GetUtcNow() + TimeSpan.FromMinutes(10), first.RefreshAfter);
+        for (var i = 0; i < 30; i++) { Assert.AreSame(first, h.Service.GetSnapshot()); }
         await h.Service.RefreshAsync();
-        Assert.Equal(1, h.Mock.BrandingCalls["logo"]); Assert.Equal(1, h.Mock.BrandingCalls["colors"]);
+        Assert.AreEqual(1, h.Mock.BrandingCalls["logo"]); Assert.AreEqual(1, h.Mock.BrandingCalls["colors"]);
         Assert.DoesNotContain("synthetic.invalid", first.Css);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ODataBinaryEnvelopeSupportsStandardAndUrlSafeBase64()
     {
         var fixture = SyntheticBranding.Dark;
@@ -80,45 +81,57 @@ public sealed class BrandingTests
             { ["@odata.context"] = "https://internal.invalid/$metadata#Edm.Binary", ["value"] = Convert.ToBase64String(fixture.Colors!) })))
             { LogoContentType = "application/json" });
         var snapshot = await h.Service.RefreshAsync();
-        Assert.Equal(fixture.Logo, snapshot.Logo); Assert.Equal("#183A53", snapshot.Background);
+        Assert.AreSequenceEqual(fixture.Logo, snapshot.Logo); Assert.AreEqual("#183A53", snapshot.Background);
         Assert.DoesNotContain("internal.invalid", snapshot.Css);
     }
 
-    [Theory]
-    [InlineData("image/png")]
-    [InlineData("application/octet-stream")]
+    [TestMethod]
+    [DataRow("image/png")]
+    [DataRow("application/octet-stream")]
     public async Task MimeDoesNotOverrideValidatedPngBytes(string mime)
     {
         using var h = new BrandingHarness(SyntheticBranding.Light with { LogoContentType = mime });
-        Assert.NotNull((await h.Service.RefreshAsync()).Logo);
+        Assert.IsNotNull((await h.Service.RefreshAsync()).Logo);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ColdWaitersShareInitializationAndExpiredSnapshotsRemainImmediate()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var h = new BrandingHarness(SyntheticBranding.Dark with { Gate = gate.Task });
         var fallback = h.Service.GetSnapshot();
-        Assert.Null(fallback.Logo);
+        Assert.IsNull(fallback.Logo);
         await h.Service.StartAsync(default);
         var pending = Enumerable.Range(0, 60).Select(_ => h.Service.GetInitialSnapshotAsync()).ToArray();
-        Assert.All(pending, task => Assert.False(task.IsCompleted));
-        Assert.Same(fallback, h.Service.GetSnapshot());
+        foreach (var task in pending)
+        {
+            Assert.IsFalse(task.IsCompleted);
+        }
+        Assert.AreSame(fallback, h.Service.GetSnapshot());
         gate.SetResult();
         var snapshots = await Task.WhenAll(pending);
-        Assert.All(snapshots, snapshot => Assert.Same(snapshots[0], snapshot));
-        Assert.All(h.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        foreach (var snapshot in snapshots)
+        {
+            Assert.AreSame(snapshots[0], snapshot);
+        }
+        foreach (var count in h.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
         h.Clock.Advance(TimeSpan.FromMinutes(10));
         h.Mock.Branding = SyntheticBranding.Light;
-        Assert.Same(snapshots[0], await h.Service.GetInitialSnapshotAsync());
+        Assert.AreSame(snapshots[0], await h.Service.GetInitialSnapshotAsync());
         var next = await h.Service.RefreshAsync();
-        Assert.Equal("#E9DDAF", next.Background); Assert.NotEqual(snapshots[0].Version, next.Version);
-        Assert.Equal(SyntheticBranding.CompactLogo, next.Logo);
-        Assert.Same(snapshots[0], h.Service.Find(snapshots[0].Version));
-        Assert.All(h.Mock.BrandingCalls.Values, count => Assert.Equal(2, count));
+        Assert.AreEqual("#E9DDAF", next.Background); Assert.AreNotEqual(snapshots[0].Version, next.Version);
+        Assert.AreSequenceEqual(SyntheticBranding.CompactLogo, next.Logo);
+        Assert.AreSame(snapshots[0], h.Service.Find(snapshots[0].Version));
+        foreach (var count in h.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(2, count);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CancelingOneWaiterDoesNotCancelEnvironmentRefresh()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -126,28 +139,34 @@ public sealed class BrandingTests
         using var cancelled = new CancellationTokenSource();
         var pending = h.Service.GetInitialSnapshotAsync(cancelled.Token);
         cancelled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
         gate.SetResult();
-        Assert.NotNull((await h.Service.RefreshAsync()).Logo);
-        Assert.All(h.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        Assert.IsNotNull((await h.Service.RefreshAsync()).Logo);
+        foreach (var count in h.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
     }
 
-    [Theory]
-    [InlineData(401)] [InlineData(403)] [InlineData(404)] [InlineData(500)] [InlineData(302)] [InlineData(204)]
+    [TestMethod]
+    [DataRow(401)] [DataRow(403)] [DataRow(404)] [DataRow(500)] [DataRow(302)] [DataRow(204)]
     public async Task HttpFailuresOrAbsenceAreNegativeCached(int status)
     {
         using var h = new BrandingHarness(SyntheticBranding.Dark with { Status = (HttpStatusCode)status });
         var snapshot = await h.Service.RefreshAsync();
-        Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
-        Assert.Equal(h.Clock.GetUtcNow() + TimeSpan.FromMinutes(1), snapshot.RefreshAfter);
+        Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
+        Assert.AreEqual(h.Clock.GetUtcNow() + TimeSpan.FromMinutes(1), snapshot.RefreshAfter);
         await h.Service.RefreshAsync();
-        Assert.All(h.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        foreach (var count in h.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
         h.Clock.Advance(TimeSpan.FromMinutes(1));
         h.Mock.Branding = SyntheticBranding.Light;
-        Assert.NotNull((await h.Service.RefreshAsync()).Logo);
+        Assert.IsNotNull((await h.Service.RefreshAsync()).Logo);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task TemporaryFailuresRetainLastGoodResourcesButConfirmedRemovalRestoresDefault()
     {
         using var h = new BrandingHarness(SyntheticBranding.Dark);
@@ -159,44 +178,44 @@ public sealed class BrandingTests
         {
             h.Clock.Advance(TimeSpan.FromMinutes(10)); h.Mock.Branding = fixture;
             var retained = await h.Service.RefreshAsync();
-            Assert.True(retained.Degraded); Assert.Equal(first.Version, retained.Version);
-            Assert.Equal(first.Logo, retained.Logo); Assert.Equal(first.Background, retained.Background);
+            Assert.IsTrue(retained.Degraded); Assert.AreEqual(first.Version, retained.Version);
+            Assert.AreSequenceEqual(first.Logo, retained.Logo); Assert.AreEqual(first.Background, retained.Background);
         }
         h.Clock.Advance(TimeSpan.FromMinutes(1)); h.Mock.Branding = SyntheticBranding.Missing;
         var removed = await h.Service.RefreshAsync();
-        Assert.Null(removed.Logo); Assert.Null(removed.Background); Assert.False(removed.Degraded);
+        Assert.IsNull(removed.Logo); Assert.IsNull(removed.Background); Assert.IsFalse(removed.Degraded);
     }
 
-    [Theory]
-    [InlineData(true)] [InlineData(false)]
+    [TestMethod]
+    [DataRow(true)] [DataRow(false)]
     public async Task LogoAndPaletteAreIndependent(bool logo)
     {
         using var h = new BrandingHarness(new(logo ? SyntheticBranding.WideLogo : null, logo ? null : SyntheticBranding.Dark.Colors));
         var snapshot = await h.Service.RefreshAsync();
-        Assert.Equal(logo, snapshot.Logo is not null); Assert.Equal(!logo, snapshot.Background is not null);
+        Assert.AreEqual(logo, snapshot.Logo is not null); Assert.AreEqual(!logo, snapshot.Background is not null);
     }
 
-    [Theory]
-    [InlineData("<html>Error</html>", "image/png")]
-    [InlineData("<svg xmlns='http://www.w3.org/2000/svg'/>", "application/octet-stream")]
-    [InlineData("not a PNG", "image/png")]
-    [InlineData("{\"value\":\"https://evil.invalid/logo.png\"}", "application/json")]
-    [InlineData("{\"value\":\"aGVsbG8=\",\"url\":\"https://evil.invalid\"}", "application/json")]
+    [TestMethod]
+    [DataRow("<html>Error</html>", "image/png")]
+    [DataRow("<svg xmlns='http://www.w3.org/2000/svg'/>", "application/octet-stream")]
+    [DataRow("not a PNG", "image/png")]
+    [DataRow("{\"value\":\"https://evil.invalid/logo.png\"}", "application/json")]
+    [DataRow("{\"value\":\"aGVsbG8=\",\"url\":\"https://evil.invalid\"}", "application/json")]
     public async Task UntrustedLogoDataNeverReachesSnapshot(string value, string mime)
     {
         using var h = new BrandingHarness(new(Encoding.UTF8.GetBytes(value), null) { LogoContentType = mime });
-        Assert.Null((await h.Service.RefreshAsync()).Logo);
+        Assert.IsNull((await h.Service.RefreshAsync()).Logo);
     }
 
-    [Theory]
-    [InlineData("text/html")] [InlineData("image/svg+xml")] [InlineData("text/css")]
+    [TestMethod]
+    [DataRow("text/html")] [DataRow("image/svg+xml")] [DataRow("text/css")]
     public async Task UnexpectedMimeIsRejectedEvenForOtherwiseValidPayload(string mime)
     {
         using var h = new BrandingHarness(SyntheticBranding.Dark with { LogoContentType = mime, ColorsContentType = mime });
-        var snapshot = await h.Service.RefreshAsync(); Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
+        var snapshot = await h.Service.RefreshAsync(); Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task EncodedResponsesAndOversizedPngOrJsonAreRejected()
     {
         foreach (var fixture in new[]
@@ -206,22 +225,22 @@ public sealed class BrandingTests
         })
         {
             using var h = new BrandingHarness(fixture);
-            var snapshot = await h.Service.RefreshAsync(); Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
+            var snapshot = await h.Service.RefreshAsync(); Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public void PngValidationChecksCrcDimensionsContainerAndDecodedPixels()
     {
-        var valid = SyntheticBranding.WideLogo; Assert.True(PngValidation.Valid(valid));
-        Assert.True(PngValidation.Valid(SyntheticBranding.CompactLogo));
-        Assert.False(PngValidation.Valid(valid[..20])); Assert.False(PngValidation.Valid(valid.Concat(new byte[] { 0 }).ToArray()));
-        var badCrc = valid.ToArray(); badCrc[40] ^= 1; Assert.False(PngValidation.Valid(badCrc));
+        var valid = SyntheticBranding.WideLogo; Assert.IsTrue(PngValidation.Valid(valid));
+        Assert.IsTrue(PngValidation.Valid(SyntheticBranding.CompactLogo));
+        Assert.IsFalse(PngValidation.Valid(valid[..20])); Assert.IsFalse(PngValidation.Valid(valid.Concat(new byte[] { 0 }).ToArray()));
+        var badCrc = valid.ToArray(); badCrc[40] ^= 1; Assert.IsFalse(PngValidation.Valid(badCrc));
         foreach (var width in new uint[] { 0, 4097, uint.MaxValue })
         {
             var huge = valid.ToArray(); BinaryPrimitives.WriteUInt32BigEndian(huge.AsSpan(16, 4), width);
             BinaryPrimitives.WriteUInt32BigEndian(huge.AsSpan(29, 4), PngValidation.Crc(huge.AsSpan(12, 17)));
-            Assert.False(PngValidation.Valid(huge));
+            Assert.IsFalse(PngValidation.Valid(huge));
         }
         // A valid CRC cannot disguise a broken compressed IDAT stream.
         var damaged = valid.ToArray(); var offset = 8;
@@ -229,36 +248,36 @@ public sealed class BrandingTests
         var size = (int)BinaryPrimitives.ReadUInt32BigEndian(damaged.AsSpan(offset, 4));
         damaged[offset + 8] = 0;
         BinaryPrimitives.WriteUInt32BigEndian(damaged.AsSpan(offset + 8 + size, 4), PngValidation.Crc(damaged.AsSpan(offset + 4, size + 4)));
-        Assert.False(PngValidation.Valid(damaged));
+        Assert.IsFalse(PngValidation.Valid(damaged));
     }
 
-    [Theory]
-    [InlineData("#183a53", "#ffffff", "#FFFFFF")]
-    [InlineData("#e9ddaf", "#213951", "#213951")]
-    [InlineData("#808080", null, "#000000")]
-    [InlineData("#FFFFFF", "#FFFFFF", "#000000")]
-    [InlineData("#000000", "#111111", "#FFFFFF")]
-    [InlineData("#183A53", "var(--evil)", "#FFFFFF")]
+    [TestMethod]
+    [DataRow("#183a53", "#ffffff", "#FFFFFF")]
+    [DataRow("#e9ddaf", "#213951", "#213951")]
+    [DataRow("#808080", null, "#000000")]
+    [DataRow("#FFFFFF", "#FFFFFF", "#000000")]
+    [DataRow("#000000", "#111111", "#FFFFFF")]
+    [DataRow("#183A53", "var(--evil)", "#FFFFFF")]
     public void PaletteUsesSecondaryAndAccessibleForeground(string background, string? supplied, string expected)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @interface = new { secondary = background, secondaryContrast = supplied } });
         var palette = BrandingColors.Parse(bytes);
-        Assert.Equal(background.ToUpperInvariant(), palette.Item1); Assert.Equal(expected, palette.Item2);
-        Assert.True(BrandingColors.Contrast(palette.Item1!, palette.Item2!) >= 4.5);
+        Assert.AreEqual(background.ToUpperInvariant(), palette.Item1); Assert.AreEqual(expected, palette.Item2);
+        Assert.IsTrue(BrandingColors.Contrast(palette.Item1!, palette.Item2!) >= 4.5);
     }
 
-    [Theory]
-    [InlineData("[]")] [InlineData("null")] [InlineData("{\"interface\":[]}")]
-    [InlineData("{\"interface\":{\"secondary\":\"red\"}}")]
-    [InlineData("{\"interface\":{\"secondary\":\"#fff\"}}")]
-    [InlineData("{\"interface\":{\"secondary\":\"#GGGGGG\"}}")]
-    [InlineData("{\"interface\":{\"secondary\":\"#112233;background:url(https://evil.invalid)\"}}")]
-    [InlineData("{\"interface\":{\"secondary\":\"rgb(0,0,0)\"}}")]
-    [InlineData("{\"interface\":{\"secondary\":\"#112233\",\"secondary\":\"#445566\"}}")]
+    [TestMethod]
+    [DataRow("[]")] [DataRow("null")] [DataRow("{\"interface\":[]}")]
+    [DataRow("{\"interface\":{\"secondary\":\"red\"}}")]
+    [DataRow("{\"interface\":{\"secondary\":\"#fff\"}}")]
+    [DataRow("{\"interface\":{\"secondary\":\"#GGGGGG\"}}")]
+    [DataRow("{\"interface\":{\"secondary\":\"#112233;background:url(https://evil.invalid)\"}}")]
+    [DataRow("{\"interface\":{\"secondary\":\"rgb(0,0,0)\"}}")]
+    [DataRow("{\"interface\":{\"secondary\":\"#112233\",\"secondary\":\"#445566\"}}")]
     public void MalformedOrInjectedPaletteIsRejected(string json) =>
-        Assert.Throws<JsonException>(() => BrandingColors.Parse(Encoding.UTF8.GetBytes(json)));
+        Assert.ThrowsExactly<JsonException>(() => BrandingColors.Parse(Encoding.UTF8.GetBytes(json)));
 
-    [Fact]
+    [TestMethod]
     public async Task AuthenticatedRoutesServeOnlyVersionPinnedValidatedResourcesWithExistingSecurityHeaders()
     {
         await using var factory = WithBranding(SyntheticBranding.Dark); using var user = await factory.Login();
@@ -267,68 +286,71 @@ public sealed class BrandingTests
         var html = await user.Http.GetStringAsync(await user.Url());
         var doc = new HtmlParser().ParseDocument(html);
         var brand = doc.QuerySelector(".brand")!;
-        Assert.Equal("/", brand.GetAttribute("href")); Assert.Equal("Staff reports", brand.GetAttribute("aria-label"));
-        Assert.NotNull(brand.QuerySelector(".brand-fallback[hidden]"));
-        Assert.Equal("", brand.QuerySelector("img")!.GetAttribute("alt"));
-        Assert.NotNull(doc.QuerySelector(".breadcrumbs")); Assert.NotNull(doc.QuerySelector(".account form[action='/signout']"));
+        Assert.AreEqual("/", brand.GetAttribute("href")); Assert.AreEqual("Staff reports", brand.GetAttribute("aria-label"));
+        Assert.IsNotNull(brand.QuerySelector(".brand-fallback[hidden]"));
+        Assert.AreEqual("", brand.QuerySelector("img")!.GetAttribute("alt"));
+        Assert.IsNotNull(doc.QuerySelector(".breadcrumbs")); Assert.IsNotNull(doc.QuerySelector(".account form[action='/signout']"));
         var logoPath = brand.QuerySelector("img")!.GetAttribute("src")!;
         using var response = await user.Http.GetAsync(logoPath);
-        Assert.Equal("image/png", response.Content.Headers.ContentType!.MediaType);
-        Assert.Equal(snapshot.Logo, await response.Content.ReadAsByteArrayAsync());
-        Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
-        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.AreEqual("image/png", response.Content.Headers.ContentType!.MediaType);
+        Assert.AreSequenceEqual(snapshot.Logo, await response.Content.ReadAsByteArrayAsync());
+        Assert.AreEqual("no-store", response.Headers.CacheControl!.ToString());
+        Assert.AreEqual("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         var csp = response.Headers.GetValues("Content-Security-Policy").Single();
         Assert.Contains("style-src 'self';", csp); Assert.DoesNotContain("unsafe-inline", csp);
         var cssPath = doc.QuerySelector("link[href$='theme.css']")!.GetAttribute("href")!;
         using var css = await user.Http.GetAsync(cssPath);
-        Assert.Equal("text/css", css.Content.Headers.ContentType!.MediaType); Assert.Equal(snapshot.Css, await css.Content.ReadAsStringAsync());
+        Assert.AreEqual("text/css", css.Content.Headers.ContentType!.MediaType); Assert.AreEqual(snapshot.Css, await css.Content.ReadAsStringAsync());
         Assert.Contains("--ssrs-header-background:#183A53;", snapshot.Css);
         Assert.Contains("--ssrs-header-foreground:#FFFFFF;", snapshot.Css);
-        Assert.Matches(@"^\.shell-header\{(?:--ssrs-header-[a-z-]+:#[0-9A-F]{6};)+\}\n$", snapshot.Css);
+        Assert.MatchesRegex(@"^\.shell-header\{(?:--ssrs-header-[a-z-]+:#[0-9A-F]{6};)+\}\n$", snapshot.Css);
         Assert.DoesNotContain("synthetic.invalid", html);
         foreach (var path in new[] { "/branding/logo", "/branding/colors", "/branding/https://evil.invalid", "/branding/notaversion/theme.css", "/branding/" + snapshot.Version + "/anything" })
-        { Assert.Equal(HttpStatusCode.NotFound, (await user.Http.GetAsync(path)).StatusCode); }
+        { Assert.AreEqual(HttpStatusCode.NotFound, (await user.Http.GetAsync(path)).StatusCode); }
         using var anonymous = factory.Browser();
-        Assert.Equal(HttpStatusCode.Found, (await anonymous.GetAsync(logoPath)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Found, (await anonymous.GetAsync(logoPath)).StatusCode);
         using var denied = await factory.Login("outsider");
-        Assert.Equal(HttpStatusCode.Found, (await denied.Http.GetAsync(cssPath)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Found, (await denied.Http.GetAsync(cssPath)).StatusCode);
         factory.Clock.Advance(TimeSpan.FromMinutes(10)); factory.Mock.Branding = SyntheticBranding.Light;
-        var next = await service.RefreshAsync(); Assert.NotEqual(snapshot.Version, next.Version);
-        Assert.Equal(snapshot.Logo, await user.Http.GetByteArrayAsync(logoPath));
-        Assert.Equal(snapshot.Css, await user.Http.GetStringAsync(cssPath));
-        Assert.Equal(next.Logo, await user.Http.GetByteArrayAsync("/branding/" + next.Version + "/logo.png"));
+        var next = await service.RefreshAsync(); Assert.AreNotEqual(snapshot.Version, next.Version);
+        Assert.AreSequenceEqual(snapshot.Logo, await user.Http.GetByteArrayAsync(logoPath));
+        Assert.AreEqual(snapshot.Css, await user.Http.GetStringAsync(cssPath));
+        Assert.AreSequenceEqual(next.Logo, await user.Http.GetByteArrayAsync("/branding/" + next.Version + "/logo.png"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task MissingResourcesPreserveDefaultMarkupAndNeverExposeBrokenImage()
     {
         await using var factory = new PortalFactory(); using var user = await factory.Login();
         var service = factory.Services.GetRequiredService<SsrsBrandingService>(); await service.RefreshAsync();
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync("/"));
-        Assert.Null(doc.QuerySelector(".brand-logo")); Assert.Null(doc.QuerySelector(".brand-fallback[hidden]"));
+        Assert.IsNull(doc.QuerySelector(".brand-logo")); Assert.IsNull(doc.QuerySelector(".brand-fallback[hidden]"));
         Assert.Contains("Staff reports", doc.QuerySelector(".brand")!.TextContent);
-        Assert.Null(doc.QuerySelector("link[href$='theme.css']"));
-        Assert.DoesNotContain(factory.Mock.Observations, o => o.Operation.Contains("Brand", StringComparison.Ordinal));
+        Assert.IsNull(doc.QuerySelector("link[href$='theme.css']"));
+        Assert.DoesNotContain(o => o.Operation.Contains("Brand", StringComparison.Ordinal), factory.Mock.Observations);
     }
 
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
+    [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
     public async Task PartialResourcesRenderIndependentlyThroughActualRazorLayout(bool logo, bool colors)
     {
         await using var factory = WithBranding(new(logo ? SyntheticBranding.WideLogo : null, colors ? SyntheticBranding.Dark.Colors : null));
         using var user = await factory.Login();
         var snapshot = await factory.Services.GetRequiredService<SsrsBrandingService>().RefreshAsync();
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync("/"));
-        Assert.Equal(logo, doc.QuerySelector(".brand-logo") is not null);
-        Assert.Equal(logo, doc.QuerySelector(".brand-fallback[hidden]") is not null);
-        Assert.Equal(colors, doc.QuerySelector("link[href$='theme.css']") is not null);
+        Assert.AreEqual(logo, doc.QuerySelector(".brand-logo") is not null);
+        Assert.AreEqual(logo, doc.QuerySelector(".brand-fallback[hidden]") is not null);
+        Assert.AreEqual(colors, doc.QuerySelector("link[href$='theme.css']") is not null);
         using var image = await user.Http.GetAsync("/branding/" + snapshot.Version + "/logo.png");
-        Assert.Equal(logo ? HttpStatusCode.OK : HttpStatusCode.NotFound, image.StatusCode);
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        Assert.AreEqual(logo ? HttpStatusCode.OK : HttpStatusCode.NotFound, image.StatusCode);
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task VersionHistoryIsBoundedAndNoEndpointCanStartRemoteRequests()
     {
         using var h = new BrandingHarness(SyntheticBranding.Dark);
@@ -339,12 +361,15 @@ public sealed class BrandingTests
             h.Mock.Branding = new(null, Encoding.UTF8.GetBytes("{\"interface\":{\"secondary\":\"#12340" + i + "\"}}"));
             await h.Service.RefreshAsync();
         }
-        Assert.Null(h.Service.Find(old.Version)); Assert.Null(h.Service.Find("https://evil.invalid"));
+        Assert.IsNull(h.Service.Find(old.Version)); Assert.IsNull(h.Service.Find("https://evil.invalid"));
         var calls = h.Mock.BrandingCalls["logo"];
         h.Clock.Advance(TimeSpan.FromHours(1));
-        Assert.NotNull(h.Service.Find((await h.Service.RefreshAsync()).Version));
-        Assert.Equal(calls + 1, h.Mock.BrandingCalls["logo"]);
-        Assert.All(h.Logger.Messages, message => Assert.DoesNotContain("synthetic.invalid", message));
+        Assert.IsNotNull(h.Service.Find((await h.Service.RefreshAsync()).Version));
+        Assert.AreEqual(calls + 1, h.Mock.BrandingCalls["logo"]);
+        foreach (var message in h.Logger.Messages)
+        {
+            Assert.DoesNotContain("synthetic.invalid", message);
+        }
     }
 
     internal static PortalFactory WithBranding(SyntheticBranding fixture, TimeProvider? clock = null) =>

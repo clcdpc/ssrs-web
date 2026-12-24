@@ -5,6 +5,7 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class ReportViewerToggleTests
 {
     private const string Id = "230iT0R0x11";
@@ -20,10 +21,10 @@ public sealed class ReportViewerToggleTests
         return (new HtmlParser().ParseDocument(html), html);
     }
 
-    [Theory]
-    [InlineData(false, "16.0.1115.92", Control)]
-    [InlineData(true, "17.2.12345.6", "ctl00_Main_OtherViewer_ctl17_ReportControl")]
-    [InlineData(false, "15.0", "Viewer_ReportControl")]
+    [TestMethod]
+    [DataRow(false, "16.0.1115.92", Control)]
+    [DataRow(true, "17.2.12345.6", "ctl00_Main_OtherViewer_ctl17_ReportControl")]
+    [DataRow(false, "15.0", "Viewer_ReportControl")]
     public void CapturedStructureUsesRuntimeIdPreservesSiblingAndPublishesPrivateNativeButton(bool expanded, string version, string control)
     {
         var doc = Source(); var anchor = doc.QuerySelector("a")!; var context = Context();
@@ -32,29 +33,29 @@ public sealed class ReportViewerToggleTests
         doc.QuerySelector("img")!.SetAttribute("src", Resource.Replace("16.0.1115.92", version, StringComparison.Ordinal).Replace("TogglePlus", expanded ? "ToggleMinus" : "TogglePlus", StringComparison.Ordinal));
         doc.QuerySelector("img")!.SetAttribute("alt", expanded ? "Collapse 15" : "Expand 15");
         var toggle = ReportToggle.Recognize(anchor, new Uri("https://synthetic.invalid/ReportServer"), "private-execution", context);
-        Assert.NotNull(toggle); Assert.Equal(Id, toggle.Id); Assert.Equal(expanded, toggle.Expanded); Assert.Equal("ReportViewer InvokeReportAction", toggle.Syntax);
+        Assert.IsNotNull(toggle); Assert.AreEqual(Id, toggle.Id); Assert.AreEqual(expanded, toggle.Expanded); Assert.AreEqual("ReportViewer InvokeReportAction", toggle.Syntax);
         var (safe, html) = Sanitize(doc, context);
-        var button = Assert.Single(safe.QuerySelectorAll("button"));
-        Assert.Equal("button", button.GetAttribute("type")); // Native focus and Enter/Space, wired by parent bridge in Chromium.
-        Assert.Equal(expanded ? "true" : "false", button.GetAttribute("aria-expanded"));
-        Assert.Equal((expanded ? "Collapse" : "Expand") + " report group: 15", button.GetAttribute("aria-label"));
-        Assert.Equal("15", button.NextElementSibling!.TextContent);
-        Assert.Equal(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
-        Assert.Matches("^[0-9a-f]{64}$", button.GetAttribute("data-portal-toggle"));
+        var button = Assert.ContainsSingle(safe.QuerySelectorAll("button"));
+        Assert.AreEqual("button", button.GetAttribute("type")); // Native focus and Enter/Space, wired by parent bridge in Chromium.
+        Assert.AreEqual(expanded ? "true" : "false", button.GetAttribute("aria-expanded"));
+        Assert.AreEqual((expanded ? "Collapse" : "Expand") + " report group: 15", button.GetAttribute("aria-label"));
+        Assert.AreEqual("15", button.NextElementSibling!.TextContent);
+        Assert.AreEqual(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
+        Assert.MatchesRegex("^[0-9a-f]{64}$", button.GetAttribute("data-portal-toggle"));
         Assert.DoesNotContain(Id, html); Assert.DoesNotContain(control, html);
-        Assert.Empty(safe.QuerySelectorAll("[onclick],[onkeypress],[href],img,script"));
+        Assert.IsEmpty(safe.QuerySelectorAll("[onclick],[onkeypress],[href],img,script"));
         Assert.Contains("flex-flow:row-reverse", html); Assert.Contains("justify-content:flex-start", html);
         Assert.Contains("width:12.45mm;min-width:12.45mm", html);
         Assert.Contains("html,body{margin:0;padding:0}", html);
     }
 
-    [Theory]
-    [InlineData("absolute")]
-    [InlineData("default-port-host-case")]
-    [InlineData("scheme-relative")]
-    [InlineData("encoded-query")]
-    [InlineData("no-keypress")]
-    [InlineData("whitespace")]
+    [TestMethod]
+    [DataRow("absolute")]
+    [DataRow("default-port-host-case")]
+    [DataRow("scheme-relative")]
+    [DataRow("encoded-query")]
+    [DataRow("no-keypress")]
+    [DataRow("whitespace")]
     public void EquivalentSafeSourceMetadataRemainsRecognized(string kind)
     {
         var doc = Source(); var anchor = doc.QuerySelector("a")!;
@@ -70,33 +71,33 @@ public sealed class ReportViewerToggleTests
         if (kind == "no-keypress") { anchor.RemoveAttribute("onkeypress"); }
         if (kind == "whitespace") { anchor.SetAttribute("onclick", " \n" + anchor.GetAttribute("onclick")!.Replace(";", ";\n", StringComparison.Ordinal).Replace("var rp=", "var rp = ", StringComparison.Ordinal)); }
         var context = Context(); var (safe, _) = Sanitize(doc, context);
-        Assert.Single(safe.QuerySelectorAll("button")); Assert.Equal(Id, Assert.Single(context.Actions).Value);
+        Assert.ContainsSingle(safe.QuerySelectorAll("button")); Assert.AreEqual(Id, Assert.ContainsSingle(context.Actions).Value);
     }
 
-    [Theory]
-    [InlineData("action")]
-    [InlineData("method")]
-    [InlineData("id")]
-    [InlineData("long-id")]
-    [InlineData("prefix")]
-    [InlineData("suffix")]
-    [InlineData("variable")]
-    [InlineData("guard")]
-    [InlineData("object")]
-    [InlineData("event")]
-    [InlineData("return")]
-    [InlineData("return-newline")]
-    [InlineData("control-expression")]
-    [InlineData("control-shape")]
-    [InlineData("control-long")]
-    [InlineData("keypress-id")]
-    [InlineData("keypress-action")]
-    [InlineData("keypress-control")]
-    [InlineData("keypress-suffix")]
-    [InlineData("keypress-prefix")]
-    [InlineData("keypress-guard")]
-    [InlineData("mouseover")]
-    [InlineData("href")]
+    [TestMethod]
+    [DataRow("action")]
+    [DataRow("method")]
+    [DataRow("id")]
+    [DataRow("long-id")]
+    [DataRow("prefix")]
+    [DataRow("suffix")]
+    [DataRow("variable")]
+    [DataRow("guard")]
+    [DataRow("object")]
+    [DataRow("event")]
+    [DataRow("return")]
+    [DataRow("return-newline")]
+    [DataRow("control-expression")]
+    [DataRow("control-shape")]
+    [DataRow("control-long")]
+    [DataRow("keypress-id")]
+    [DataRow("keypress-action")]
+    [DataRow("keypress-control")]
+    [DataRow("keypress-suffix")]
+    [DataRow("keypress-prefix")]
+    [DataRow("keypress-guard")]
+    [DataRow("mouseover")]
+    [DataRow("href")]
     public void UnexpectedExecutableSyntaxNeverRegistersAnAction(string kind)
     {
         var doc = Source(); var anchor = doc.QuerySelector("a")!;
@@ -137,37 +138,37 @@ public sealed class ReportViewerToggleTests
         AssertInert(doc);
     }
 
-    [Theory]
-    [InlineData("resource-name")]
-    [InlineData("resource-prefix")]
-    [InlineData("origin")]
-    [InlineData("scheme")]
-    [InlineData("userinfo")]
-    [InlineData("fragment")]
-    [InlineData("path")]
-    [InlineData("normalized-path")]
-    [InlineData("encoded-path")]
-    [InlineData("trailing-slash")]
-    [InlineData("duplicate")]
-    [InlineData("duplicate-case")]
-    [InlineData("duplicate-encoded")]
-    [InlineData("extra")]
-    [InlineData("empty-pair")]
-    [InlineData("no-query")]
-    [InlineData("operation")]
-    [InlineData("version")]
-    [InlineData("version-long")]
-    [InlineData("version-suffix")]
-    [InlineData("bad-escape")]
-    [InlineData("short-escape")]
-    [InlineData("bad-utf8")]
-    [InlineData("double-encoding")]
-    [InlineData("aria")]
-    [InlineData("aria-conflict")]
-    [InlineData("aria-missing")]
-    [InlineData("role")]
-    [InlineData("extra-child")]
-    [InlineData("image-script")]
+    [TestMethod]
+    [DataRow("resource-name")]
+    [DataRow("resource-prefix")]
+    [DataRow("origin")]
+    [DataRow("scheme")]
+    [DataRow("userinfo")]
+    [DataRow("fragment")]
+    [DataRow("path")]
+    [DataRow("normalized-path")]
+    [DataRow("encoded-path")]
+    [DataRow("trailing-slash")]
+    [DataRow("duplicate")]
+    [DataRow("duplicate-case")]
+    [DataRow("duplicate-encoded")]
+    [DataRow("extra")]
+    [DataRow("empty-pair")]
+    [DataRow("no-query")]
+    [DataRow("operation")]
+    [DataRow("version")]
+    [DataRow("version-long")]
+    [DataRow("version-suffix")]
+    [DataRow("bad-escape")]
+    [DataRow("short-escape")]
+    [DataRow("bad-utf8")]
+    [DataRow("double-encoding")]
+    [DataRow("aria")]
+    [DataRow("aria-conflict")]
+    [DataRow("aria-missing")]
+    [DataRow("role")]
+    [DataRow("extra-child")]
+    [DataRow("image-script")]
     public void InvalidResourceStructureOrConflictingStateStaysInert(string kind)
     {
         var doc = Source(); var anchor = doc.QuerySelector("a")!;
@@ -212,15 +213,15 @@ public sealed class ReportViewerToggleTests
     private static void AssertInert(IDocument doc)
     {
         var context = Context(); var (safe, _) = Sanitize(doc, context);
-        Assert.Empty(context.Actions); Assert.Empty(safe.QuerySelectorAll("button,[data-portal-toggle],[onclick],[onkeypress],[onmouseover],[onerror],[href],img,script"));
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(safe.QuerySelectorAll("button,[data-portal-toggle],[onclick],[onkeypress],[onmouseover],[onerror],[href],img,script"));
         Assert.Contains("15", safe.QuerySelector("td")!.TextContent);
     }
 
-    [Fact]
+    [TestMethod]
     public void OrdinaryNumbersLinksAndStandaloneViewerImagesNeverBecomeControls()
     {
         var doc = new HtmlParser().ParseDocument("<table><tr><td>15</td><td><a href='/ordinary'>23</a></td></tr></table><img src='" + Resource + "'>");
         var context = Context(); var (safe, _) = Sanitize(doc, context);
-        Assert.Empty(context.Actions); Assert.Empty(safe.QuerySelectorAll("button,img,[href]")); Assert.Contains("15", safe.Body!.TextContent);
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(safe.QuerySelectorAll("button,img,[href]")); Assert.Contains("15", safe.Body!.TextContent);
     }
 }

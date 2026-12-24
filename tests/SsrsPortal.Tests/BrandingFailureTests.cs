@@ -6,10 +6,11 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class BrandingFailureTests
 {
-    [Theory]
-    [InlineData("connection")] [InlineData("dns")] [InlineData("cancelled")]
+    [TestMethod]
+    [DataRow("connection")] [DataRow("dns")] [DataRow("cancelled")]
     public async Task TransportFailuresNeverPropagateToPagesAndAreNegativeCached(string kind)
     {
         using var handler = new Handler((_, _) => throw kind switch
@@ -23,12 +24,16 @@ public sealed class BrandingFailureTests
         var clock = new Clock(); var log = new CaptureLogger<SsrsBrandingService>();
         var service = Create(http, clock, log, lifetime);
         var snapshot = await service.RefreshAsync();
-        Assert.True(snapshot.Degraded); Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
-        await service.RefreshAsync(); Assert.Equal(2, handler.Calls);
-        Assert.All(log.Messages, message => { Assert.DoesNotContain("sensitive", message); Assert.DoesNotContain("internal", message); });
+        Assert.IsTrue(snapshot.Degraded); Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
+        await service.RefreshAsync(); Assert.AreEqual(2, handler.Calls);
+        foreach (var message in log.Messages)
+        {
+            Assert.DoesNotContain("sensitive", message);
+            Assert.DoesNotContain("internal", message);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ChunkedBodiesCannotBypassSizeLimitsAndAreReadWithCancellation()
     {
         var bodies = new List<UnboundedContent>();
@@ -41,12 +46,18 @@ public sealed class BrandingFailureTests
         using var http = new HttpClient(handler); using var lifetime = new BrandingTests.TestLifetime();
         var service = Create(http, new Clock(), new(), lifetime);
         var snapshot = await service.RefreshAsync();
-        Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
-        Assert.All(bodies, body => Assert.True(body.BytesRead <= SsrsBrandingService.MaxLogoBytes + 8192));
-        Assert.All(bodies, body => Assert.True(body.ReadWithCancellation));
+        Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
+        foreach (var body in bodies)
+        {
+            Assert.IsTrue(body.BytesRead <= SsrsBrandingService.MaxLogoBytes + 8192);
+        }
+        foreach (var body in bodies)
+        {
+            Assert.IsTrue(body.ReadWithCancellation);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task OneDeadlineCoversSlowHeadersAndBodiesWithoutRealDelays()
     {
         foreach (var slowBody in new[] { false, true })
@@ -70,31 +81,31 @@ public sealed class BrandingFailureTests
             await entered.Task;
             clock.ExpireDeadline();
             var snapshot = await refresh;
-            Assert.True(snapshot.Degraded); Assert.Null(snapshot.Logo);
+            Assert.IsTrue(snapshot.Degraded); Assert.IsNull(snapshot.Logo);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RedirectLocationIsNeverFetchedAndUserTokensAreNeverForwarded()
     {
         using var handler = new Handler((request, _) =>
         {
-            Assert.Equal("https", request.RequestUri!.Scheme); Assert.Equal("synthetic.invalid", request.RequestUri.Host);
-            Assert.Null(request.Headers.Authorization); Assert.Null(request.Content); Assert.Equal(HttpMethod.Get, request.Method);
-            Assert.False(request.Headers.Contains("Cookie"));
+            Assert.AreEqual("https", request.RequestUri!.Scheme); Assert.AreEqual("synthetic.invalid", request.RequestUri.Host);
+            Assert.IsNull(request.Headers.Authorization); Assert.IsNull(request.Content); Assert.AreEqual(HttpMethod.Get, request.Method);
+            Assert.IsFalse(request.Headers.Contains("Cookie"));
             var response = new HttpResponseMessage(HttpStatusCode.Redirect);
             response.Headers.Location = new Uri("https://unrelated.invalid/credentials");
             return Task.FromResult(response);
         });
         using var http = new HttpClient(handler); using var lifetime = new BrandingTests.TestLifetime();
         var snapshot = await Create(http, new Clock(), new(), lifetime).RefreshAsync();
-        Assert.Null(snapshot.Logo); Assert.Equal(2, handler.Calls);
+        Assert.IsNull(snapshot.Logo); Assert.AreEqual(2, handler.Calls);
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("{\"value\":null}")]
-    [InlineData("{\"value\":\"\"}")]
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("{\"value\":null}")]
+    [DataRow("{\"value\":\"\"}")]
     public async Task EmptyRestResponsesMeanNoInstalledResource(string json)
     {
         using var handler = new Handler((_, _) =>
@@ -103,10 +114,10 @@ public sealed class BrandingFailureTests
         });
         using var http = new HttpClient(handler); using var lifetime = new BrandingTests.TestLifetime();
         var snapshot = await Create(http, new Clock(), new(), lifetime).RefreshAsync();
-        Assert.False(snapshot.Degraded); Assert.Null(snapshot.Logo); Assert.Null(snapshot.Background);
+        Assert.IsFalse(snapshot.Degraded); Assert.IsNull(snapshot.Logo); Assert.IsNull(snapshot.Background);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SharedDeadlineRetainsSuccessfulResourceAndLateResponseCannotOverwriteRecovery()
     {
         var clock = new BrandingClock();
@@ -136,28 +147,28 @@ public sealed class BrandingFailureTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         clock.Advance(TimeSpan.FromSeconds(5));
         var partial = await initial.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(SyntheticBranding.WideLogo, partial.Logo);
-        Assert.Null(partial.Background); Assert.True(partial.Degraded);
+        Assert.AreSequenceEqual(SyntheticBranding.WideLogo, partial.Logo);
+        Assert.IsNull(partial.Background); Assert.IsTrue(partial.Degraded);
         recovery = true;
         clock.Advance(TimeSpan.FromMinutes(1));
         var recovered = await service.RefreshAsync();
-        Assert.Equal("#E9DDAF", recovered.Background);
+        Assert.AreEqual("#E9DDAF", recovered.Background);
         late.SetResult();
         await lateReturned.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(recovered.Version, (await service.GetInitialSnapshotAsync()).Version);
-        Assert.Equal(4, handler.Calls);
+        Assert.AreEqual(recovered.Version, (await service.GetInitialSnapshotAsync()).Version);
+        Assert.AreEqual(4, handler.Calls);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task UnexpectedTransportFailureIsContainedAndNegativeCached()
     {
         using var handler = new Handler((_, _) => throw new InvalidOperationException("private transport details"));
         using var http = new HttpClient(handler);
         using var lifetime = new BrandingTests.TestLifetime();
         var service = Create(http, new Clock(), new(), lifetime);
-        Assert.True((await service.GetInitialSnapshotAsync()).Degraded);
-        Assert.Null((await service.GetInitialSnapshotAsync()).Logo);
-        Assert.Equal(2, handler.Calls);
+        Assert.IsTrue((await service.GetInitialSnapshotAsync()).Degraded);
+        Assert.IsNull((await service.GetInitialSnapshotAsync()).Logo);
+        Assert.AreEqual(2, handler.Calls);
     }
 
     private static SsrsBrandingService Create(HttpClient http, TimeProvider clock, CaptureLogger<SsrsBrandingService> logger, BrandingTests.TestLifetime lifetime) =>
@@ -215,7 +226,7 @@ public sealed class BrandingFailureTests
         private TimerCallback? _callback; private object? _state;
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            Assert.Equal(TimeSpan.FromSeconds(5), dueTime); _state = state; _callback = callback; return new Timer();
+            Assert.AreEqual(TimeSpan.FromSeconds(5), dueTime); _state = state; _callback = callback; return new Timer();
         }
         public void ExpireDeadline() => _callback!(_state);
         private sealed class Timer : ITimer

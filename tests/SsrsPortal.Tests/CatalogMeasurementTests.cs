@@ -3,11 +3,11 @@ using System.Text.Json;
 using SsrsPortal.Core;
 using SsrsPortal.Mock;
 using SsrsPortal.Services;
-using Xunit.Abstractions;
 
 namespace SsrsPortal.Tests;
 
-public sealed class CatalogMeasurementTests(ITestOutputHelper output)
+[TestClass]
+public sealed class CatalogMeasurementTests(TestContext output)
 {
     internal static SyntheticCatalogItem[] ScaleCatalog() =>
     [
@@ -21,14 +21,14 @@ public sealed class CatalogMeasurementTests(ITestOutputHelper output)
         .. Enumerable.Range(0, 446).Select(i => new SyntheticCatalogItem("/Training/Reports/Resource " + i, "Resource"))
     ];
 
-    [Theory]
-    [InlineData(false, 1, 1)]
-    [InlineData(true, 2, 3)]
+    [TestMethod]
+    [DataRow(false, 1, 1)]
+    [DataRow(true, 2, 3)]
     public async Task FourThousandItemsExpose2275ReportsWithOnlyRootAndAncestorDiscovery(bool twoRoots, int lists, int properties)
     {
         using var h = new Harness();
         h.Mock.CatalogItems = ScaleCatalog();
-        Assert.Equal(4000, h.Mock.CatalogItems.Length);
+        Assert.AreEqual(4000, h.Mock.CatalogItems.Length);
         h.Options.AllowedRoots = twoRoots ? ["/Training/Reports", "/Training/Shortcuts"] : ["/Training"];
         h.Options.ExcludedPrefixes = ["/Training/Blocked"];
         var rows = new List<object>();
@@ -44,26 +44,29 @@ public sealed class CatalogMeasurementTests(ITestOutputHelper output)
         }
         CatalogEntry[] entries = [];
         var cold = await Stage("cold browse", async () => entries = await h.Catalog.BrowseAsync(default));
-        Assert.Equal(2175, entries.Count(e => e.Type == "Report"));
-        Assert.Equal(100, entries.Count(e => e.Type == "LinkedReport"));
-        Assert.DoesNotContain(entries, e => e.Name.StartsWith("Hidden", StringComparison.Ordinal) || e.Name.StartsWith("Blocked", StringComparison.Ordinal));
-        Assert.Equal(lists, cold["ListChildren"]); Assert.Equal(properties, cold["GetProperties"]);
-        Assert.Equal(2, cold.Count); CatalogCacheTests.MetadataOnly(h);
+        Assert.AreEqual(2175, entries.Count(e => e.Type == "Report"));
+        Assert.AreEqual(100, entries.Count(e => e.Type == "LinkedReport"));
+        Assert.DoesNotContain(e => e.Name.StartsWith("Hidden", StringComparison.Ordinal) || e.Name.StartsWith("Blocked", StringComparison.Ordinal), entries);
+        Assert.AreEqual(lists, cold["ListChildren"]); Assert.AreEqual(properties, cold["GetProperties"]);
+        Assert.AreEqual(2, cold.Count); CatalogCacheTests.MetadataOnly(h);
         var folders = entries.Where(e => e.Type == "Folder").Select(e => e.Id).ToHashSet();
-        Assert.All(entries.Where(e => e.Type is "Report" or "LinkedReport"), e => Assert.Contains(e.ParentId!, folders));
-        Assert.Empty(await Stage("five warm browses", async () =>
+        foreach (var e in entries.Where(e => e.Type is "Report" or "LinkedReport"))
         {
-            for (var i = 0; i < 5; i++) { Assert.Same(entries, await h.Catalog.BrowseAsync(default)); }
+            Assert.Contains(e.ParentId!, folders);
+        }
+        Assert.IsEmpty(await Stage("five warm browses", async () =>
+        {
+            for (var i = 0; i < 5; i++) { Assert.AreSame(entries, await h.Catalog.BrowseAsync(default)); }
         }));
         h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1));
         var expired = await Stage("catalog expiry", async () => await h.Catalog.BrowseAsync(default));
-        Assert.Equal(cold.OrderBy(p => p.Key), expired.OrderBy(p => p.Key));
+        Assert.AreSequenceEqual(cold.OrderBy(p => p.Key), expired.OrderBy(p => p.Key));
         var invalidated = await Stage("SQL source notification", async () => await h.Catalog.RefreshFromSqlAsync(new(0, 1), default));
-        Assert.Equal(cold.OrderBy(p => p.Key), invalidated.OrderBy(p => p.Key));
+        Assert.AreSequenceEqual(cold.OrderBy(p => p.Key), invalidated.OrderBy(p => p.Key));
         CatalogCacheTests.MetadataOnly(h);
         var run = await Stage("warm report execution", async () =>
             await h.Execution.RunAsync("owner", entries.Single(e => e.Name == "Report 0050").Id, new(new()), default));
-        Assert.Equal(1, run["LoadReport"]); Assert.False(run.ContainsKey("ListChildren")); Assert.False(run.ContainsKey("GetProperties"));
+        Assert.AreEqual(1, run["LoadReport"]); Assert.IsFalse(run.ContainsKey("ListChildren")); Assert.IsFalse(run.ContainsKey("GetProperties"));
         CatalogCacheTests.NoPreflight(h);
         var json = JsonSerializer.Serialize(new { synthetic = true, catalogItems = 4000, visibleReports = 2275,
             configuredRoots = h.Options.AllowedRoots.Length, maxActiveSoap = h.Mock.MaxActiveCalls, rows }, new JsonSerializerOptions { WriteIndented = true });
@@ -72,7 +75,7 @@ public sealed class CatalogMeasurementTests(ITestOutputHelper output)
         output.WriteLine(json);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ConcurrentScaleBrowsesShareOneCompleteCatalogAndCancelIndependently()
     {
         using var h = new Harness(); h.Mock.CatalogItems = ScaleCatalog(); h.Options.ExcludedPrefixes = ["/Training/Blocked"];
@@ -82,11 +85,15 @@ public sealed class CatalogMeasurementTests(ITestOutputHelper output)
         var abandoned = h.Catalog.BrowseAsync(cancellation.Token);
         var callers = Enumerable.Range(0, 30).Select(_ => h.Catalog.BrowseAsync(default)).ToArray();
         await CatalogCacheTests.WaitUntil(() => CatalogCacheTests.Count(h, "ListChildren") == 1);
-        cancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        cancellation.Cancel(); await Assert.ThrowsAsync<OperationCanceledException>(() => abandoned);
         gate.TrySetResult();
         var catalogs = await Task.WhenAll(callers);
-        Assert.All(catalogs, entries => { Assert.Same(catalogs[0], entries); Assert.Equal(2275, entries.Count(e => e.Type is "Report" or "LinkedReport")); });
-        Assert.Equal(1, CatalogCacheTests.Count(h, "ListChildren")); Assert.Equal(1, CatalogCacheTests.Count(h, "GetProperties"));
-        Assert.Equal(0, h.Mock.ActiveCalls); CatalogCacheTests.MetadataOnly(h);
+        foreach (var entries in catalogs)
+        {
+            Assert.AreSame(catalogs[0], entries);
+            Assert.AreEqual(2275, entries.Count(e => e.Type is "Report" or "LinkedReport"));
+        }
+        Assert.AreEqual(1, CatalogCacheTests.Count(h, "ListChildren")); Assert.AreEqual(1, CatalogCacheTests.Count(h, "GetProperties"));
+        Assert.AreEqual(0, h.Mock.ActiveCalls); CatalogCacheTests.MetadataOnly(h);
     }
 }

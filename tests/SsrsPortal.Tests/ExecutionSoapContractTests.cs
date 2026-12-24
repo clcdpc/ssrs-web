@@ -7,6 +7,7 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class ExecutionSoapContractTests
 {
     // Independent of both implementations. See Fixtures/README.md for the Microsoft WSDL evidence.
@@ -17,12 +18,12 @@ public sealed class ExecutionSoapContractTests
     private const string Endpoint = "https://synthetic.invalid/ReportServer/ReportExecution2005.asmx";
     private static readonly string[] Operations = ["LoadReport", "SetExecutionParameters", "GetExecutionInfo", "Render", "RenderStream"];
 
-    [Theory]
-    [InlineData("LoadReport")]
-    [InlineData("SetExecutionParameters")]
-    [InlineData("GetExecutionInfo")]
-    [InlineData("Render")]
-    [InlineData("RenderStream")]
+    [TestMethod]
+    [DataRow("LoadReport")]
+    [DataRow("SetExecutionParameters")]
+    [DataRow("GetExecutionInfo")]
+    [DataRow("Render")]
+    [DataRow("RenderStream")]
     public async Task ClientExecutionOperationsMatchMicrosoftContract(string operation)
     {
         var response = await FixtureAsync(operation);
@@ -33,44 +34,44 @@ public sealed class ExecutionSoapContractTests
         var client = new SsrsClient(transport, options);
 
         var result = await InvokeAsync(client, operation);
-        Assert.Equal(HttpMethod.Post, handler.Method);
-        Assert.Equal(Endpoint, handler.Endpoint);
-        Assert.Equal("\"" + ExecutionNamespace + "/" + operation + "\"", handler.Action);
-        Assert.Equal("text/xml", handler.MediaType);
-        Assert.Equal("utf-8", handler.Charset);
+        Assert.AreEqual(HttpMethod.Post, handler.Method);
+        Assert.AreEqual(Endpoint, handler.Endpoint);
+        Assert.AreEqual("\"" + ExecutionNamespace + "/" + operation + "\"", handler.Action);
+        Assert.AreEqual("text/xml", handler.MediaType);
+        Assert.AreEqual("utf-8", handler.Charset);
         var envelope = handler.Request!.Root!;
-        Assert.Equal(Soap + "Envelope", envelope.Name);
-        Assert.Equal(new[] { Soap + "Header", Soap + "Body" }, envelope.Elements().Select(e => e.Name));
+        Assert.AreEqual(Soap + "Envelope", envelope.Name);
+        Assert.AreSequenceEqual(new[] { Soap + "Header", Soap + "Body" }, envelope.Elements().Select(e => e.Name));
         var header = envelope.Element(Soap + "Header")!;
         if (operation == "LoadReport")
         {
-            Assert.Empty(header.Elements());
+            Assert.IsEmpty(header.Elements());
             var literal = XDocument.Parse(response);
-            Assert.Equal(((ExecutionInfo)result).ExecutionId,
+            Assert.AreEqual(((ExecutionInfo)result).ExecutionId,
                 literal.Root!.Element(Soap + "Header")!.Element(Execution + "ExecutionHeader")!.Element(Execution + "ExecutionID")!.Value);
         }
         else
         {
             AssertXmlEqual(XElement.Parse($"<ExecutionHeader xmlns='{ExecutionNamespace}'><ExecutionID>literal-execution</ExecutionID></ExecutionHeader>"),
-                Assert.Single(header.Elements()));
+                Assert.ContainsSingle(header.Elements()));
         }
-        AssertXmlEqual(RequestBody(operation), Assert.Single(envelope.Element(Soap + "Body")!.Elements()));
+        AssertXmlEqual(RequestBody(operation), Assert.ContainsSingle(envelope.Element(Soap + "Body")!.Elements()));
         if (result is ExecutionInfo info)
         {
-            Assert.Equal(new ExecutionInfo("literal-execution", 0, false, false), info);
+            Assert.AreEqual(new ExecutionInfo("literal-execution", 0, false, false), info);
         }
         else
         {
-            var output = Assert.IsType<RenderOutput>(result);
-            Assert.Equal(operation == "Render" ? "<h2>Synthetic</h2>" : "body{color:black}", Encoding.UTF8.GetString(output.Bytes));
-            Assert.Equal(operation == "Render" ? "text/html" : "text/css", output.MimeType);
-            Assert.Equal(operation == "Render" ? "html" : "", output.Extension);
-            Assert.Equal("utf-8", output.Encoding);
-            Assert.Equal(operation == "Render" ? new[] { "chart", "style" } : [], output.Streams);
+            var output = Assert.IsExactInstanceOfType<RenderOutput>(result);
+            Assert.AreEqual(operation == "Render" ? "<h2>Synthetic</h2>" : "body{color:black}", Encoding.UTF8.GetString(output.Bytes));
+            Assert.AreEqual(operation == "Render" ? "text/html" : "text/css", output.MimeType);
+            Assert.AreEqual(operation == "Render" ? "html" : "", output.Extension);
+            Assert.AreEqual("utf-8", output.Encoding);
+            Assert.AreSequenceEqual(operation == "Render" ? new[] { "chart", "style" } : [], output.Streams);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ExecutionParametersPreserveRepeatedValuesAndOmitOnlyNullValueElements()
     {
         using var handler = new RecordingHandler(await FixtureAsync("SetExecutionParameters"));
@@ -91,15 +92,15 @@ public sealed class ExecutionSoapContractTests
               <ParameterLanguage>en-US</ParameterLanguage>
             </SetExecutionParameters>
             """);
-        AssertXmlEqual(expected, Assert.Single(handler.Request!.Root!.Element(Soap + "Body")!.Elements()));
+        AssertXmlEqual(expected, Assert.ContainsSingle(handler.Request!.Root!.Element(Soap + "Body")!.Elements()));
     }
 
-    [Theory]
-    [InlineData("LoadReport")]
-    [InlineData("SetExecutionParameters")]
-    [InlineData("GetExecutionInfo")]
-    [InlineData("Render")]
-    [InlineData("RenderStream")]
+    [TestMethod]
+    [DataRow("LoadReport")]
+    [DataRow("SetExecutionParameters")]
+    [DataRow("GetExecutionInfo")]
+    [DataRow("Render")]
+    [DataRow("RenderStream")]
     public async Task ClientRejectsLegacyExecutionResponseNamespace(string operation)
     {
         var legacyResponse = (await FixtureAsync(operation)).Replace(ExecutionNamespace, LegacyNamespace, StringComparison.Ordinal);
@@ -107,10 +108,10 @@ public sealed class ExecutionSoapContractTests
         var options = new PortalOptions { ReportServer = "https://synthetic.invalid/ReportServer" };
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
         var client = new SsrsClient(transport, options);
-        Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => InvokeAsync(client, operation))).Code);
+        Assert.AreEqual("service", (await Assert.ThrowsExactlyAsync<PortalException>(() => InvokeAsync(client, operation))).Code);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SyntheticServerAcceptsMicrosoftContractWithoutProductionClient()
     {
         using var http = new HttpClient(new SyntheticSsrsHandler());
@@ -119,20 +120,23 @@ public sealed class ExecutionSoapContractTests
         {
             using var request = RawRequest(operation, id);
             using var response = await http.SendAsync(request);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
             var envelope = XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!;
-            Assert.Equal(Soap + "Envelope", envelope.Name);
-            var body = Assert.Single(envelope.Element(Soap + "Body")!.Elements());
-            Assert.Equal(Execution + (operation + "Response"), body.Name);
-            Assert.All(body.DescendantsAndSelf(), e => Assert.Equal(Execution, e.Name.Namespace));
+            Assert.AreEqual(Soap + "Envelope", envelope.Name);
+            var body = Assert.ContainsSingle(envelope.Element(Soap + "Body")!.Elements());
+            Assert.AreEqual(Execution + (operation + "Response"), body.Name);
+            foreach (var e in body.DescendantsAndSelf())
+            {
+                Assert.AreEqual(Execution, e.Name.Namespace);
+            }
             if (operation == "LoadReport")
             {
                 id = envelope.Element(Soap + "Header")!.Element(Execution + "ExecutionHeader")!.Element(Execution + "ExecutionID")!.Value;
-                Assert.NotEmpty(id);
+                Assert.IsNotEmpty(id);
             }
             else
             {
-                Assert.Empty(envelope.Element(Soap + "Header")!.Elements());
+                Assert.IsEmpty(envelope.Element(Soap + "Header")!.Elements());
             }
             var outputs = operation switch
             {
@@ -140,22 +144,22 @@ public sealed class ExecutionSoapContractTests
                 "RenderStream" => ["Result", "Encoding", "MimeType"],
                 _ => ["executionInfo"]
             };
-            Assert.Equal(outputs.Select(n => Execution + n), body.Elements().Select(e => e.Name));
+            Assert.AreSequenceEqual(outputs.Select(n => Execution + n), body.Elements().Select(e => e.Name));
             if (operation is "LoadReport" or "SetExecutionParameters" or "GetExecutionInfo")
             {
-                Assert.Equal(id, body.Element(Execution + "executionInfo")!.Element(Execution + "ExecutionID")!.Value);
+                Assert.AreEqual(id, body.Element(Execution + "executionInfo")!.Element(Execution + "ExecutionID")!.Value);
             }
             else
             {
-                Assert.NotEmpty(Convert.FromBase64String(body.Element(Execution + "Result")!.Value));
+                Assert.IsNotEmpty(Convert.FromBase64String(body.Element(Execution + "Result")!.Value));
             }
         }
     }
 
-    [Theory]
-    [InlineData("body")]
-    [InlineData("action")]
-    [InlineData("header")]
+    [TestMethod]
+    [DataRow("body")]
+    [DataRow("action")]
+    [DataRow("header")]
     public async Task SyntheticServerRejectsLegacyNamespaceInEachWireLocation(string location)
     {
         using var handler = new SyntheticSsrsHandler();
@@ -184,9 +188,9 @@ public sealed class ExecutionSoapContractTests
             request.Content = new StringContent(xml.ToString(), Encoding.UTF8, "text/xml");
         }
         using var response = await http.SendAsync(request);
-        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.NotNull(XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!.Element(Soap + "Body")!.Element(Soap + "Fault"));
-        Assert.Single(handler.Observations);
+        Assert.AreEqual(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.IsNotNull(XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!.Element(Soap + "Body")!.Element(Soap + "Fault"));
+        Assert.ContainsSingle(handler.Observations);
     }
 
     private static XElement RequestBody(string operation) => XElement.Parse(operation switch
@@ -239,7 +243,7 @@ public sealed class ExecutionSoapContractTests
                 empty.RemoveNodes();
             }
         }
-        Assert.True(XNode.DeepEquals(expected, actual), $"Expected {expected}; actual {actual}");
+        Assert.IsTrue(XNode.DeepEquals(expected, actual), $"Expected {expected}; actual {actual}");
     }
 
     private sealed class RecordingHandler(string response) : HttpMessageHandler

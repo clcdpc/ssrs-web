@@ -5,12 +5,13 @@ using SsrsPortal.Mock;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class WorkspaceLayoutTests
 {
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(7)]
+    [TestMethod]
+    [DataRow(3)]
+    [DataRow(4)]
+    [DataRow(7)]
     public async Task AllAuthorizedFoldersRenderBeforeWidthEnhancement(int depth)
     {
         await using var factory = new PortalFactory();
@@ -21,14 +22,14 @@ public sealed class WorkspaceLayoutTests
         var catalog = (await user.Http.GetFromJsonAsync<CatalogEntry[]>("/api/catalog"))!;
         var html = await user.Http.GetStringAsync(catalog.Single(e => e.Type == "Report").ReportUrl);
         var doc = new HtmlParser().ParseDocument(html);
-        Assert.Equal(depth, doc.QuerySelectorAll(".breadcrumb-list>.breadcrumb-folder:not([hidden])").Length);
-        Assert.Empty(doc.QuerySelectorAll(".breadcrumb-more a"));
-        Assert.NotNull(doc.QuerySelector(".breadcrumb-more[hidden] summary[aria-label]"));
-        Assert.Equal(catalog.Where(e => e.Type == "Folder").Select(e => "/?folder=" + e.Id).Order(),
+        Assert.AreEqual(depth, doc.QuerySelectorAll(".breadcrumb-list>.breadcrumb-folder:not([hidden])").Length);
+        Assert.IsEmpty(doc.QuerySelectorAll(".breadcrumb-more a"));
+        Assert.IsNotNull(doc.QuerySelector(".breadcrumb-more[hidden] summary[aria-label]"));
+        Assert.AreSequenceEqual(catalog.Where(e => e.Type == "Folder").Select(e => "/?folder=" + e.Id).Order(),
             doc.QuerySelectorAll(".breadcrumbs a").Select(e => e.GetAttribute("href")).Order());
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PolarisHierarchyRendersWithoutCountBasedCollapse()
     {
         await using var factory = new PortalFactory(new() { ["Portal:AllowedRoots:0"] = "/Polaris" });
@@ -37,13 +38,18 @@ public sealed class WorkspaceLayoutTests
         using var user = await factory.Login();
         var catalog = (await user.Http.GetFromJsonAsync<CatalogEntry[]>("/api/catalog"))!;
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync(catalog.Single(e => e.Type == "Report").ReportUrl));
-        Assert.Equal(new[] { "Polaris", "Custom", "~Tech Services" }, doc.QuerySelectorAll(".breadcrumb-list>.breadcrumb-folder>a").Select(e => e.TextContent));
-        Assert.Equal("Holds Ratio Report", doc.QuerySelector("[aria-current=page]")!.TextContent);
-        Assert.Empty(doc.QuerySelectorAll(".breadcrumb-more a"));
-        Assert.All(doc.QuerySelectorAll(".breadcrumbs a"), e => Assert.DoesNotContain("Polaris", e.GetAttribute("href")));
+        Assert.AreSequenceEqual(new[] { "Polaris", "Custom", "~Tech Services" }, doc.QuerySelectorAll(".breadcrumb-list>.breadcrumb-folder>a").Select(e => e.TextContent));
+        Assert.AreEqual("Holds Ratio Report", doc.QuerySelector("[aria-current=page]")!.TextContent);
+        Assert.IsEmpty(doc.QuerySelectorAll(".breadcrumb-more a"));
+        foreach (var e in doc.QuerySelectorAll(".breadcrumbs a"))
+        {
+            var href = e.GetAttribute("href");
+            Assert.IsNotNull(href);
+            Assert.DoesNotContain("Polaris", href);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RootReportHasCurrentIdentityWithoutInventedNavigation()
     {
         await using var factory = new PortalFactory();
@@ -51,9 +57,9 @@ public sealed class WorkspaceLayoutTests
         using var user = await factory.Login();
         var id = await user.Id("Root report");
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync(await user.Url("Root report")));
-        Assert.Equal("Root report", doc.QuerySelector("[aria-current=page]")!.TextContent);
-        Assert.Single(doc.QuerySelectorAll(".breadcrumb-folder"));
-        Assert.Null(doc.QuerySelector(".breadcrumb-more"));
-        Assert.Equal("/", doc.QuerySelector(".brand")!.GetAttribute("href"));
+        Assert.AreEqual("Root report", doc.QuerySelector("[aria-current=page]")!.TextContent);
+        Assert.ContainsSingle(doc.QuerySelectorAll(".breadcrumb-folder"));
+        Assert.IsNull(doc.QuerySelector(".breadcrumb-more"));
+        Assert.AreEqual("/", doc.QuerySelector(".brand")!.GetAttribute("href"));
     }
 }

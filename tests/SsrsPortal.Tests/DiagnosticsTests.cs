@@ -18,11 +18,12 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class DiagnosticsTests
 {
     private const string Fault = "<soap:Envelope xmlns:soap='http://schemas.xmlsoap.org/soap/envelope/'><soap:Body><soap:Fault><faultcode>soap:Server</faultcode><faultstring>rsAccessDenied: The service account cannot read this folder. &lt;script&gt;alert('fault')&lt;/script&gt;</faultstring><detail><ErrorCode>rsAccessDenied</ErrorCode><Message>Permission denied for folder /Training</Message><More>&lt;script&gt;alert('upstream')&lt;/script&gt;</More></detail></soap:Fault></soap:Body></soap:Envelope>";
 
-    [Fact]
+    [TestMethod]
     public async Task DebugServerDiagnosticsAreAvailableByDefaultAndBrowserDetailsRemainDisabled()
     {
         await using var factory = new PortalFactory();
@@ -30,17 +31,17 @@ public sealed class DiagnosticsTests
         factory.ConfigurationFile.Save();
         using var user = await factory.Login();
         var options = factory.Services.GetRequiredService<PortalOptions>();
-        Assert.False(options.Diagnostics.Enabled);
-        Assert.True(options.Diagnostics.DetailedFailuresAtDebug);
-        Assert.False(options.Diagnostics.ShowDetailsInBrowser);
+        Assert.IsFalse(options.Diagnostics.Enabled);
+        Assert.IsTrue(options.Diagnostics.DetailedFailuresAtDebug);
+        Assert.IsFalse(options.Diagnostics.ShowDetailsInBrowser);
         factory.Mock.Failure = MockFailure.Fault;
         var response = await user.Http.GetAsync("/");
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
         Assert.DoesNotContain("private SQL", await response.Content.ReadAsStringAsync());
         Assert.Contains("private SQL", string.Join('\n', factory.Logs.Messages));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ExplicitDiagnosticsLogBoundedParameterContextWithoutSuccessfulReportOutput()
     {
         await using var factory = Factory(true, false, "127.0.0.1");
@@ -56,54 +57,57 @@ public sealed class DiagnosticsTests
         Assert.Contains("SOAP operation Render completed", logs);
     }
 
-    [Theory]
-    [InlineData(401, "text/html", "Denied by Windows", "credentials", "http-credentials")]
-    [InlineData(403, "text/xml", "<denied/>", "credentials", "http-credentials")]
-    [InlineData(302, "text/html", "Unexpected redirect to login", "service", "redirect")]
-    [InlineData(200, "text/html", "<html>Wrong endpoint sentinel</html>", "service", "content-type")]
-    [InlineData(200, "text/xml", "<broken>XML failure sentinel", "service", "xml")]
-    [InlineData(200, "text/xml", "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/'><s:Body><WrongResponse xmlns='urn:wrong'/></s:Body></s:Envelope>", "service", "response-contract")]
+    [TestMethod]
+    [DataRow(401, "text/html", "Denied by Windows", "credentials", "http-credentials")]
+    [DataRow(403, "text/xml", "<denied/>", "credentials", "http-credentials")]
+    [DataRow(302, "text/html", "Unexpected redirect to login", "service", "redirect")]
+    [DataRow(200, "text/html", "<html>Wrong endpoint sentinel</html>", "service", "content-type")]
+    [DataRow(200, "text/xml", "<broken>XML failure sentinel", "service", "xml")]
+    [DataRow(200, "text/xml", "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/'><s:Body><WrongResponse xmlns='urn:wrong'/></s:Body></s:Envelope>", "service", "response-contract")]
     public async Task TransportFailuresRetainHttpContextAndBoundedActualResponse(int status, string media, string body, string code, string failure)
     {
         using var handler = new LiteralSoapHandler(body, (HttpStatusCode)status, media);
         using var http = new HttpClient(handler);
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>(), Accessor());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => new SsrsClient(transport, options).ListAsync("/Training", default));
-        Assert.Equal(code, exception.Code);
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => new SsrsClient(transport, options).ListAsync("/Training", default));
+        Assert.AreEqual(code, exception.Code);
         var diagnostic = FailureDiagnostics.Find(exception)!;
-        Assert.Equal(status, diagnostic.HttpStatus);
-        Assert.Equal(failure, diagnostic.Failure);
+        Assert.AreEqual(status, diagnostic.HttpStatus);
+        Assert.AreEqual(failure, diagnostic.Failure);
         Assert.StartsWith(media, diagnostic.ContentType);
-        Assert.Equal("ListChildren", diagnostic.Operation);
-        Assert.Equal("request-reference", diagnostic.Trace);
-        Assert.Equal("https://synthetic.invalid/ReportServer/ReportService2010.asmx", diagnostic.Endpoint);
-        Assert.True(diagnostic.Milliseconds >= 0);
-        Assert.NotEmpty(diagnostic.ResponseExcerpt!);
-        if (failure == "xml") { Assert.IsType<XmlException>(exception.InnerException); }
+        Assert.AreEqual("ListChildren", diagnostic.Operation);
+        Assert.AreEqual("request-reference", diagnostic.Trace);
+        Assert.AreEqual("https://synthetic.invalid/ReportServer/ReportService2010.asmx", diagnostic.Endpoint);
+        Assert.IsTrue(diagnostic.Milliseconds >= 0);
+        Assert.IsNotEmpty(diagnostic.ResponseExcerpt!);
+        if (failure == "xml") { Assert.IsExactInstanceOfType<XmlException>(exception.InnerException); }
         var details = FailureDiagnostics.Format(exception, "request-reference");
         Assert.Contains("request-reference", details);
         Assert.DoesNotContain("UPSTREAM_COOKIE_SENTINEL", details);
         Assert.DoesNotContain("AUTH_CHALLENGE_SENTINEL", details);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task Http500SoapFaultRetainsActualCodeMessageDetailAndOriginalXmlOnlyWhenOptedIn(bool enabled)
     {
         using var handler = new LiteralSoapHandler(Fault, HttpStatusCode.InternalServerError);
         using var http = new HttpClient(handler);
         var options = Options(enabled);
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>(), Accessor());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => new SsrsClient(transport, options).VisibleFolderAsync("/Training", default));
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => new SsrsClient(transport, options).VisibleFolderAsync("/Training", default));
         var diagnostic = FailureDiagnostics.Find(exception)!;
-        Assert.Equal("service", exception.Code);
-        Assert.Equal(500, diagnostic.HttpStatus);
-        Assert.Equal("soap-fault", diagnostic.Failure);
+        Assert.AreEqual("service", exception.Code);
+        Assert.AreEqual(500, diagnostic.HttpStatus);
+        Assert.AreEqual("soap-fault", diagnostic.Failure);
         if (enabled)
         {
-            Assert.Equal("soap:Server", diagnostic.FaultCode);
+            Assert.AreEqual("soap:Server", diagnostic.FaultCode);
+            Assert.IsNotNull(diagnostic.FaultMessage);
+            Assert.IsNotNull(diagnostic.FaultDetail);
+            Assert.IsNotNull(diagnostic.FaultXml);
             Assert.Contains("rsAccessDenied", diagnostic.FaultMessage);
             Assert.Contains("<ErrorCode>rsAccessDenied</ErrorCode>", diagnostic.FaultDetail);
             Assert.Contains("faultstring", diagnostic.FaultXml);
@@ -111,16 +115,16 @@ public sealed class DiagnosticsTests
         }
         else
         {
-            Assert.Null(diagnostic.FaultCode); Assert.Null(diagnostic.FaultMessage);
-            Assert.Null(diagnostic.FaultDetail); Assert.Null(diagnostic.FaultXml);
+            Assert.IsNull(diagnostic.FaultCode); Assert.IsNull(diagnostic.FaultMessage);
+            Assert.IsNull(diagnostic.FaultDetail); Assert.IsNull(diagnostic.FaultXml);
             Assert.DoesNotContain("rsAccessDenied", FailureDiagnostics.Format(exception, "request-reference"));
         }
     }
 
-    [Theory]
-    [InlineData(HttpRequestError.NameResolutionError)]
-    [InlineData(HttpRequestError.ConnectionError)]
-    [InlineData(HttpRequestError.SecureConnectionError)]
+    [TestMethod]
+    [DataRow(HttpRequestError.NameResolutionError)]
+    [DataRow(HttpRequestError.ConnectionError)]
+    [DataRow(HttpRequestError.SecureConnectionError)]
     public async Task ConnectionAndTlsFailuresPreserveOriginalExceptionObjectsMessagesAndStackTraces(HttpRequestError error)
     {
         var cause = new AuthenticationException("certificate chain validation sentinel", new InvalidOperationException("root cause sentinel"));
@@ -128,39 +132,40 @@ public sealed class DiagnosticsTests
         using var http = new HttpClient(new ThrowingHandler(original));
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>(), Accessor());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => new SsrsClient(transport, options).ListAsync("/Training", default));
-        Assert.Same(original, exception.InnerException);
-        Assert.Same(cause, exception.InnerException!.InnerException);
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => new SsrsClient(transport, options).ListAsync("/Training", default));
+        Assert.AreSame(original, exception.InnerException);
+        Assert.AreSame(cause, exception.InnerException!.InnerException);
+        Assert.IsNotNull(original.StackTrace);
         Assert.Contains(nameof(ThrowingHandler), original.StackTrace);
         var text = FailureDiagnostics.Format(exception, "request-reference");
         foreach (var expected in new[] { "HttpRequestException", "AuthenticationException", "InvalidOperationException", "connection failure sentinel", "certificate chain validation sentinel", "root cause sentinel", nameof(ThrowingHandler) })
         {
             Assert.Contains(expected, text);
         }
-        Assert.Equal(error.ToString(), FailureDiagnostics.Find(exception)!.Failure);
+        Assert.AreEqual(error.ToString(), FailureDiagnostics.Find(exception)!.Failure);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task TimeoutRetainsCancellationCauseAndOperationContext()
     {
         using var http = new HttpClient(new WaitingHandler());
         var options = Options(); options.RequestSeconds = 1;
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>(), Accessor());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
-        Assert.Equal("timeout", exception.Code); Assert.Equal(504, exception.Status);
-        Assert.IsAssignableFrom<OperationCanceledException>(exception.InnerException);
-        Assert.Equal("GetProperties", FailureDiagnostics.Find(exception)!.Operation);
-        Assert.True(FailureDiagnostics.Find(exception)!.Milliseconds >= 500);
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
+        Assert.AreEqual("timeout", exception.Code); Assert.AreEqual(504, exception.Status);
+        Assert.IsInstanceOfType<OperationCanceledException>(exception.InnerException);
+        Assert.AreEqual("GetProperties", FailureDiagnostics.Find(exception)!.Operation);
+        Assert.IsTrue(FailureDiagnostics.Find(exception)!.Milliseconds >= 500);
     }
 
-    [Theory]
-    [InlineData("ListChildren", false, "CatalogItems")]
-    [InlineData("GetItemParameters", false, "Parameters")]
-    [InlineData("LoadReport", true, "executionInfo")]
-    [InlineData("SetExecutionParameters", true, "executionInfo")]
-    [InlineData("GetExecutionInfo", true, "executionInfo")]
-    [InlineData("Render", true, "Result")]
-    [InlineData("RenderStream", true, "Result")]
+    [TestMethod]
+    [DataRow("ListChildren", false, "CatalogItems")]
+    [DataRow("GetItemParameters", false, "Parameters")]
+    [DataRow("LoadReport", true, "executionInfo")]
+    [DataRow("SetExecutionParameters", true, "executionInfo")]
+    [DataRow("GetExecutionInfo", true, "executionInfo")]
+    [DataRow("Render", true, "Result")]
+    [DataRow("RenderStream", true, "Result")]
     public async Task MissingConsumedResponseMembersRetainUsefulContractDiagnostics(string operation, bool execution, string member)
     {
         var ns = execution ? "http://schemas.microsoft.com/sqlserver/2005/06/30/reporting/reportingservices" : "http://schemas.microsoft.com/sqlserver/reporting/2010/03/01/ReportServer";
@@ -169,7 +174,7 @@ public sealed class DiagnosticsTests
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>(), Accessor());
         var client = new SsrsClient(transport, options);
-        var exception = await Assert.ThrowsAsync<PortalException>(async () =>
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(async () =>
         {
             switch (operation)
             {
@@ -183,13 +188,13 @@ public sealed class DiagnosticsTests
             }
         });
         Assert.Contains(member, exception.Message);
-        Assert.Equal(operation, FailureDiagnostics.Find(exception)!.Operation);
-        Assert.Equal("request-reference", FailureDiagnostics.Find(exception)!.Trace);
+        Assert.AreEqual(operation, FailureDiagnostics.Find(exception)!.Operation);
+        Assert.AreEqual("request-reference", FailureDiagnostics.Find(exception)!.Trace);
     }
 
-    [Theory]
-    [InlineData("CredentialsRequired")]
-    [InlineData("ParametersRequired")]
+    [TestMethod]
+    [DataRow("CredentialsRequired")]
+    [DataRow("ParametersRequired")]
     public async Task MissingRequiredExecutionFlagsFailClosedWithContext(string member)
     {
         var body = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "execution-info.xml"));
@@ -198,12 +203,12 @@ public sealed class DiagnosticsTests
         using var http = new HttpClient(handler);
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => new SsrsClient(transport, options).InfoAsync("literal-execution", default));
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => new SsrsClient(transport, options).InfoAsync("literal-execution", default));
         Assert.Contains(member, exception.Message);
-        Assert.Equal("GetExecutionInfo", FailureDiagnostics.Find(exception)!.Operation);
+        Assert.AreEqual("GetExecutionInfo", FailureDiagnostics.Find(exception)!.Operation);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CapturesAndPresentationsAreBoundedAndClearlyTruncated()
     {
         var body = Fault.Replace("Permission denied for folder /Training", "start sentinel " + new string('x', 100000) + " end sentinel", StringComparison.Ordinal);
@@ -211,17 +216,17 @@ public sealed class DiagnosticsTests
         using var http = new HttpClient(handler);
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
         var diagnostic = FailureDiagnostics.Find(exception)!;
-        Assert.True(diagnostic.FaultDetail!.Length <= FailureDiagnostics.CaptureCharacters);
-        Assert.True(diagnostic.FaultXml!.Length <= FailureDiagnostics.CaptureCharacters);
+        Assert.IsTrue(diagnostic.FaultDetail!.Length <= FailureDiagnostics.CaptureCharacters);
+        Assert.IsTrue(diagnostic.FaultXml!.Length <= FailureDiagnostics.CaptureCharacters);
         var text = FailureDiagnostics.Format(exception, "reference");
-        Assert.True(text.Length <= FailureDiagnostics.MaximumCharacters);
+        Assert.IsTrue(text.Length <= FailureDiagnostics.MaximumCharacters);
         Assert.Contains("[truncated]", text); Assert.Contains("Exception:", text);
         Assert.DoesNotContain("end sentinel", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task MalformedResponseExcerptIsBoundedAndDoesNotContainRenderedResults()
     {
         const string result = "SUCCESSFUL_REPORT_OUTPUT_SENTINEL";
@@ -229,83 +234,83 @@ public sealed class DiagnosticsTests
         using var http = new HttpClient(handler);
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => transport.CallAsync("Render", true, [], "private-execution-id", default));
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => transport.CallAsync("Render", true, [], "private-execution-id", default));
         var excerpt = FailureDiagnostics.Find(exception)!.ResponseExcerpt!;
-        Assert.True(excerpt.Length <= FailureDiagnostics.CaptureCharacters);
+        Assert.IsTrue(excerpt.Length <= FailureDiagnostics.CaptureCharacters);
         Assert.Contains("[truncated]", excerpt); Assert.DoesNotContain(result, excerpt);
         Assert.Contains("start sentinel", excerpt);
     }
 
-    [Theory]
-    [InlineData("Development", "127.0.0.1", "127.0.0.1", true, true, true)]
-    [InlineData("Development", "::1", "::1", true, true, true)]
-    [InlineData("Development", "::ffff:127.0.0.1", "::ffff:127.0.0.1", true, true, true)]
-    [InlineData("Development", "192.0.2.1", "192.0.2.1", true, true, false)]
-    [InlineData("Development", "127.0.0.1", "192.0.2.1", true, true, false)]
-    [InlineData("Development", "192.0.2.1", "127.0.0.1", true, true, false)]
-    [InlineData("Development", null, null, true, true, false)]
-    [InlineData("Production", "127.0.0.1", "127.0.0.1", true, true, false)]
-    [InlineData("Staging", "127.0.0.1", "127.0.0.1", true, true, false)]
-    [InlineData("Development", "127.0.0.1", "127.0.0.1", false, true, false)]
-    [InlineData("Development", "127.0.0.1", "127.0.0.1", true, false, false)]
+    [TestMethod]
+    [DataRow("Development", "127.0.0.1", "127.0.0.1", true, true, true)]
+    [DataRow("Development", "::1", "::1", true, true, true)]
+    [DataRow("Development", "::ffff:127.0.0.1", "::ffff:127.0.0.1", true, true, true)]
+    [DataRow("Development", "192.0.2.1", "192.0.2.1", true, true, false)]
+    [DataRow("Development", "127.0.0.1", "192.0.2.1", true, true, false)]
+    [DataRow("Development", "192.0.2.1", "127.0.0.1", true, true, false)]
+    [DataRow("Development", null, null, true, true, false)]
+    [DataRow("Production", "127.0.0.1", "127.0.0.1", true, true, false)]
+    [DataRow("Staging", "127.0.0.1", "127.0.0.1", true, true, false)]
+    [DataRow("Development", "127.0.0.1", "127.0.0.1", false, true, false)]
+    [DataRow("Development", "127.0.0.1", "127.0.0.1", true, false, false)]
     public void BrowserGateRequiresEverySecurityCondition(string environment, string? peer, string? remote, bool enabled, bool authorized, bool allowed)
     {
         var context = new DefaultHttpContext { User = authorized ? AuthenticationTests.Principal() : new ClaimsPrincipal(new ClaimsIdentity()) };
         context.Connection.RemoteIpAddress = remote is null ? null : IPAddress.Parse(remote);
         context.Items[FailureDiagnostics.PeerAddressKey] = peer is null ? null : IPAddress.Parse(peer);
         var options = Options(); options.Diagnostics.ShowDetailsInBrowser = enabled;
-        Assert.Equal(allowed, FailureDiagnostics.BrowserAllowed(context, new TestEnvironment(environment), options, Entra()));
+        Assert.AreEqual(allowed, FailureDiagnostics.BrowserAllowed(context, new TestEnvironment(environment), options, Entra()));
         if (authorized)
         {
             ((ClaimsIdentity)context.User.Identity!).RemoveClaim(context.User.FindFirst("roles")!);
-            Assert.False(FailureDiagnostics.BrowserAllowed(context, new TestEnvironment(environment), options, Entra()));
+            Assert.IsFalse(FailureDiagnostics.BrowserAllowed(context, new TestEnvironment(environment), options, Entra()));
         }
     }
 
-    [Theory]
-    [InlineData("Production")]
-    [InlineData("Staging")]
+    [TestMethod]
+    [DataRow("Production")]
+    [DataRow("Staging")]
     public void ExternalConfigurationRejectsBrowserDetailsOutsideDevelopmentButPermitsExplicitServerLogging(string environment)
     {
         using var file = new TestConfigurationFile(new() { ["Portal:UseMock"] = "false", ["Portal:TestAuth"] = "false", ["Portal:Diagnostics:Enabled"] = "true", ["Portal:Diagnostics:ShowDetailsInBrowser"] = "true" });
         using var configuration = (Microsoft.Extensions.Configuration.ConfigurationRoot)new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddJsonFile(file.Path).Build();
         var options = ExternalConfigurationLoader.Bind<PortalOptions>(configuration, "Portal");
-        Assert.Contains("ShowDetailsInBrowser", Assert.Throws<InvalidOperationException>(() => options.Validate(environment == "Development")).Message);
+        Assert.Contains("ShowDetailsInBrowser", Assert.ThrowsExactly<InvalidOperationException>(() => options.Validate(environment == "Development")).Message);
         options.Diagnostics.ShowDetailsInBrowser = false;
-        Assert.NotNull(options.Validate(false));
-        Assert.True(options.Diagnostics.Enabled);
+        Assert.IsNotNull(options.Validate(false));
+        Assert.IsTrue(options.Diagnostics.Enabled);
     }
 
-    [Theory]
-    [InlineData(false, false, "127.0.0.1", false)]
-    [InlineData(true, false, "127.0.0.1", false)]
-    [InlineData(false, true, "127.0.0.1", true)]
-    [InlineData(true, true, "127.0.0.1", true)]
-    [InlineData(true, true, "192.0.2.1", false)]
+    [TestMethod]
+    [DataRow(false, false, "127.0.0.1", false)]
+    [DataRow(true, false, "127.0.0.1", false)]
+    [DataRow(false, true, "127.0.0.1", true)]
+    [DataRow(true, true, "127.0.0.1", true)]
+    [DataRow(true, true, "192.0.2.1", false)]
     public async Task BrowserAndServerOptInsAreIndependentAndRawErrorsAreEncoded(bool logging, bool browserDetails, string peer, bool visible)
     {
         await using var factory = Factory(logging, browserDetails, peer);
         using var user = await factory.Login();
         factory.Mock.Failure = MockFailure.Fault;
         using var response = await user.Http.GetAsync("/");
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Equal(visible, html.Contains("private SQL", StringComparison.Ordinal));
-        Assert.Equal(visible, html.Contains("Diagnostic details", StringComparison.Ordinal));
+        Assert.AreEqual(visible, html.Contains("private SQL", StringComparison.Ordinal));
+        Assert.AreEqual(visible, html.Contains("Diagnostic details", StringComparison.Ordinal));
         Assert.Contains("Reference:", html);
-        Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+        Assert.AreEqual("no-store", response.Headers.CacheControl!.ToString());
         Assert.Contains("nosniff", response.Headers.GetValues("X-Content-Type-Options"));
         Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
         var logs = string.Join('\n', factory.Logs.Messages);
-        Assert.Equal(logging, logs.Contains("private SQL", StringComparison.Ordinal));
+        Assert.AreEqual(logging, logs.Contains("private SQL", StringComparison.Ordinal));
         Assert.Contains("GetProperties", logs);
         using var api = await user.Http.GetAsync("/api/catalog");
         using var json = JsonDocument.Parse(await api.Content.ReadAsStringAsync());
-        Assert.Equal(visible, json.RootElement.TryGetProperty("diagnostics", out _));
+        Assert.AreEqual(visible, json.RootElement.TryGetProperty("diagnostics", out _));
         Assert.Contains(json.RootElement.GetProperty("trace").GetString()!, string.Join('\n', factory.Logs.Messages));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task HtmlDiagnosticsEncodeUpstreamMarkupAndNeverLeakResponseOrRequestAuthenticationHeaders()
     {
         await using var factory = new PortalFactory(new() { ["Portal:Diagnostics:Enabled"] = "true", ["Portal:Diagnostics:ShowDetailsInBrowser"] = "true" }, configureServices: services =>
@@ -326,25 +331,25 @@ public sealed class DiagnosticsTests
         {
             Assert.DoesNotContain(secret, html); Assert.DoesNotContain(secret, logs);
         }
-        Assert.Single(factory.Logs.Messages, message => message.Contains("details Reference:", StringComparison.Ordinal));
+        Assert.ContainsSingle(message => message.Contains("details Reference:", StringComparison.Ordinal), factory.Logs.Messages);
     }
 
-    [Theory]
-    [InlineData("outsider")]
-    [InlineData("old-group")]
-    [InlineData("unknown-tenant")]
+    [TestMethod]
+    [DataRow("outsider")]
+    [DataRow("old-group")]
+    [DataRow("unknown-tenant")]
     public async Task UnauthorizedRequestsNeverReceiveRawDiagnostics(string profile)
     {
         await using var factory = Factory(true, true, "127.0.0.1");
         factory.Mock.Failure = MockFailure.Fault;
         using var user = await factory.Login(profile);
         using var response = await user.Http.GetAsync("/api/catalog");
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.DoesNotContain("diagnostics", await response.Content.ReadAsStringAsync());
-        Assert.Empty(factory.Mock.Observations);
+        Assert.IsEmpty(factory.Mock.Observations);
     }
 
-    [Fact]
+    [TestMethod]
     public void RawPresentationRetainsUsefulFaultTextWhileFilteringAuthenticationMaterialAndKnownSecret()
     {
         var raw = "Useful rsAccessDenied detail. <Password>XML_PASSWORD_SENTINEL</Password>\n" +
@@ -365,7 +370,7 @@ public sealed class DiagnosticsTests
         Assert.Contains(raw, exception.InnerException!.Message);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ARemoteRequestForwardedByALocalProxyCannotObtainBrowserDiagnostics()
     {
         await using var factory = Factory(true, true, "127.0.0.1");
@@ -374,13 +379,13 @@ public sealed class DiagnosticsTests
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/catalog");
         request.Headers.Add("X-Forwarded-For", "192.0.2.45");
         using var response = await user.Http.SendAsync(request);
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
         var text = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("diagnostics", text); Assert.DoesNotContain("private SQL", text);
         Assert.Contains("private SQL", string.Join('\n', factory.Logs.Messages));
     }
 
-    [Fact]
+    [TestMethod]
     public void KnownRequestAuthenticationValuesAreRemovedEvenIfEchoedWithoutLabels()
     {
         var context = new DefaultHttpContext();
@@ -396,25 +401,25 @@ public sealed class DiagnosticsTests
         Assert.Contains("TOKEN_SENTINEL", exception.Message);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task BackgroundSoapRefreshLogsFaultDetailsAtItsBoundaryWhenExplicitlyEnabled()
     {
         using var harness = new MonitorHarness();
         harness.Portal.Options.Diagnostics.Enabled = true;
         using var monitor = new CatalogMonitor(harness.Provider, harness.Portal.Catalog, harness.Options,
             harness.Portal.Clock, harness.Logger, harness.Portal.Options);
-        Assert.Equal(CatalogPollOutcome.Baseline, await monitor.PollAsync(default));
+        Assert.AreEqual(CatalogPollOutcome.Baseline, await monitor.PollAsync(default));
         harness.ModifyCatalog(MonitorHarness.A, item => item with { ModifiedDate = "2026-10-30T00:00:00Z" });
         harness.UpdateSnapshot();
         harness.Portal.Mock.Failure = MockFailure.Fault;
-        Assert.Equal(CatalogPollOutcome.Failed, await monitor.PollAsync(default));
-        var details = Assert.Single(harness.Logger.Messages.Concat(harness.Portal.Logger.Messages), message => message.Contains("details Reference:", StringComparison.Ordinal));
+        Assert.AreEqual(CatalogPollOutcome.Failed, await monitor.PollAsync(default));
+        var details = Assert.ContainsSingle(message => message.Contains("details Reference:", StringComparison.Ordinal), harness.Logger.Messages.Concat(harness.Portal.Logger.Messages));
         Assert.Contains("GetProperties", details);
         Assert.Contains("private SQL", details);
         Assert.Contains("Fault Code: soap:Server", details);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task InvalidBase64KeepsItsOriginalFormatExceptionAndNeverCapturesReportOutput()
     {
         var ns = "http://schemas.microsoft.com/sqlserver/2005/06/30/reporting/reportingservices";
@@ -422,26 +427,26 @@ public sealed class DiagnosticsTests
         using var http = new HttpClient(handler);
         var options = Options();
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => new SsrsClient(transport, options).RenderAsync("example", "HTML5", 1, default));
-        Assert.IsType<FormatException>(exception.InnerException);
-        Assert.Equal("Render", FailureDiagnostics.Find(exception)!.Operation);
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => new SsrsClient(transport, options).RenderAsync("example", "HTML5", 1, default));
+        Assert.IsExactInstanceOfType<FormatException>(exception.InnerException);
+        Assert.AreEqual("Render", FailureDiagnostics.Find(exception)!.Operation);
         Assert.DoesNotContain("NOT_BASE64_SELECTION_SENTINEL", FailureDiagnostics.Format(exception, "reference"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task DisabledDiagnosticsPreserveOversizedContentClassificationBeforeContentTypeRejection()
     {
         using var handler = new LiteralSoapHandler(new string('x', 2048), media: "text/html");
         using var http = new HttpClient(handler);
         var options = Options(false); options.MaxSoapBytes = 1024;
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
-        var exception = await Assert.ThrowsAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
-        Assert.Equal("limit", exception.Code);
-        Assert.Equal(502, exception.Status);
-        Assert.Null(FailureDiagnostics.Find(exception)!.ResponseExcerpt);
+        var exception = await Assert.ThrowsExactlyAsync<PortalException>(() => transport.CallAsync("GetProperties", false, [], null, default));
+        Assert.AreEqual("limit", exception.Code);
+        Assert.AreEqual(502, exception.Status);
+        Assert.IsNull(FailureDiagnostics.Find(exception)!.ResponseExcerpt);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SharedCatalogContractFailuresAreLoggedEvenAfterTheLastWaiterCancels()
     {
         using var handler = new GatedHandler();
@@ -456,12 +461,12 @@ public sealed class DiagnosticsTests
         {
             await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             cancellation.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => caller);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => caller);
         }
         finally { handler.Release.TrySetResult(); }
         await CatalogCacheTests.WaitUntil(() => logger.Messages.Any(message => message.Contains("details Reference:", StringComparison.Ordinal)));
         await catalog.StopAsync(default);
-        var details = Assert.Single(logger.Messages, message => message.Contains("details Reference:", StringComparison.Ordinal));
+        var details = Assert.ContainsSingle(message => message.Contains("details Reference:", StringComparison.Ordinal), logger.Messages);
         Assert.Contains("GetProperties", details);
         Assert.Contains("missing required Values", details);
         Assert.Contains("ReportService2010.asmx", details);
