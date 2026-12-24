@@ -129,6 +129,18 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
             $manifest.builder.version -cne $package.builderVersion) {
             throw "Release provenance or application protocol disagrees with the consumer contract for $tag."
         }
+        $runtime = Read-ReleaseJson (Read-ReleaseEntry ($zip.GetEntry('application/SsrsPortal.runtimeconfig.json')))
+        foreach ($switch in @('EnableMultiSubnetFailoverByDefault', 'UseOverallConnectTimeoutForPoolWait')) {
+            $value = $runtime.runtimeOptions.configProperties["Switch.Microsoft.Data.SqlClient.$switch"]
+            if ($value -isnot [bool] -or $value) {
+                throw "Package for $tag changed the SqlClient networking policy for $switch."
+            }
+        }
+        $sniHash = Get-ReleaseBytesHash (Read-ReleaseEntry ($zip.GetEntry('application/Microsoft.Data.SqlClient.SNI.dll')))
+        $notice = [Text.Encoding]::UTF8.GetString((Read-ReleaseEntry ($zip.GetEntry('application/THIRD-PARTY-NOTICES.md'))))
+        if (-not $notice.Contains(('`Microsoft.Data.SqlClient.SNI.dll` (SHA-256 {0})' -f $sniHash))) {
+            throw "The SNI notice for $tag does not match the packaged native DLL."
+        }
         $dependencies = Read-ReleaseJson (Read-ReleaseEntry ($zip.GetEntry('application/SsrsPortal.deps.json')))
         $library = $dependencies.libraries[$companion]
         if ($null -eq $library -or $library.sha512 -cne "sha512-$($companionLock.contentHash)") {
