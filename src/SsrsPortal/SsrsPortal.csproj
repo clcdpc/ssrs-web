@@ -16,11 +16,17 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
     <!-- IdentityModel.Tokens 8.25.0 requests 10.0.2, affected by GHSA-jhxf-6qff-p2jg. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageReference Include="Microsoft.IdentityModel.Validators" Version="8.25.0" />
     <PackageReference Include="NLog" Version="6.2.2" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Preserve SqlClient 7 networking defaults before any SQL consumer initializes the driver. -->
+    <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.EnableMultiSubnetFailoverByDefault" Value="false" />
+    <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.UseOverallConnectTimeoutForPoolWait" Value="false" />
   </ItemGroup>
 
   <ItemGroup>

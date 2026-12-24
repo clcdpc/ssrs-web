@@ -236,7 +236,7 @@ function Assert-ThirdPartyNoticeInventory([byte[]] $DependencyBytes,[byte[]] $No
         if (-not $licenseReference.Success -or -not $licenseSet.Contains($licenseReference.Groups[1].Value) -or
             -not $digest.Success -or $digest.Groups[1].Value -cne $LicenseHashes[$licenseReference.Groups[1].Value]) { Stop-Release 'Release.ThirdPartyLicenseTextMissing' }
     }
-    $sni=@($packageEntries | Where-Object { $_.Name -ceq 'Microsoft.Data.SqlClient.SNI.runtime/7.1.2' })
+    $sni=@($packageEntries | Where-Object { $_.Name.StartsWith('Microsoft.Data.SqlClient.SNI.runtime/', [StringComparison]::Ordinal) })
     if ($sni.Count -and ($notice -notmatch 'Microsoft.Data.SqlClient.SNI.runtime' -or $notice -notmatch 'Microsoft.Data.SqlClient.SNI.dll' -or $notice -notmatch 'SHA-256')) {
         Stop-Release 'Release.SniNoticeMissing'
     }
