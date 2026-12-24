@@ -10,6 +10,8 @@ To commission a DEV or Production IIS host, follow the [SSRS Web Deployment and 
 
 ## Verification
 
+Both test projects use MSTest. The [portal tests](tests/SsrsPortal.Tests) run classes in parallel, with configuration, file logging and static file lifetime tests isolated using `DoNotParallelize`. The [subscription tests](tests/SsrsPortal.SubscriptionTests) run sequentially within their assembly. The [browser helper](tests/SsrsPortal.BrowserChecks) reuses the portal fixtures and runs separately from test discovery.
+
 Install the SDK in [global.json](global.json), PowerShell 7+, and Node.js 24 (the CI version). Run from the repository root:
 
 ```powershell

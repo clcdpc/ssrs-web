@@ -17,6 +17,8 @@ using SsrsPortal.Mock;
 using SsrsPortal.Services;
 using SsrsPortal.Soap;
 
+[assembly: Parallelize(Scope = ExecutionScope.ClassLevel)]
+
 namespace SsrsPortal.Tests;
 
 public sealed class Clock : TimeProvider
@@ -144,14 +146,14 @@ public sealed class PortalFactory(Dictionary<string, string?>? overrides = null,
         var page = await http.GetAsync("/TestLogin");
         if (!page.IsSuccessStatusCode)
         {
-            Assert.True(page.IsSuccessStatusCode, "Synthetic sign-in page failed: " + await page.Content.ReadAsStringAsync() +
+            Assert.IsTrue(page.IsSuccessStatusCode, "Synthetic sign-in page failed: " + await page.Content.ReadAsStringAsync() +
                 "\n" + string.Join('\n', Logs.Messages));
         }
         var doc = new HtmlParser().ParseDocument(await page.Content.ReadAsStringAsync());
         var token = doc.QuerySelector("input[name=__RequestVerificationToken]")!.GetAttribute("value")!;
         var signIn = await http.PostAsync("/TestLogin", new FormUrlEncodedContent(new Dictionary<string, string>
         { ["Profile"] = profile, ["__RequestVerificationToken"] = token }));
-        Assert.Equal(HttpStatusCode.Found, signIn.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Found, signIn.StatusCode);
         var csrf = await http.GetAsync("/api/csrf");
         if (signIn.Headers.Location?.OriginalString == "/Denied")
         {
@@ -190,7 +192,7 @@ public sealed class LoginClient(HttpClient http, string csrf) : IDisposable
         var id = await Id(name);
         using var response = await Post("/api/reports/" + id + "/run", input ?? Harness.Inputs());
         var text = await response.Content.ReadAsStringAsync();
-        Assert.True(response.IsSuccessStatusCode, text);
+        Assert.IsTrue(response.IsSuccessStatusCode, text);
         return System.Text.Json.JsonSerializer.Deserialize<RunResult>(text, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
     }
     public void Dispose() => Http.Dispose();

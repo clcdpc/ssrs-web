@@ -7,6 +7,7 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class SoapEndpointContractTests
 {
     // Fixed Microsoft contract literals, independent of the client and synthetic server.
@@ -14,15 +15,15 @@ public sealed class SoapEndpointContractTests
     private const string ManagementNamespace = "http://schemas.microsoft.com/sqlserver/reporting/2010/03/01/ReportServer";
     private const string ExecutionNamespace = "http://schemas.microsoft.com/sqlserver/2005/06/30/reporting/reportingservices";
 
-    [Theory]
-    [InlineData("GetProperties", "properties", false)]
-    [InlineData("ListChildren", "catalog", false)]
-    [InlineData("GetItemParameters", "parameters", false)]
-    [InlineData("LoadReport", "execution", true)]
-    [InlineData("SetExecutionParameters", "set-execution", true)]
-    [InlineData("GetExecutionInfo", "execution-info", true)]
-    [InlineData("Render", "render", true)]
-    [InlineData("RenderStream", "stream", true)]
+    [TestMethod]
+    [DataRow("GetProperties", "properties", false)]
+    [DataRow("ListChildren", "catalog", false)]
+    [DataRow("GetItemParameters", "parameters", false)]
+    [DataRow("LoadReport", "execution", true)]
+    [DataRow("SetExecutionParameters", "set-execution", true)]
+    [DataRow("GetExecutionInfo", "execution-info", true)]
+    [DataRow("Render", "render", true)]
+    [DataRow("RenderStream", "stream", true)]
     public async Task ClientOperationsUseLiteralDocumentedEndpointsNamespacesAndActions(string operation, string fixture, bool execution)
     {
         foreach (var server in new[] { "https://synthetic.invalid/ReportServer", "https://synthetic.invalid/ReportServer/" })
@@ -36,27 +37,30 @@ public sealed class SoapEndpointContractTests
 
             await InvokeAsync(client, operation);
 
-            if (operation == "Render") { Assert.NotEmpty(handler.UserAgent!); }
-            else { Assert.Null(handler.UserAgent); }
-            Assert.Equal(HttpMethod.Post, handler.Method);
-            Assert.Equal(execution
+            if (operation == "Render") { Assert.IsNotEmpty(handler.UserAgent!); }
+            else { Assert.IsNull(handler.UserAgent); }
+            Assert.AreEqual(HttpMethod.Post, handler.Method);
+            Assert.AreEqual(execution
                 ? "https://synthetic.invalid/ReportServer/ReportExecution2005.asmx"
                 : "https://synthetic.invalid/ReportServer/ReportService2010.asmx", handler.Endpoint);
             XNamespace ns = execution ? ExecutionNamespace : ManagementNamespace;
-            Assert.Equal("\"" + ns.NamespaceName + "/" + operation + "\"", handler.Action);
-            Assert.Equal(Soap + "Envelope", handler.Request!.Root!.Name);
-            var body = Assert.Single(handler.Request.Root.Element(Soap + "Body")!.Elements());
-            Assert.Equal(ns + operation, body.Name);
-            Assert.All(body.DescendantsAndSelf(), element => Assert.Equal(ns, element.Name.Namespace));
+            Assert.AreEqual("\"" + ns.NamespaceName + "/" + operation + "\"", handler.Action);
+            Assert.AreEqual(Soap + "Envelope", handler.Request!.Root!.Name);
+            var body = Assert.ContainsSingle(handler.Request.Root.Element(Soap + "Body")!.Elements());
+            Assert.AreEqual(ns + operation, body.Name);
+            foreach (var element in body.DescendantsAndSelf())
+            {
+                Assert.AreEqual(ns, element.Name.Namespace);
+            }
         }
     }
 
-    [Theory]
-    [InlineData("https://synthetic.invalid/ReportServer/ReportService2010.asmx", false, true)]
-    [InlineData("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", true, true)]
-    [InlineData("https://synthetic.invalid/ReportServer/ReportingService2010.asmx", false, false)]
-    [InlineData("https://synthetic.invalid/ReportServer/ReportService2010.asmx", true, false)]
-    [InlineData("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", false, false)]
+    [TestMethod]
+    [DataRow("https://synthetic.invalid/ReportServer/ReportService2010.asmx", false, true)]
+    [DataRow("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", true, true)]
+    [DataRow("https://synthetic.invalid/ReportServer/ReportingService2010.asmx", false, false)]
+    [DataRow("https://synthetic.invalid/ReportServer/ReportService2010.asmx", true, false)]
+    [DataRow("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", false, false)]
     public async Task MockAcceptsOnlyTheDocumentedEndpointForEachService(string endpoint, bool execution, bool accepted)
     {
         using var handler = new SyntheticSsrsHandler();
@@ -75,19 +79,19 @@ public sealed class SoapEndpointContractTests
 
         using var response = await http.SendAsync(request);
 
-        Assert.Equal(accepted ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
-        var result = Assert.Single(XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!.Element(Soap + "Body")!.Elements());
+        Assert.AreEqual(accepted ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, response.StatusCode);
+        var result = Assert.ContainsSingle(XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!.Element(Soap + "Body")!.Elements());
         if (accepted)
         {
-            Assert.Equal(execution
+            Assert.AreEqual(execution
                 ? XName.Get("LoadReportResponse", ExecutionNamespace)
                 : XName.Get("ListChildrenResponse", ManagementNamespace), result.Name);
-            Assert.Single(handler.Observations);
+            Assert.ContainsSingle(handler.Observations);
         }
         else
         {
-            Assert.Equal(Soap + "Fault", result.Name);
-            Assert.Empty(handler.Observations);
+            Assert.AreEqual(Soap + "Fault", result.Name);
+            Assert.IsEmpty(handler.Observations);
         }
     }
 

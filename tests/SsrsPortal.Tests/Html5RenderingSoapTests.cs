@@ -8,6 +8,7 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class Html5RenderingSoapTests
 {
     // Independent, literal value from the operator's successful DEV experiment.
@@ -16,9 +17,9 @@ public sealed class Html5RenderingSoapTests
     private static readonly XNamespace E = "http://schemas.microsoft.com/sqlserver/2005/06/30/reporting/reportingservices";
     private static readonly XNamespace S = "http://schemas.xmlsoap.org/soap/envelope/";
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData(Callback)]
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(Callback)]
     public async Task Html5UsesVerifiedHttpHeaderAndPreservesSoapAndDeviceSettings(string? callback)
     {
         using var handler = new RecordingHandler();
@@ -27,31 +28,31 @@ public sealed class Html5RenderingSoapTests
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
         await new SsrsClient(transport, options).RenderAsync("literal-execution", "HTML5", 3, default, callback);
 
-        Assert.Equal(BrowserUserAgent, handler.UserAgent);
-        Assert.Equal(HttpMethod.Post, handler.Method);
-        Assert.Equal("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", handler.Endpoint);
-        Assert.Equal("\"" + E + "/Render\"", handler.Action);
-        Assert.Equal("text/xml; charset=utf-8", handler.ContentType);
+        Assert.AreEqual(BrowserUserAgent, handler.UserAgent);
+        Assert.AreEqual(HttpMethod.Post, handler.Method);
+        Assert.AreEqual("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", handler.Endpoint);
+        Assert.AreEqual("\"" + E + "/Render\"", handler.Action);
+        Assert.AreEqual("text/xml; charset=utf-8", handler.ContentType);
         var root = handler.Request!.Root!;
-        Assert.Equal("literal-execution", root.Element(S + "Header")!.Element(E + "ExecutionHeader")!.Element(E + "ExecutionID")!.Value);
-        var body = Assert.Single(root.Element(S + "Body")!.Elements());
-        Assert.Equal(E + "Render", body.Name);
-        Assert.Equal(new[] { E + "Format", E + "DeviceInfo" }, body.Elements().Select(e => e.Name));
-        Assert.Equal("HTML5", body.Element(E + "Format")!.Value);
+        Assert.AreEqual("literal-execution", root.Element(S + "Header")!.Element(E + "ExecutionHeader")!.Element(E + "ExecutionID")!.Value);
+        var body = Assert.ContainsSingle(root.Element(S + "Body")!.Elements());
+        Assert.AreEqual(E + "Render", body.Name);
+        Assert.AreSequenceEqual(new[] { E + "Format", E + "DeviceInfo" }, body.Elements().Select(e => e.Name));
+        Assert.AreEqual("HTML5", body.Element(E + "Format")!.Value);
         var device = XElement.Parse(body.Element(E + "DeviceInfo")!.Value);
-        Assert.Equal(callback is null ? new[] { "HTMLFragment", "Section" } : ["HTMLFragment", "Section", "ActionScript"],
+        Assert.AreSequenceEqual(callback is null ? new[] { "HTMLFragment", "Section" } : ["HTMLFragment", "Section", "ActionScript"],
             device.Elements().Select(e => e.Name.LocalName));
-        Assert.Equal("True", device.Element("HTMLFragment")!.Value);
-        Assert.Equal("3", device.Element("Section")!.Value);
-        Assert.Equal(callback, device.Element("ActionScript")?.Value);
-        Assert.Empty(http.DefaultRequestHeaders.UserAgent);
+        Assert.AreEqual("True", device.Element("HTMLFragment")!.Value);
+        Assert.AreEqual("3", device.Element("Section")!.Value);
+        Assert.AreEqual(callback, device.Element("ActionScript")?.Value);
+        Assert.IsEmpty(http.DefaultRequestHeaders.UserAgent);
     }
 
-    [Theory]
-    [InlineData("PDF")]
-    [InlineData("EXCELOPENXML")]
-    [InlineData("WORDOPENXML")]
-    [InlineData("CSV")]
+    [TestMethod]
+    [DataRow("PDF")]
+    [DataRow("EXCELOPENXML")]
+    [DataRow("WORDOPENXML")]
+    [DataRow("CSV")]
     public async Task ExportsAfterInteractiveRenderDoNotInheritHeaderOrDeviceSettings(string format)
     {
         using var handler = new RecordingHandler();
@@ -60,15 +61,15 @@ public sealed class Html5RenderingSoapTests
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
         var client = new SsrsClient(transport, options);
         await client.RenderAsync("literal-execution", "HTML5", 2, default, Callback);
-        Assert.Equal(BrowserUserAgent, handler.UserAgent);
+        Assert.AreEqual(BrowserUserAgent, handler.UserAgent);
         await client.RenderAsync("literal-execution", format, 2, default, Callback);
-        Assert.Null(handler.UserAgent);
-        Assert.Equal(format, handler.Request!.Descendants(E + "Format").Single().Value);
-        Assert.Equal("<DeviceInfo/>", handler.Request.Descendants(E + "DeviceInfo").Single().Value);
-        Assert.Empty(http.DefaultRequestHeaders.UserAgent);
+        Assert.IsNull(handler.UserAgent);
+        Assert.AreEqual(format, handler.Request!.Descendants(E + "Format").Single().Value);
+        Assert.AreEqual("<DeviceInfo/>", handler.Request.Descendants(E + "DeviceInfo").Single().Value);
+        Assert.IsEmpty(http.DefaultRequestHeaders.UserAgent);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task Html5HeaderIsDeterministicWithoutChangingSharedHttpClientDefaults()
     {
         using var handler = new RecordingHandler();
@@ -78,17 +79,17 @@ public sealed class Html5RenderingSoapTests
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
         var client = new SsrsClient(transport, options);
         await client.RenderAsync("literal-execution", "HTML5", 1, default, Callback);
-        Assert.Equal(BrowserUserAgent, handler.UserAgent);
+        Assert.AreEqual(BrowserUserAgent, handler.UserAgent);
         await client.RenderAsync("literal-execution", "PDF", 1, default);
-        Assert.Equal("SyntheticCaller/1.0", handler.UserAgent);
-        Assert.Equal("SyntheticCaller/1.0", http.DefaultRequestHeaders.UserAgent.ToString());
+        Assert.AreEqual("SyntheticCaller/1.0", handler.UserAgent);
+        Assert.AreEqual("SyntheticCaller/1.0", http.DefaultRequestHeaders.UserAgent.ToString());
     }
 
-    [Theory]
-    [InlineData("normal", false)]
-    [InlineData("normal", true)]
-    [InlineData("reportviewer", false)]
-    [InlineData("reportviewer", true)]
+    [TestMethod]
+    [DataRow("normal", false)]
+    [DataRow("normal", true)]
+    [DataRow("reportviewer", false)]
+    [DataRow("reportviewer", true)]
     public async Task SyntheticRendererOmitsInteractiveControlsWhenRequiredHeaderIsRemoved(string behavior, bool stripHeader)
     {
         using var mock = new SyntheticSsrsHandler();
@@ -102,11 +103,11 @@ public sealed class Html5RenderingSoapTests
         var result = await client.RenderAsync(execution.ExecutionId, "HTML5", 1, default, Callback);
         var html = Encoding.UTF8.GetString(result.Bytes);
         var document = new HtmlParser().ParseDocument(html);
-        Assert.Equal(!stripHeader, document.QuerySelectorAll("a[onclick] > img").Length > 0);
-        Assert.Equal(!stripHeader, html.Contains(Callback, StringComparison.Ordinal));
-        Assert.Equal(!stripHeader, html.Contains("TogglePlus", StringComparison.Ordinal));
+        Assert.AreEqual(!stripHeader, document.QuerySelectorAll("a[onclick] > img").Length > 0);
+        Assert.AreEqual(!stripHeader, html.Contains(Callback, StringComparison.Ordinal));
+        Assert.AreEqual(!stripHeader, html.Contains("TogglePlus", StringComparison.Ordinal));
         if (behavior == "reportviewer") { Assert.Contains("15", document.QuerySelector("table.system-items")!.TextContent); }
-        Assert.Equal(stripHeader ? "" : BrowserUserAgent, Assert.Single(mock.Observations, o => o.Operation == "Render").UserAgent);
+        Assert.AreEqual(stripHeader ? "" : BrowserUserAgent, Assert.ContainsSingle(o => o.Operation == "Render", mock.Observations).UserAgent);
     }
 
     private sealed class HeaderFilter(HttpMessageHandler inner, bool stripHeader) : DelegatingHandler(inner)

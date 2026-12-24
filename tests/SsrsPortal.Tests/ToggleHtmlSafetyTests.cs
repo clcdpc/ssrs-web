@@ -6,6 +6,7 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class ToggleHtmlSafetyTests
 {
     private const string Callback = "SsrsPortalAction_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -21,42 +22,42 @@ public sealed class ToggleHtmlSafetyTests
         return (new HtmlParser().ParseDocument(safe), safe);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void ActionScriptReplacementPreservesAdjacentNumericCellValues(bool expanded)
     {
         using var h = new Harness(); var context = Context();
         var (doc, safe) = Sanitize(h, $"<table><tr><td><a onclick=\"{Action()}\">{Icon(expanded)}</a><div>15</div></td><td>3</td></tr></table>", context);
-        var button = Assert.Single(doc.QuerySelectorAll("button"));
-        Assert.Equal("15", button.NextElementSibling!.TextContent);
-        Assert.Equal("3", doc.QuerySelectorAll("td")[1].TextContent);
-        Assert.Equal(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
+        var button = Assert.ContainsSingle(doc.QuerySelectorAll("button"));
+        Assert.AreEqual("15", button.NextElementSibling!.TextContent);
+        Assert.AreEqual("3", doc.QuerySelectorAll("td")[1].TextContent);
+        Assert.AreEqual(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
         Assert.DoesNotContain(Callback, safe); Assert.DoesNotContain(Id, safe);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void DocumentedCallbackProducesOnlyPortalOwnedActionAndAccurateIconState(bool expanded)
     {
         using var h = new Harness(); var context = Context();
         var (doc, safe) = Sanitize(h, $"<a tabindex='1' id='{Id}' onclick=\"{Action()}\" onkeypress=\"if(event.keyCode == 13 || event.which == 13){{{Action()}}}\">{Icon(expanded)}</a>", context);
-        var button = Assert.Single(doc.QuerySelectorAll("button"));
-        Assert.Equal("button", button.GetAttribute("type"));
-        Assert.Equal(expanded ? "true" : "false", button.GetAttribute("aria-expanded"));
-        Assert.Equal(expanded ? "Collapse report group" : "Expand report group", button.GetAttribute("aria-label"));
-        Assert.Equal(expanded ? "−" : "+", button.TextContent);
-        Assert.Equal(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
-        Assert.Matches("^[0-9a-f]{64}$", button.GetAttribute("data-portal-focus"));
-        Assert.Equal("7", doc.QuerySelector("meta[name=ssrs-portal-revision]")!.GetAttribute("content"));
+        var button = Assert.ContainsSingle(doc.QuerySelectorAll("button"));
+        Assert.AreEqual("button", button.GetAttribute("type"));
+        Assert.AreEqual(expanded ? "true" : "false", button.GetAttribute("aria-expanded"));
+        Assert.AreEqual(expanded ? "Collapse report group" : "Expand report group", button.GetAttribute("aria-label"));
+        Assert.AreEqual(expanded ? "−" : "+", button.TextContent);
+        Assert.AreEqual(Id, context.Actions[button.GetAttribute("data-portal-toggle")!]);
+        Assert.MatchesRegex("^[0-9a-f]{64}$", button.GetAttribute("data-portal-focus"));
+        Assert.AreEqual("7", doc.QuerySelector("meta[name=ssrs-portal-revision]")!.GetAttribute("content"));
         foreach (var forbidden in new[] { Id, "private-execution", Server, "onclick", "onkeypress", "javascript:", Callback, "<script" }) { Assert.DoesNotContain(forbidden, safe); }
     }
 
-    [Theory]
-    [InlineData("absolute")]
-    [InlineData("root-relative")]
-    [InlineData("query-relative")]
+    [TestMethod]
+    [DataRow("absolute")]
+    [DataRow("root-relative")]
+    [DataRow("query-relative")]
     public void SessionBoundReportUrlSupportsEncodedNamesAndRelativeRepresentations(string kind)
     {
         using var h = new Harness(); var context = Context();
@@ -64,32 +65,32 @@ public sealed class ToggleHtmlSafetyTests
         if (kind == "root-relative") { href = href.Replace("https://synthetic.invalid", "", StringComparison.Ordinal); }
         if (kind == "query-relative") { href = href.Replace(Server, "", StringComparison.Ordinal); }
         var (doc, _) = Sanitize(h, $"<a href='{href}'>{Icon()}</a>", context);
-        Assert.Single(doc.QuerySelectorAll("button[data-portal-toggle]")); Assert.Equal(Id, Assert.Single(context.Actions).Value);
+        Assert.ContainsSingle(doc.QuerySelectorAll("button[data-portal-toggle]")); Assert.AreEqual(Id, Assert.ContainsSingle(context.Actions).Value);
     }
 
-    [Fact]
+    [TestMethod]
     public void LegacyReportUrlRetainsSupportForReportPathsContainingLiteralSpaces()
     {
         using var h = new Harness(); var context = Context() with { ReportPath = "/Training/Reports/Example With Space" };
         var href = Link().Replace("%2FTraining%2FReports%2FExample", "/Training/Reports/Example With Space", StringComparison.Ordinal);
         var (doc, _) = Sanitize(h, $"<a href='{href}'>{Icon()}</a>", context);
-        Assert.Single(doc.QuerySelectorAll("button")); Assert.Equal(Id, Assert.Single(context.Actions).Value);
+        Assert.ContainsSingle(doc.QuerySelectorAll("button")); Assert.AreEqual(Id, Assert.ContainsSingle(context.Actions).Value);
     }
 
-    [Theory]
-    [InlineData("wrong-callback")]
-    [InlineData("prefix-code")]
-    [InlineData("suffix-code")]
-    [InlineData("other-action")]
-    [InlineData("escape")]
-    [InlineData("entity-escape")]
-    [InlineData("too-long")]
-    [InlineData("ambiguous-href")]
-    [InlineData("extra-image")]
-    [InlineData("fake-icon")]
-    [InlineData("remote-icon")]
-    [InlineData("bad-keypress")]
-    [InlineData("forged-data")]
+    [TestMethod]
+    [DataRow("wrong-callback")]
+    [DataRow("prefix-code")]
+    [DataRow("suffix-code")]
+    [DataRow("other-action")]
+    [DataRow("escape")]
+    [DataRow("entity-escape")]
+    [DataRow("too-long")]
+    [DataRow("ambiguous-href")]
+    [DataRow("extra-image")]
+    [DataRow("fake-icon")]
+    [DataRow("remote-icon")]
+    [DataRow("bad-keypress")]
+    [DataRow("forged-data")]
     public void DisguisedScriptAndUnrecognizedCallbackMetadataRemainInert(string kind)
     {
         using var h = new Harness(); var context = Context();
@@ -109,23 +110,23 @@ public sealed class ToggleHtmlSafetyTests
         var html = kind == "forged-data" ? "<button type='button' data-portal-toggle='forged'>+</button><a data-portal-toggle='forged'>+</a>" :
             $"<a onclick=\"{action}\"{extra}>{icon}{(kind == "extra-image" ? Icon() : "")}</a>";
         var (doc, safe) = Sanitize(h, html, context);
-        Assert.Empty(context.Actions); Assert.Empty(doc.QuerySelectorAll("button,[data-portal-toggle]"));
-        Assert.Empty(doc.QuerySelectorAll("[onclick],[onkeypress],[href],script"));
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(doc.QuerySelectorAll("button,[data-portal-toggle]"));
+        Assert.IsEmpty(doc.QuerySelectorAll("[onclick],[onkeypress],[href],script"));
         Assert.DoesNotContain(Server, safe); Assert.DoesNotContain("private-execution", safe);
     }
 
-    [Theory]
-    [InlineData("foreign-session")]
-    [InlineData("foreign-report")]
-    [InlineData("foreign-origin")]
-    [InlineData("duplicate-toggle")]
-    [InlineData("duplicate-session")]
-    [InlineData("other-command")]
-    [InlineData("other-format")]
-    [InlineData("unknown-field")]
-    [InlineData("missing-session")]
-    [InlineData("injected-id")]
-    [InlineData("fragment")]
+    [TestMethod]
+    [DataRow("foreign-session")]
+    [DataRow("foreign-report")]
+    [DataRow("foreign-origin")]
+    [DataRow("duplicate-toggle")]
+    [DataRow("duplicate-session")]
+    [DataRow("other-command")]
+    [DataRow("other-format")]
+    [DataRow("unknown-field")]
+    [DataRow("missing-session")]
+    [DataRow("injected-id")]
+    [DataRow("fragment")]
     public void UrlRecognitionRejectsForeignMalformedAmbiguousOrUnsupportedActions(string kind)
     {
         using var h = new Harness(); var context = Context();
@@ -145,50 +146,50 @@ public sealed class ToggleHtmlSafetyTests
             _ => throw new InvalidOperationException()
         };
         var (doc, _) = Sanitize(h, $"<a href='{link}'>{Icon()}</a>", context);
-        Assert.Empty(context.Actions); Assert.Empty(doc.QuerySelectorAll("button,[href]"));
-        Assert.Equal("true", doc.QuerySelector("a")!.GetAttribute("aria-disabled"));
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(doc.QuerySelectorAll("button,[href]"));
+        Assert.AreEqual("true", doc.QuerySelector("a")!.GetAttribute("aria-disabled"));
     }
 
-    [Fact]
+    [TestMethod]
     public void ContradictoryDuplicateActionsAreInertAndMatchingDuplicatesShareOnlyFocusIdentity()
     {
         using var h = new Harness(); var context = Context();
         var (doc, _) = Sanitize(h, $"<a onclick=\"{Action()}\">{Icon()}</a><a href='{Link()}'>{Icon(true)}</a>", context);
-        Assert.Empty(context.Actions); Assert.Empty(doc.QuerySelectorAll("button"));
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(doc.QuerySelectorAll("button"));
         var matching = Context();
         (doc, _) = Sanitize(h, $"<a onclick=\"{Action()}\">{Icon()}</a><a href='{Link()}'>{Icon()}</a>", matching);
-        Assert.Equal(2, matching.Actions.Count);
-        Assert.Single(doc.QuerySelectorAll("button").Select(b => b.GetAttribute("data-portal-focus")).Distinct());
-        Assert.Equal(2, doc.QuerySelectorAll("button").Select(b => b.GetAttribute("data-portal-toggle")).Distinct().Count());
+        Assert.AreEqual(2, matching.Actions.Count);
+        Assert.ContainsSingle(doc.QuerySelectorAll("button").Select(b => b.GetAttribute("data-portal-focus")).Distinct());
+        Assert.AreEqual(2, doc.QuerySelectorAll("button").Select(b => b.GetAttribute("data-portal-toggle")).Distinct().Count());
     }
 
-    [Fact]
+    [TestMethod]
     public void ActionRegistrationIsBoundedAndFocusKeysArePrivateToSession()
     {
         using var h = new Harness(o => o.MaxToggleActions = 1); var context = Context();
-        Assert.Equal("limit", Assert.Throws<PortalException>(() => Sanitize(h,
+        Assert.AreEqual("limit", Assert.ThrowsExactly<PortalException>(() => Sanitize(h,
             $"<a onclick=\"{Action()}\">{Icon()}</a><a href='{Link("other")}'>" + Icon() + "</a>", context)).Code);
-        Assert.Empty(context.Actions);
+        Assert.IsEmpty(context.Actions);
         var first = new ReportToggle(Id, false, "test").FocusKey(context.Key);
-        Assert.NotEqual(first, new ReportToggle(Id, false, "test").FocusKey(new byte[32]));
+        Assert.AreNotEqual(first, new ReportToggle(Id, false, "test").FocusKey(new byte[32]));
     }
 
-    [Theory]
-    [InlineData("form")]
-    [InlineData("svg")]
+    [TestMethod]
+    [DataRow("form")]
+    [DataRow("svg")]
     public void ControlsRemovedWithUntrustedAncestorsDoNotRegisterActions(string tag)
     {
         using var h = new Harness(); var context = Context();
         var (doc, _) = Sanitize(h, $"<{tag}><a onclick=\"{Action()}\">{Icon()}</a></{tag}>", context);
-        Assert.Empty(context.Actions); Assert.Empty(doc.QuerySelectorAll("button"));
+        Assert.IsEmpty(context.Actions); Assert.IsEmpty(doc.QuerySelectorAll("button"));
     }
 
-    [Fact]
+    [TestMethod]
     public void RuntimeDomIdsAreRemovedAndLabelsUseBoundedCellContext()
     {
         using var h = new Harness(); var context = Context();
         var (doc, html) = Sanitize(h, $"<table><tr><td id='{Id}'><a onclick=\"{Action()}\">{Icon()}</a> Library</td></tr></table>", context);
-        Assert.Null(doc.QuerySelector("td[id]")); Assert.DoesNotContain(Id, html);
-        Assert.Equal("Expand report group: Library", doc.QuerySelector("button")!.GetAttribute("aria-label"));
+        Assert.IsNull(doc.QuerySelector("td[id]")); Assert.DoesNotContain(Id, html);
+        Assert.AreEqual("Expand report group: Library", doc.QuerySelector("button")!.GetAttribute("aria-label"));
     }
 }

@@ -1,11 +1,11 @@
 using System.Diagnostics;
-using Xunit.Abstractions;
 
 namespace SsrsPortal.Tests;
 
-public sealed class BrowserRunnerTests(ITestOutputHelper output)
+[TestClass]
+public sealed class BrowserRunnerTests(TestContext output)
 {
-    [Fact]
+    [TestMethod]
     public async Task MultipleDotnetCandidatesLaunchTheFirstExecutableInsteadOfJoiningPaths()
     {
         var repository = FindRepository();
@@ -47,7 +47,7 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             .Split(Path.PathSeparator)
             .Select(directory => Path.Combine(directory, executable))
             .FirstOrDefault(File.Exists);
-        Assert.True(pwsh is not null, "The cross-platform browser harness requires installed PowerShell 7.");
+        Assert.IsTrue(pwsh is not null, "The cross-platform browser harness requires installed PowerShell 7.");
         var start = new ProcessStartInfo(pwsh!)
         {
             WorkingDirectory = workspace,
@@ -69,7 +69,7 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             await process.WaitForExitAsync(deadline.Token);
             var diagnostics = await stdout + await stderr;
             output.WriteLine(diagnostics);
-            Assert.True(process.ExitCode == 0, diagnostics);
+            Assert.IsTrue(process.ExitCode == 0, diagnostics);
             Assert.Contains("Synthetic HTTPS portal:", diagnostics);
             Assert.Contains("SDK-RESOLUTION-PASS", diagnostics);
         }
@@ -84,9 +84,9 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task PrerequisiteFailureRestoresEnvironmentIncludingAbsentAndEmptyValues(bool initiallyEmpty)
     {
         var repository = FindRepository();
@@ -131,7 +131,7 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             .Split(Path.PathSeparator)
             .Select(directory => Path.Combine(directory, executable))
             .FirstOrDefault(File.Exists);
-        Assert.True(pwsh is not null, "The cross-platform browser harness requires installed PowerShell 7.");
+        Assert.IsTrue(pwsh is not null, "The cross-platform browser harness requires installed PowerShell 7.");
         var start = new ProcessStartInfo(pwsh!)
         {
             WorkingDirectory = workspace,
@@ -154,7 +154,7 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             await process.WaitForExitAsync(deadline.Token);
             var diagnostics = await stdout + await stderr;
             output.WriteLine(diagnostics);
-            Assert.True(process.ExitCode == 0, diagnostics);
+            Assert.IsTrue(process.ExitCode == 0, diagnostics);
             Assert.Contains("FAILURE-RESTORATION-PASS", diagnostics);
         }
         finally
@@ -168,7 +168,8 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
         }
     }
 
-    [WindowsPowerShellFact]
+    [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
     public async Task WindowsPowerShellFailsBeforeBrowserRunnerSetupWithPwshInstruction()
     {
         var repository = FindRepository();
@@ -185,7 +186,7 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
         await File.WriteAllTextAsync(Path.Combine(commandDirectory, "dotnet.cmd"), "@echo off\r\nexit /b 97\r\n");
         var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
             "WindowsPowerShell", "v1.0", "powershell.exe");
-        Assert.True(File.Exists(powershell), "This Windows regression requires installed Windows PowerShell 5.1.");
+        Assert.IsTrue(File.Exists(powershell), "This Windows regression requires installed Windows PowerShell 5.1.");
         var start = new ProcessStartInfo(powershell)
         {
             WorkingDirectory = workspace,
@@ -210,11 +211,11 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             timer.Stop();
             var diagnostics = await stdout + await stderr;
             output.WriteLine($"Windows PowerShell exited {process.ExitCode} after {timer.Elapsed.TotalSeconds:F2}s: {diagnostics}");
-            Assert.NotEqual(0, process.ExitCode);
+            Assert.AreNotEqual(0, process.ExitCode);
             Assert.Contains("PowerShell 7 or later", diagnostics);
             Assert.Contains("pwsh -NoProfile -File ./scripts/Test-Portal.ps1", diagnostics);
             Assert.DoesNotContain("Synthetic portal did not become ready", diagnostics);
-            Assert.False(Directory.Exists(Path.Combine(workspace, "artifacts")), "Unsupported PowerShell must stop before runner setup.");
+            Assert.IsFalse(Directory.Exists(Path.Combine(workspace, "artifacts")), "Unsupported PowerShell must stop before runner setup.");
         }
         finally
         {
@@ -237,16 +238,5 @@ public sealed class BrowserRunnerTests(ITestOutputHelper output)
             }
         }
         throw new DirectoryNotFoundException("Cannot locate scripts/Test-Portal.ps1 for the runner regression.");
-    }
-
-    private sealed class WindowsPowerShellFactAttribute : FactAttribute
-    {
-        public WindowsPowerShellFactAttribute()
-        {
-            if (!OperatingSystem.IsWindows())
-            {
-                Skip = "Windows PowerShell 5.1 prerequisite behavior requires Windows.";
-            }
-        }
     }
 }

@@ -20,10 +20,11 @@ using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace SsrsPortal.Tests;
 
-[Collection(EnvironmentSensitiveCollection.Name)] // Actual stderr capture must exclude concurrent tests.
+[TestClass]
+[DoNotParallelize] // Actual stderr capture must exclude concurrent tests.
 public sealed class FileLoggingTests
 {
-    [Fact]
+    [TestMethod]
     public async Task ILoggerWritesCategoryTemplatePropertiesScopesAndFullExceptionChainOnce()
     {
         await using var host = new PortalFactory();
@@ -39,11 +40,11 @@ public sealed class FileLoggingTests
         {
             Assert.Contains(expected, text);
         }
-        Assert.Single(Regex.Matches(text, "Message=Execution diagnostic sentinel"));
-        Assert.Matches(@"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} [+-]\d{2}:\d{2} \[ERROR\]", text);
+        Assert.ContainsSingle(Regex.Matches(text, "Message=Execution diagnostic sentinel"));
+        Assert.MatchesRegex(@"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} [+-]\d{2}:\d{2} \[ERROR\]", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task DefaultLevelsCaptureApplicationDebugAndSuppressFrameworkInformation()
     {
         await using var host = new PortalFactory(); using var browser = host.Browser();
@@ -57,7 +58,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("framework information sentinel", text); Assert.DoesNotContain("http information sentinel", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ExternalFileControlsLevelsAndRetentionAndCannotBeOverriddenByHostSettings()
     {
         await using var host = new PortalFactory(new()
@@ -74,30 +75,30 @@ public sealed class FileLoggingTests
         var logger = Logger(host); logger.LogDebug("filtered debug sentinel"); logger.LogWarning("retained warning sentinel");
         var text = Read(host);
         Assert.DoesNotContain("filtered debug sentinel", text); Assert.Contains("retained warning sentinel", text);
-        Assert.True(File.Exists(retained));
-        Assert.False(File.Exists(expired));
+        Assert.IsTrue(File.Exists(retained));
+        Assert.IsFalse(File.Exists(expired));
     }
 
-    [Fact]
+    [TestMethod]
     public void ProductionDirectoryUsesCommonApplicationDataWithConfigAndLogsAsSiblings()
     {
         var paths = ClcApplicationPaths.Resolve(Program.ApplicationDirectoryName);
         var expected = Path.Combine(paths.ApplicationDataDirectory, "Logs");
-        Assert.Equal(expected, ApplicationLogging.ConventionalDirectory);
-        Assert.Equal(paths.ConfigurationFilePath, ExternalConfigurationLoader.ConventionalPath);
-        Assert.Equal(paths.ApplicationDataDirectory, Path.GetDirectoryName(Path.GetDirectoryName(ExternalConfigurationLoader.ConventionalPath)));
+        Assert.AreEqual(expected, ApplicationLogging.ConventionalDirectory);
+        Assert.AreEqual(paths.ConfigurationFilePath, ExternalConfigurationLoader.ConventionalPath);
+        Assert.AreEqual(paths.ApplicationDataDirectory, Path.GetDirectoryName(Path.GetDirectoryName(ExternalConfigurationLoader.ConventionalPath)));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task FilesAreCreatedInFixtureDirectoryAndSurviveHostShutdownWithLifecycleEvents()
     {
         using var configuration = new TestConfigurationFile();
         var directory = Path.Combine(Path.GetDirectoryName(configuration.Path)!, "Logs");
-        Assert.False(Directory.Exists(directory));
+        Assert.IsFalse(Directory.Exists(directory));
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development", Args = ["--SsrsPortal:TestConfigurationFile", configuration.Path] });
         using var output = new StderrCapture();
         using var logging = ApplicationLogging.Create(builder);
-        Assert.False(Directory.Exists(directory));
+        Assert.IsFalse(Directory.Exists(directory));
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
         builder.Services.AddHostedService<DisposalLoggingService>();
         builder.WebHost.UseSetting("urls", "http://127.0.0.1:0");
@@ -113,107 +114,107 @@ public sealed class FileLoggingTests
         Assert.Contains("Application bootstrap started", output.ToString()); Assert.DoesNotContain("Application bootstrap started", text);
         Assert.Contains("Application started", text); Assert.Contains("SERVICE_STOP_SENTINEL", text); Assert.Contains("SERVICE_DISPOSAL_SENTINEL", text);
         Assert.Contains("Application stopping", text); Assert.Contains("Application stopped", text); Assert.Contains("survives shutdown sentinel", text);
-        Assert.True(File.Exists(Path.Combine(directory, ".clc-logging-writer.lock")));
-        Assert.All(Directory.GetFiles(directory), path =>
+        Assert.IsTrue(File.Exists(Path.Combine(directory, ".clc-logging-writer.lock")));
+        foreach (var path in Directory.GetFiles(directory))
         {
             if (Path.GetFileName(path) != ".clc-logging-writer.lock")
             {
-                Assert.Matches(@"^\d{4}-\d{2}-\d{2}\.log$", Path.GetFileName(path));
+                Assert.MatchesRegex(@"^\d{4}-\d{2}-\d{2}\.log$", Path.GetFileName(path));
             }
-        });
+        }
         // Closed handles permit deletion, as required by fixture cleanup and recycling.
         foreach (var path in Directory.GetFiles(directory)) { using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
     }
 
-    [Theory]
-    [InlineData("Logging:File:Rotation", "Hourly")]
-    [InlineData("Logging:File:Rotation", "Daily")]
-    [InlineData("Logging:File:MaxArchiveFiles", "17")]
-    [InlineData("Logging:File:MaxArchiveFiles", "0")]
-    [InlineData("Logging:File:MaxArchiveFiles", "10001")]
-    [InlineData("Logging:File:MaxArchiveFiles", "1.5")]
-    [InlineData("Logging:File:MaxArchiveFiles", "SECRET_ARCHIVE_SENTINEL")]
-    [InlineData("Logging:File:RetentionDays", "-1")]
-    [InlineData("Logging:File:RetentionDays", "0")]
-    [InlineData("Logging:File:RetentionDays", "3651")]
-    [InlineData("Logging:File:MaxFileSizeBytes", "52428800")]
-    [InlineData("Logging:File:MaxFileSizeBytes", "0")]
-    [InlineData("Logging:File:MaxFileSizeBytes", "-100")]
-    [InlineData("Logging:File:MaxFileSizeBytes", "1073741825")]
-    [InlineData("Logging:File:MaxFileSizeBytes", "SECRET_SIZE_SENTINEL")]
-    [InlineData("Logging:File:Enabled", "SECRET_BOOLEAN_SENTINEL")]
-    [InlineData("Logging:File:Path", "SECRET_PATH_SENTINEL")]
-    [InlineData("Logging:LogLevel:SsrsPortal", "SECRET_LEVEL_SENTINEL")]
-    [InlineData("Logging:LogLevel:SsrsPortal", "1")]
+    [TestMethod]
+    [DataRow("Logging:File:Rotation", "Hourly")]
+    [DataRow("Logging:File:Rotation", "Daily")]
+    [DataRow("Logging:File:MaxArchiveFiles", "17")]
+    [DataRow("Logging:File:MaxArchiveFiles", "0")]
+    [DataRow("Logging:File:MaxArchiveFiles", "10001")]
+    [DataRow("Logging:File:MaxArchiveFiles", "1.5")]
+    [DataRow("Logging:File:MaxArchiveFiles", "SECRET_ARCHIVE_SENTINEL")]
+    [DataRow("Logging:File:RetentionDays", "-1")]
+    [DataRow("Logging:File:RetentionDays", "0")]
+    [DataRow("Logging:File:RetentionDays", "3651")]
+    [DataRow("Logging:File:MaxFileSizeBytes", "52428800")]
+    [DataRow("Logging:File:MaxFileSizeBytes", "0")]
+    [DataRow("Logging:File:MaxFileSizeBytes", "-100")]
+    [DataRow("Logging:File:MaxFileSizeBytes", "1073741825")]
+    [DataRow("Logging:File:MaxFileSizeBytes", "SECRET_SIZE_SENTINEL")]
+    [DataRow("Logging:File:Enabled", "SECRET_BOOLEAN_SENTINEL")]
+    [DataRow("Logging:File:Path", "SECRET_PATH_SENTINEL")]
+    [DataRow("Logging:LogLevel:SsrsPortal", "SECRET_LEVEL_SENTINEL")]
+    [DataRow("Logging:LogLevel:SsrsPortal", "1")]
     public async Task InvalidOptionsFailStartupSafelyAndAreCapturedByBootstrap(string key, string value)
     {
         using var output = new StderrCapture();
         await using var host = new PortalFactory(new() { [key] = value });
-        var exception = Assert.Throws<InvalidOperationException>(() => host.Browser());
-        Assert.Null(exception.InnerException);
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
+        Assert.IsNull(exception.InnerException);
         var text = output.ToString();
-        Assert.False(Directory.Exists(DirectoryFor(host)));
+        Assert.IsFalse(Directory.Exists(DirectoryFor(host)));
         Assert.Contains("Application startup or hosting failed", text); Assert.Contains("Logging", text);
         Assert.DoesNotContain("SECRET_", text + exception);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task BootstrapRecordsMissingOrMalformedConfigurationWithoutEchoingSecrets(bool malformed)
     {
         using var output = new StderrCapture();
         await using var host = new PortalFactory();
         if (malformed) { File.WriteAllText(host.ConfigurationFile.Path, "{\"ClientSecret\":\"SECRET_JSON_SENTINEL\",SECRET_PARSE_SENTINEL}"); }
         else { File.Delete(host.ConfigurationFile.Path); }
-        Assert.Throws<InvalidOperationException>(() => host.Browser());
+        Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
         var text = output.ToString();
-        Assert.False(Directory.Exists(DirectoryFor(host)));
+        Assert.IsFalse(Directory.Exists(DirectoryFor(host)));
         Assert.Contains("Application bootstrap started", text); Assert.Contains("Application startup or hosting failed", text);
         Assert.Contains(malformed ? "invalid JSON" : "configuration file is missing", text);
         Assert.DoesNotContain("SECRET_", text);
-        Assert.Single(Regex.Matches(text, "Message=Application startup or hosting failed"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=Application startup or hosting failed"));
     }
 
-    [Fact]
+    [TestMethod]
     public void UnwritableLogDestinationFailsExplicitlyAndHasSafeProcessFallback()
     {
         using var fixture = new TestConfigurationFile();
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs"), "collision");
         using var logging = CreateLogging(fixture, verify: false);
-        var exception = Assert.Throws<InvalidOperationException>(logging.VerifyFileLogging);
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(logging.VerifyFileLogging);
         using var output = new StringWriter(); ApplicationLogging.Fallback(exception, output);
         Assert.Contains("Logs", exception.Message); Assert.Contains("permissions", output.ToString());
         Assert.DoesNotContain("ClientSecret", output.ToString());
     }
 
-    [Fact]
+    [TestMethod]
     public async Task UnreadableConfigurationIsLoggedBeforeNormalInitialization()
     {
         using var output = new StderrCapture();
         await using var host = new PortalFactory(new() { ["Entra:ClientSecret"] = "UNREADABLE_SECRET_SENTINEL" });
         using (var locked = File.Open(host.ConfigurationFile.Path, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.Throws<InvalidOperationException>(() => host.Browser());
+            Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
             var text = output.ToString();
-            Assert.False(Directory.Exists(DirectoryFor(host)));
+            Assert.IsFalse(Directory.Exists(DirectoryFor(host)));
             Assert.Contains("configuration file cannot be read", text); Assert.DoesNotContain("UNREADABLE_SECRET_SENTINEL", text);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task HostingStartupFailureRetainsExceptionOnceAndFiltersCredentials()
     {
         using var output = new StderrCapture();
         await using var host = new PortalFactory(configureServices: services => services.AddHostedService<FailingStartupService>());
-        var exception = Assert.Throws<InvalidOperationException>(() => host.Browser());
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
         var text = ReadDirectory(DirectoryFor(host));
         Assert.Contains("Application startup or hosting failed", text); Assert.Contains(nameof(FailingStartupService), text);
-        Assert.Single(Regex.Matches(text, "InvalidOperationException: dependency initialization sentinel"));
+        Assert.ContainsSingle(Regex.Matches(text, "InvalidOperationException: dependency initialization sentinel"));
         Assert.DoesNotContain("DEPENDENCY_PASSWORD_SENTINEL", text + exception + output);
     }
 
-    [Fact]
+    [TestMethod]
     public void RuntimeWriteFailureUsesSafeFallbackAndRecoversWithoutRestart()
     {
         using var fixture = new TestConfigurationFile(); using var output = new StderrCapture();
@@ -234,7 +235,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("FILE_RECOVERED_SENTINEL", output.ToString());
     }
 
-    [Fact]
+    [TestMethod]
     public void RequestCookiesAuthorizationAntiforgeryAndOidcCodesAreFilteredEvenWithoutLabels()
     {
         using var fixture = new TestConfigurationFile();
@@ -258,7 +259,7 @@ public sealed class FileLoggingTests
         finally { accessor.HttpContext = null; }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task DisablingFileOutputUsesSafeStderrWithoutCreatingPersistentFiles()
     {
         using var output = new StderrCapture();
@@ -267,23 +268,23 @@ public sealed class FileLoggingTests
         Logging(host).Flush();
         var text = output.ToString();
         Assert.Contains("Application bootstrap started", text); Assert.Contains("disabled file output sentinel", text);
-        Assert.Contains("Persistent file logging disabled", text); Assert.False(Directory.Exists(DirectoryFor(host)));
+        Assert.Contains("Persistent file logging disabled", text); Assert.IsFalse(Directory.Exists(DirectoryFor(host)));
     }
 
-    [Theory]
-    [InlineData("ClientSecret")]
-    [InlineData("Password")]
-    [InlineData("access_token")]
-    [InlineData("refresh_token")]
-    [InlineData("id_token")]
-    [InlineData("Cookie")]
-    [InlineData("AuthenticationCookie")]
-    [InlineData("ClientAssertion")]
-    [InlineData("CodeVerifier")]
-    [InlineData("Authorization")]
-    [InlineData("RequestVerificationToken")]
-    [InlineData("__RequestVerificationToken")]
-    [InlineData("AntiforgeryToken")]
+    [TestMethod]
+    [DataRow("ClientSecret")]
+    [DataRow("Password")]
+    [DataRow("access_token")]
+    [DataRow("refresh_token")]
+    [DataRow("id_token")]
+    [DataRow("Cookie")]
+    [DataRow("AuthenticationCookie")]
+    [DataRow("ClientAssertion")]
+    [DataRow("CodeVerifier")]
+    [DataRow("Authorization")]
+    [DataRow("RequestVerificationToken")]
+    [DataRow("__RequestVerificationToken")]
+    [DataRow("AntiforgeryToken")]
     public async Task AuthenticationSecretsAreRemovedFromPropertiesTemplatesScopesAndRawExceptions(string key)
     {
         const string secret = "AUTHENTICATION_SECRET_SENTINEL";
@@ -299,7 +300,7 @@ public sealed class FileLoggingTests
         Assert.Contains("Useful SQL and fault context", text); Assert.Contains("/Training/Useful Report", text); Assert.Contains("[redacted]", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ConfiguredSecretAndNestedAuthenticationPropertiesCannotBypassFiltering()
     {
         await using var host = new PortalFactory(new() { ["Entra:ClientSecret"] = "CONFIGURED_SECRET_SENTINEL" }); using var browser = host.Browser();
@@ -309,7 +310,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("CONFIGURED_SECRET_SENTINEL", text); Assert.DoesNotContain("NESTED_SECRET_SENTINEL", text); Assert.Contains("Render", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProtocolTraceSettingsCannotEnableRawAuthenticationProtocolDiagnostics()
     {
         await using var host = new PortalFactory(new() { ["Logging:LogLevel:Microsoft.AspNetCore.Authentication"] = "Trace" }); using var browser = host.Browser();
@@ -317,7 +318,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("RAW_PROTOCOL_SENTINEL", Read(host));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProtocolSecurityFloorStillHonorsStricterExternalLevels()
     {
         await using var host = new PortalFactory(new() { ["Logging:LogLevel:Microsoft.AspNetCore.Authentication"] = "Error" }); using var browser = host.Browser();
@@ -327,7 +328,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("FILTERED_PROTOCOL_WARNING_SENTINEL", text); Assert.Contains("RETAINED_PROTOCOL_ERROR_SENTINEL", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ApplicationSignInAndTenantRoleRejectionsAreUsefulWithoutAuthenticationSecrets()
     {
         await using var host = new PortalFactory(); using var accepted = await host.Login(); using var rejected = await host.Login("unknown-tenant");
@@ -336,7 +337,7 @@ public sealed class FileLoggingTests
         Assert.Contains("00000000-0000-0000-0000-000000000099", text); Assert.Contains("TenantApproved", text); Assert.Contains("HasRole", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task DebugLogsContainSoapFaultsReportParametersAndRequestReferenceWithoutBrowserDetails()
     {
         await using var host = new PortalFactory(); using var user = await host.Login();
@@ -354,9 +355,9 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("private SQL", json); Assert.DoesNotContain("Demonstration row", text);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task InteractionPrivacySuppressesFaultsAndExceptionChainsInPersistentLogs(bool explicitDiagnostics)
     {
         await using var host = new PortalFactory(new() { ["Portal:Diagnostics:Enabled"] = explicitDiagnostics.ToString() });
@@ -379,17 +380,17 @@ public sealed class FileLoggingTests
         }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task VeryLargeDiagnosticsAndArraysAreBoundedWithExplicitTruncation()
     {
         await using var host = new PortalFactory(); using var browser = host.Browser();
         Logger(host).LogError(new Exception(new string('x', 300000) + "END_EXCEPTION_SENTINEL"), "Large {Payload}; values {Values}", new string('y', 300000), Enumerable.Range(0, 10000).ToArray());
         var text = Read(host);
         Assert.Contains("[truncated]", text); Assert.DoesNotContain("END_EXCEPTION_SENTINEL", text);
-        Assert.True(text.Length < SafeLogLayout.MaximumEventCharacters + 16000);
+        Assert.IsTrue(text.Length < SafeLogLayout.MaximumEventCharacters + 16000);
     }
 
-    [Fact]
+    [TestMethod]
     public void AggregateExceptionsCannotExpandEveryChildBeforeApplyingDiagnosticLimits()
     {
         using var fixture = new TestConfigurationFile();
@@ -400,10 +401,10 @@ public sealed class FileLoggingTests
         logging.Flush();
         var text = ReadDirectory(directory);
         Assert.Contains("Aggregate failure sentinel", text); Assert.Contains("AggregateException", text); Assert.Contains("[truncated]", text);
-        Assert.True(children.Sum(child => child.MessageReads) <= 16, "Formatting must not evaluate messages for children beyond the 16-child limit.");
+        Assert.IsTrue(children.Sum(child => child.MessageReads) <= 16, "Formatting must not evaluate messages for children beyond the 16-child limit.");
     }
 
-    [Fact]
+    [TestMethod]
     public void DeepAggregateMessagesCannotBypassTheExceptionDepthLimit()
     {
         var leaf = new CountingMessageException();
@@ -411,12 +412,12 @@ public sealed class FileLoggingTests
         for (var depth = 0; depth < 1000; depth++) { graph = new AggregateException("Nested aggregate", graph); }
         var text = FailureDiagnostics.ExceptionText(graph, 65536);
         Assert.Contains("AggregateException", text); Assert.Contains("[truncated]", text);
-        Assert.Equal(0, leaf.MessageReads); Assert.True(text.Length <= 65536);
+        Assert.AreEqual(0, leaf.MessageReads); Assert.IsTrue(text.Length <= 65536);
         var ordinary = FailureDiagnostics.ExceptionText(new AggregateException("Useful ordinary aggregate context", new InvalidOperationException("Useful ordinary cause")), 65536);
         Assert.Contains("Useful ordinary aggregate context", ordinary); Assert.Contains("Useful ordinary cause", ordinary);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ConcurrentHostsStayIsolatedAndDisposingOneDoesNotStopTheOther()
     {
         var first = new PortalFactory(); var second = new PortalFactory();
@@ -433,13 +434,13 @@ public sealed class FileLoggingTests
             Assert.Contains("SECOND_HOST_AFTER_DISPOSE_SENTINEL", Read(second));
         }
         finally { await first.DisposeAsync(); await second.DisposeAsync(); }
-        Assert.False(Directory.Exists(firstDirectory)); Assert.False(Directory.Exists(secondDirectory));
+        Assert.IsFalse(Directory.Exists(firstDirectory)); Assert.IsFalse(Directory.Exists(secondDirectory));
     }
 
     private static string DailyFileName(DateTime date) =>
         date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".log";
 
-    [Fact]
+    [TestMethod]
     public void DailyFilesUseEventDateAndAppendAcrossRestartWithoutSizeRotation()
     {
         using var fixture = new TestConfigurationFile();
@@ -450,7 +451,7 @@ public sealed class FileLoggingTests
         {
             var logger = logging.Factory.GetLogger("SsrsPortal.Rotation");
             logger.Log(new LogEventInfo(NLog.LogLevel.Info, logger.Name, "YESTERDAY_SENTINEL") { TimeStamp = yesterday });
-            Assert.Equal(0, logging.Factory.Configuration!.FindTargetByName<FileTarget>("file")!.ArchiveAboveSize);
+            Assert.AreEqual(0, logging.Factory.Configuration!.FindTargetByName<FileTarget>("file")!.ArchiveAboveSize);
             for (var i = 0; i < 12; i++)
             {
                 logger.Info("ROLLOVER_{0:D2} {1}", i, new string('x', 600));
@@ -461,12 +462,12 @@ public sealed class FileLoggingTests
         using (var logging = CreateLogging(fixture)) { logging.Factory.GetLogger("SsrsPortal.Rotation").Info("AFTER_RECYCLE_SENTINEL"); }
         var current = File.ReadAllText(Path.Combine(directory, DailyFileName(today)));
         Assert.DoesNotContain("YESTERDAY_SENTINEL", current);
-        for (var i = 0; i < 12; i++) { Assert.Single(Regex.Matches(current, "ROLLOVER_" + i.ToString("D2"))); }
+        for (var i = 0; i < 12; i++) { Assert.ContainsSingle(Regex.Matches(current, "ROLLOVER_" + i.ToString("D2"))); }
         Assert.Contains("AFTER_RECYCLE_SENTINEL", current);
-        Assert.Equal(2, Directory.GetFiles(directory, "*.log").Length);
+        Assert.AreEqual(2, Directory.GetFiles(directory, "*.log").Length);
     }
 
-    [Fact]
+    [TestMethod]
     public void DefaultRetentionUsesFilenameDatesAndLeavesLegacyAndNumberedLogsAlone()
     {
         using var fixture = new TestConfigurationFile();
@@ -483,12 +484,15 @@ public sealed class FileLoggingTests
             File.SetLastWriteTime(path, today.AddDays(-45));
         }
         using (var logging = CreateLogging(fixture)) { logging.Factory.GetLogger("SsrsPortal.Retention").Info("CURRENT_SENTINEL"); }
-        Assert.False(File.Exists(expired));
-        Assert.All(preserved, name => Assert.Equal("preserved", File.ReadAllText(Path.Combine(directory, name))));
+        Assert.IsFalse(File.Exists(expired));
+        foreach (var name in preserved)
+        {
+            Assert.AreEqual("preserved", File.ReadAllText(Path.Combine(directory, name)));
+        }
         Assert.Contains("CURRENT_SENTINEL", ReadDirectory(directory));
     }
 
-    [Fact]
+    [TestMethod]
     public void BootstrapCannotDeleteFilesBeforeReadingAnOperatorsLongerRetention()
     {
         using var fixture = new TestConfigurationFile(new() { ["Logging:File:RetentionDays"] = "90" });
@@ -497,31 +501,31 @@ public sealed class FileLoggingTests
         File.WriteAllText(older, "RETAIN_LONGER_SENTINEL"); File.SetLastWriteTime(older, DateTime.Now.AddDays(-45)); File.SetCreationTime(older, DateTime.Now.AddDays(-45));
         var builder = LoggingBuilder(fixture);
         using var logging = ApplicationLogging.Create(builder);
-        Assert.True(File.Exists(older));
+        Assert.IsTrue(File.Exists(older));
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
-        Assert.True(File.Exists(older));
+        Assert.IsTrue(File.Exists(older));
     }
 
-    [Theory]
-    [InlineData("null")]
-    [InlineData("[]")]
-    [InlineData("{}")]
-    [InlineData("true")]
-    [InlineData("123")]
-    [InlineData("\"SECRET_FILE_SHAPE_SENTINEL\"")]
-    [InlineData("{\"Enabled\":[]}")]
-    [InlineData("{\"RetentionDays\":{\"nested\":1}}")]
-    [InlineData("{\"MaxArchiveFiles\":null}")]
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("[]")]
+    [DataRow("{}")]
+    [DataRow("true")]
+    [DataRow("123")]
+    [DataRow("\"SECRET_FILE_SHAPE_SENTINEL\"")]
+    [DataRow("{\"Enabled\":[]}")]
+    [DataRow("{\"RetentionDays\":{\"nested\":1}}")]
+    [DataRow("{\"MaxArchiveFiles\":null}")]
     public async Task MalformedFileOptionsObjectsFailWithoutFallbackToDefaults(string json)
     {
         await using var host = new PortalFactory();
         host.ConfigurationFile.Document["Logging"] = System.Text.Json.Nodes.JsonNode.Parse("{\"File\":" + json + "}"); host.ConfigurationFile.Save();
-        var exception = Assert.Throws<InvalidOperationException>(() => host.Browser());
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
         Assert.Contains("Logging:File", exception.Message);
         Assert.DoesNotContain("SECRET_", exception.ToString());
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CredentialCollectionsAndSecretsAtTruncationBoundariesRemainFiltered()
     {
         const string secret = "TRUNCATION_SECRET_SENTINEL";
@@ -537,7 +541,7 @@ public sealed class FileLoggingTests
         Assert.Contains("[truncated]", text);
     }
 
-    [Fact]
+    [TestMethod]
     public void OverlappingWriterCannotPassReadinessUntilFirstWriterCloses()
     {
         using var stderr = new StderrCapture();
@@ -545,15 +549,15 @@ public sealed class FileLoggingTests
         using var first = CreateLogging(fixture);
         using var next = CreateLogging(fixture, verify: false);
         var original = ReadDirectory(first.DirectoryPath);
-        Assert.Throws<InvalidOperationException>(next.VerifyFileLogging);
+        Assert.ThrowsExactly<InvalidOperationException>(next.VerifyFileLogging);
         Assert.Contains("logging-ready-", stderr.ToString());
-        Assert.Equal(original, ReadDirectory(first.DirectoryPath));
+        Assert.AreEqual(original, ReadDirectory(first.DirectoryPath));
         first.Dispose();
         next.VerifyFileLogging();
-        Assert.Equal(2, Regex.Matches(ReadDirectory(next.DirectoryPath), "Message=Persistent file logging configured/verified").Count);
+        Assert.AreEqual(2, Regex.Matches(ReadDirectory(next.DirectoryPath), "Message=Persistent file logging configured/verified").Count);
     }
 
-    [Fact]
+    [TestMethod]
     public void NativeReadinessBypassesMicrosoftNoneAndChecksANewMarkerOnEachAttempt()
     {
         using var fixture = new TestConfigurationFile(new() { ["Logging:LogLevel:Default"] = "None", ["Logging:LogLevel:SsrsPortal"] = "None" });
@@ -564,15 +568,15 @@ public sealed class FileLoggingTests
         var blocked = Path.Combine(logging.DirectoryPath, "blocked"); Directory.CreateDirectory(blocked);
         target.FileName = Layout.FromLiteral(blocked);
         using var stderr = new StderrCapture();
-        var error = Assert.Throws<InvalidOperationException>(logging.VerifyFileLogging);
-        Assert.Null(error.InnerException); Assert.Contains("Startup stopped", error.Message);
+        var error = Assert.ThrowsExactly<InvalidOperationException>(logging.VerifyFileLogging);
+        Assert.IsNull(error.InnerException); Assert.Contains("Startup stopped", error.Message);
         Assert.Contains("logging-ready-", stderr.ToString());
-        Assert.Equal(first, ReadDirectory(logging.DirectoryPath)); // The previous marker cannot satisfy a later probe.
+        Assert.AreEqual(first, ReadDirectory(logging.DirectoryPath)); // The previous marker cannot satisfy a later probe.
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void CurrentFileCollisionOrExclusiveLockPreventsReadiness(bool locked)
     {
         using var fixture = new TestConfigurationFile();
@@ -581,24 +585,24 @@ public sealed class FileLoggingTests
         if (!locked) { Directory.CreateDirectory(path); }
         using var lease = locked ? new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None) : null;
         using var logging = CreateLogging(fixture, verify: false);
-        var error = Assert.Throws<InvalidOperationException>(logging.VerifyFileLogging);
-        Assert.Null(error.InnerException); Assert.Contains("permissions, file locks", error.Message);
+        var error = Assert.ThrowsExactly<InvalidOperationException>(logging.VerifyFileLogging);
+        Assert.IsNull(error.InnerException); Assert.Contains("permissions, file locks", error.Message);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task FailedPersistentReadinessNeverStartsHostedServicesOrServesThePortal()
     {
         var service = new StartupWitness();
         await using var host = new PortalFactory(configureServices: services => services.AddSingleton<IHostedService>(service));
         File.WriteAllText(DirectoryFor(host), "Logs collision");
-        var error = Assert.Throws<InvalidOperationException>(() => host.Browser());
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
         Assert.Contains("Persistent file logging cannot write", error.Message);
-        Assert.False(service.Started);
+        Assert.IsFalse(service.Started);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void AsyncQueueCapturesRequestAndScopeSecretsOnTheProducingThreadForFileAndFallback(bool fallback)
     {
         using var stderr = new StderrCapture();
@@ -607,12 +611,12 @@ public sealed class FileLoggingTests
         using var logging = CreateLogging(fixture, accessor);
         var configuration = logging.Factory.Configuration!;
         var file = configuration.FindTargetByName<FileTarget>("file")!;
-        Assert.Same(file.Layout, configuration.FindTargetByName<ConsoleTarget>("stderr")!.Layout);
-        var route = Assert.Single(configuration.LoggingRules, rule => rule.LoggerNamePattern == "*" && rule.Targets.Count > 0);
-        var queue = Assert.IsType<AsyncTargetWrapper>(route.Targets.Single());
-        Assert.Equal(256, queue.QueueLimit); Assert.Equal(AsyncTargetWrapperOverflowAction.Block, queue.OverflowAction);
-        Assert.Equal(1, queue.BatchSize); Assert.Equal(10, queue.TimeToSleepBetweenBatches);
-        Assert.IsType<FallbackGroupTarget>(queue.WrappedTarget);
+        Assert.AreSame(file.Layout, configuration.FindTargetByName<ConsoleTarget>("stderr")!.Layout);
+        var route = Assert.ContainsSingle(rule => rule.LoggerNamePattern == "*" && rule.Targets.Count > 0, configuration.LoggingRules);
+        var queue = Assert.IsExactInstanceOfType<AsyncTargetWrapper>(route.Targets.Single());
+        Assert.AreEqual(256, queue.QueueLimit); Assert.AreEqual(AsyncTargetWrapperOverflowAction.Block, queue.OverflowAction);
+        Assert.AreEqual(1, queue.BatchSize); Assert.AreEqual(10, queue.TimeToSleepBetweenBatches);
+        Assert.IsExactInstanceOfType<FallbackGroupTarget>(queue.WrappedTarget);
         if (fallback)
         {
             var blocked = Path.Combine(logging.DirectoryPath, "blocked"); Directory.CreateDirectory(blocked);
@@ -637,7 +641,7 @@ public sealed class FileLoggingTests
         Assert.DoesNotContain("REQUEST_ONLY_SECRET_SENTINEL", text); Assert.DoesNotContain("SCOPE_ONLY_SECRET_SENTINEL", text);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProductionRegistrationClearsDefaultProvidersAndAddsOneNLogProviderWhileFixturesRetainCapture()
     {
         using var fixture = new TestConfigurationFile();
@@ -646,22 +650,22 @@ public sealed class FileLoggingTests
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
         await using (var app = builder.Build())
         {
-            Assert.IsAssignableFrom<NLog.Extensions.Logging.NLogLoggerProvider>(Assert.Single(app.Services.GetServices<ILoggerProvider>()));
+            Assert.IsInstanceOfType<NLog.Extensions.Logging.NLogLoggerProvider>(Assert.ContainsSingle(app.Services.GetServices<ILoggerProvider>()));
             app.Services.GetRequiredService<ILogger<FileLoggingTests>>().LogWarning("SINGLE_PROVIDER_SENTINEL");
             logging.Flush();
-            Assert.Single(Regex.Matches(ReadDirectory(logging.DirectoryPath), "Message=SINGLE_PROVIDER_SENTINEL"));
+            Assert.ContainsSingle(Regex.Matches(ReadDirectory(logging.DirectoryPath), "Message=SINGLE_PROVIDER_SENTINEL"));
         }
         await using var host = new PortalFactory(); using var browser = host.Browser();
         var providers = host.Services.GetServices<ILoggerProvider>().ToArray();
-        Assert.Equal(2, providers.Length); Assert.Single(providers.OfType<NLog.Extensions.Logging.NLogLoggerProvider>());
+        Assert.AreEqual(2, providers.Length); Assert.ContainsSingle(providers.OfType<NLog.Extensions.Logging.NLogLoggerProvider>());
         Assert.Contains(host.Logs, providers);
-        Logger(host).LogWarning("CAPTURE_PROVIDER_SENTINEL"); Assert.Contains(host.Logs.Messages, message => message.Contains("CAPTURE_PROVIDER_SENTINEL", StringComparison.Ordinal));
+        Logger(host).LogWarning("CAPTURE_PROVIDER_SENTINEL"); Assert.Contains(message => message.Contains("CAPTURE_PROVIDER_SENTINEL", StringComparison.Ordinal), host.Logs.Messages);
     }
 
-    [Theory]
-    [InlineData("Microsoft.AspNetCore.Authentication.OpenIdConnect", "Trace")]
-    [InlineData("Microsoft.IdentityModel.Protocols", "Debug")]
-    [InlineData("Microsoft.IdentityModel.Protocols", "Error")]
+    [TestMethod]
+    [DataRow("Microsoft.AspNetCore.Authentication.OpenIdConnect", "Trace")]
+    [DataRow("Microsoft.IdentityModel.Protocols", "Debug")]
+    [DataRow("Microsoft.IdentityModel.Protocols", "Error")]
     public async Task ExplicitProtocolChildCategoriesCannotBypassFloorOrStricterLevels(string category, string level)
     {
         await using var host = new PortalFactory(new() { ["Logging:LogLevel:" + category] = level }); using var browser = host.Browser();
@@ -670,15 +674,15 @@ public sealed class FileLoggingTests
         logger.LogWarning("PROTOCOL_WARNING_SENTINEL"); logger.LogError("PROTOCOL_ERROR_SENTINEL");
         var text = Read(host);
         Assert.DoesNotContain("PROTOCOL_TRACE_SECRET_SENTINEL", text); Assert.DoesNotContain("PROTOCOL_DEBUG_SECRET_SENTINEL", text);
-        Assert.Equal(level != "Error", text.Contains("PROTOCOL_WARNING_SENTINEL", StringComparison.Ordinal));
+        Assert.AreEqual(level != "Error", text.Contains("PROTOCOL_WARNING_SENTINEL", StringComparison.Ordinal));
         Assert.Contains("PROTOCOL_ERROR_SENTINEL", text);
     }
 
-    [Theory]
-    [InlineData("NLog", "Trace")]
-    [InlineData("NLog", "Error")]
-    [InlineData("NLog.Extensions.Logging.NLogLoggerProvider", "Trace")]
-    [InlineData("NLog.Extensions.Logging.NLogLoggerProvider", "Error")]
+    [TestMethod]
+    [DataRow("NLog", "Trace")]
+    [DataRow("NLog", "Error")]
+    [DataRow("NLog.Extensions.Logging.NLogLoggerProvider", "Trace")]
+    [DataRow("NLog.Extensions.Logging.NLogLoggerProvider", "Error")]
     public async Task ProviderSpecificProtocolSettingsStillRespectSecurityAndOperatorFloors(string provider, string level)
     {
         await using var host = new PortalFactory(new() { ["Logging:" + provider + ":LogLevel:Microsoft.IdentityModel.Protocols"] = level });
@@ -688,7 +692,7 @@ public sealed class FileLoggingTests
         logger.LogError("PROVIDER_PROTOCOL_ERROR_SENTINEL");
         var text = Read(host);
         Assert.DoesNotContain("PROVIDER_PROTOCOL_DEBUG_SECRET_SENTINEL", text);
-        Assert.Equal(level != "Error", text.Contains("PROVIDER_PROTOCOL_WARNING_SENTINEL", StringComparison.Ordinal));
+        Assert.AreEqual(level != "Error", text.Contains("PROVIDER_PROTOCOL_WARNING_SENTINEL", StringComparison.Ordinal));
         Assert.Contains("PROVIDER_PROTOCOL_ERROR_SENTINEL", text);
     }
 
@@ -710,8 +714,8 @@ public sealed class FileLoggingTests
         }
     }
 
-    [Theory]
-    [MemberData(nameof(ProtocolWildcardSettings))]
+    [TestMethod]
+    [DynamicData(nameof(ProtocolWildcardSettings))]
     public async Task MicrosoftFiltersPreserveProtocolFloorAndNativeWildcardOperatorLevels(string section, string pattern, string category, string level)
     {
         using var fixture = new TestConfigurationFile(new()
@@ -731,13 +735,13 @@ public sealed class FileLoggingTests
             configuration.LoggingRules.Remove(guard);
         }
         logging.Factory.ReconfigExistingLoggers();
-        Assert.True(logging.Factory.GetLogger(category).IsTraceEnabled);
+        Assert.IsTrue(logging.Factory.GetLogger(category).IsTraceEnabled);
         var factory = services.GetRequiredService<ILoggerFactory>();
         var logger = factory.CreateLogger(category);
-        Assert.False(logger.IsEnabled(LogLevel.Trace)); Assert.False(logger.IsEnabled(LogLevel.Debug));
-        Assert.False(logger.IsEnabled(LogLevel.Information));
-        Assert.Equal(level == "Trace", logger.IsEnabled(LogLevel.Warning));
-        Assert.Equal(level != "None", logger.IsEnabled(LogLevel.Error));
+        Assert.IsFalse(logger.IsEnabled(LogLevel.Trace)); Assert.IsFalse(logger.IsEnabled(LogLevel.Debug));
+        Assert.IsFalse(logger.IsEnabled(LogLevel.Information));
+        Assert.AreEqual(level == "Trace", logger.IsEnabled(LogLevel.Warning));
+        Assert.AreEqual(level != "None", logger.IsEnabled(LogLevel.Error));
         logger.LogTrace("WILDCARD_PROTOCOL_TRACE_SENTINEL"); logger.LogDebug("WILDCARD_PROTOCOL_DEBUG_SENTINEL");
         logger.LogInformation("WILDCARD_PROTOCOL_INFO_SENTINEL"); logger.LogWarning("WILDCARD_PROTOCOL_WARNING_SENTINEL");
         logger.LogError("WILDCARD_PROTOCOL_ERROR_SENTINEL"); logger.LogCritical("WILDCARD_PROTOCOL_CRITICAL_SENTINEL");
@@ -751,19 +755,19 @@ public sealed class FileLoggingTests
         {
             Assert.DoesNotContain("WILDCARD_PROTOCOL_" + suppressed + "_SENTINEL", text);
         }
-        Assert.Equal(level == "Trace" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_WARNING_SENTINEL").Count);
-        Assert.Equal(level != "None" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_ERROR_SENTINEL").Count);
-        Assert.Equal(level != "None" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_CRITICAL_SENTINEL").Count);
-        Assert.Single(Regex.Matches(text, "Message=WILDCARD_APPLICATION_TRACE_SENTINEL"));
-        Assert.Single(Regex.Matches(text, "Message=WILDCARD_APPLICATION_DEBUG_SENTINEL"));
+        Assert.AreEqual(level == "Trace" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_WARNING_SENTINEL").Count);
+        Assert.AreEqual(level != "None" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_ERROR_SENTINEL").Count);
+        Assert.AreEqual(level != "None" ? 1 : 0, Regex.Matches(text, "Message=WILDCARD_PROTOCOL_CRITICAL_SENTINEL").Count);
+        Assert.ContainsSingle(Regex.Matches(text, "Message=WILDCARD_APPLICATION_TRACE_SENTINEL"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=WILDCARD_APPLICATION_DEBUG_SENTINEL"));
         Assert.DoesNotContain("WILDCARD_FRAMEWORK_INFO_SENTINEL", text);
-        Assert.Single(Regex.Matches(text, "Message=WILDCARD_FRAMEWORK_WARNING_SENTINEL"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=WILDCARD_FRAMEWORK_WARNING_SENTINEL"));
     }
 
-    [Theory]
-    [InlineData("file")]
-    [InlineData("fallback")]
-    [InlineData("disabled")]
+    [TestMethod]
+    [DataRow("file")]
+    [DataRow("fallback")]
+    [DataRow("disabled")]
     public async Task NativeNLogProtocolFloorProtectsTheExistingFileAndStderrRoute(string destination)
     {
         using var stderr = new StderrCapture();
@@ -788,12 +792,12 @@ public sealed class FileLoggingTests
         foreach (var category in new[] { "Microsoft.IdentityModel", "Microsoft.IdentityModel.Protocols.Probe", "Microsoft.AspNetCore.Authentication", "Microsoft.AspNetCore.Authentication.OpenIdConnect.Probe" })
         {
             var logger = logging.Factory.GetLogger(category);
-            Assert.False(logger.IsTraceEnabled); Assert.False(logger.IsDebugEnabled); Assert.False(logger.IsInfoEnabled);
+            Assert.IsFalse(logger.IsTraceEnabled); Assert.IsFalse(logger.IsDebugEnabled); Assert.IsFalse(logger.IsInfoEnabled);
             logger.Trace("NATIVE_PROTOCOL_TRACE_SENTINEL"); logger.Debug("NATIVE_PROTOCOL_DEBUG_SENTINEL");
             logger.Info("NATIVE_PROTOCOL_INFO_SENTINEL"); logger.Warn("NATIVE_PROTOCOL_WARNING_SENTINEL");
             logger.Error("NATIVE_PROTOCOL_ERROR_SENTINEL"); logger.Fatal("NATIVE_PROTOCOL_FATAL_SENTINEL");
             var managed = factory.CreateLogger(category);
-            Assert.False(managed.IsEnabled(LogLevel.Trace)); Assert.False(managed.IsEnabled(LogLevel.Debug));
+            Assert.IsFalse(managed.IsEnabled(LogLevel.Trace)); Assert.IsFalse(managed.IsEnabled(LogLevel.Debug));
             managed.LogTrace("MANAGED_PROTOCOL_TRACE_SENTINEL"); managed.LogDebug("MANAGED_PROTOCOL_DEBUG_SENTINEL");
             managed.LogInformation("MANAGED_PROTOCOL_INFO_SENTINEL"); managed.LogWarning("MANAGED_PROTOCOL_WARNING_SENTINEL");
             managed.LogError("MANAGED_PROTOCOL_ERROR_SENTINEL");
@@ -809,17 +813,17 @@ public sealed class FileLoggingTests
         }
         foreach (var retained in new[] { "WARNING", "ERROR", "FATAL" })
         {
-            Assert.Equal(4, Regex.Matches(text, "Message=NATIVE_PROTOCOL_" + retained + "_SENTINEL").Count);
+            Assert.AreEqual(4, Regex.Matches(text, "Message=NATIVE_PROTOCOL_" + retained + "_SENTINEL").Count);
         }
-        Assert.Single(Regex.Matches(text, "Message=NATIVE_APPLICATION_DEBUG_SENTINEL"));
-        Assert.Single(Regex.Matches(text, "Message=NATIVE_FRAMEWORK_INFO_SENTINEL"));
-        Assert.Equal(4, Regex.Matches(text, "Message=MANAGED_PROTOCOL_WARNING_SENTINEL").Count);
-        Assert.Equal(4, Regex.Matches(text, "Message=MANAGED_PROTOCOL_ERROR_SENTINEL").Count);
+        Assert.ContainsSingle(Regex.Matches(text, "Message=NATIVE_APPLICATION_DEBUG_SENTINEL"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=NATIVE_FRAMEWORK_INFO_SENTINEL"));
+        Assert.AreEqual(4, Regex.Matches(text, "Message=MANAGED_PROTOCOL_WARNING_SENTINEL").Count);
+        Assert.AreEqual(4, Regex.Matches(text, "Message=MANAGED_PROTOCOL_ERROR_SENTINEL").Count);
         if (destination == "fallback") { Assert.DoesNotContain("NATIVE_", ReadDirectory(logging.DirectoryPath)); }
         if (destination == "file") { Assert.DoesNotContain("NATIVE_", stderr.ToString()); }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task MicrosoftProtocolFloorPreservesNativeNoMatchLevelsOtherProvidersAndExistingPredicates()
     {
         using var fixture = new TestConfigurationFile();
@@ -849,13 +853,13 @@ public sealed class FileLoggingTests
         logging.Flush();
         var text = ReadDirectory(logging.DirectoryPath);
         Assert.DoesNotContain("OTHER_PROVIDER_TRACE_SENTINEL", text);
-        Assert.Contains(capture.Messages, message => message.Contains("OTHER_PROVIDER_TRACE_SENTINEL", StringComparison.Ordinal));
+        Assert.Contains(message => message.Contains("OTHER_PROVIDER_TRACE_SENTINEL", StringComparison.Ordinal), capture.Messages);
         Assert.DoesNotContain("EXISTING_PREDICATE_WARNING_SENTINEL", text);
-        Assert.Single(Regex.Matches(text, "Message=EXISTING_PREDICATE_ERROR_SENTINEL"));
-        Assert.Single(Regex.Matches(text, "Message=NO_MATCH_APPLICATION_TRACE_SENTINEL"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=EXISTING_PREDICATE_ERROR_SENTINEL"));
+        Assert.ContainsSingle(Regex.Matches(text, "Message=NO_MATCH_APPLICATION_TRACE_SENTINEL"));
     }
 
-    [Fact]
+    [TestMethod]
     public void FileNameTreatsNLogSyntaxInTheApplicationDirectoryAsLiteral()
     {
         using var fixture = new TestConfigurationFile();
@@ -865,12 +869,12 @@ public sealed class FileLoggingTests
         var builder = LoggingBuilder(fixture); builder.Configuration[ExternalConfigurationLoader.TestFileKey] = path;
         using var logging = ApplicationLogging.Create(builder);
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
-        Assert.Equal(Path.Combine(directory, "Logs"), logging.DirectoryPath);
+        Assert.AreEqual(Path.Combine(directory, "Logs"), logging.DirectoryPath);
         Assert.Contains("logging-ready-", ReadDirectory(logging.DirectoryPath));
-        Assert.False(Directory.Exists(Path.Combine(root, "literal-Info")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(root, "literal-Info")));
     }
 
-    [Fact]
+    [TestMethod]
     public void ExplicitFileDisablementBypassesEvenAnUnavailableLogsDirectory()
     {
         using var stderr = new StderrCapture();
@@ -878,10 +882,10 @@ public sealed class FileLoggingTests
         var collision = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs"); File.WriteAllText(collision, "collision");
         using var logging = CreateLogging(fixture);
         logging.Factory.GetLogger("SsrsPortal.Disabled").Warn("DISABLED_AVAILABLE_SENTINEL"); logging.Flush();
-        Assert.Contains("DISABLED_AVAILABLE_SENTINEL", stderr.ToString()); Assert.Equal("collision", File.ReadAllText(collision));
+        Assert.Contains("DISABLED_AVAILABLE_SENTINEL", stderr.ToString()); Assert.AreEqual("collision", File.ReadAllText(collision));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task FatalBypassesNoneAndRedactsConfiguredSecretFromRawDependencyExceptionAndHostingOutput()
     {
         using var stderr = new StderrCapture();
@@ -889,10 +893,10 @@ public sealed class FileLoggingTests
         {
             ["Entra:ClientSecret"] = "STARTUP_CONFIGURED_SECRET_SENTINEL", ["Logging:LogLevel:Default"] = "None", ["Logging:LogLevel:SsrsPortal"] = "None"
         }, configureServices: services => services.AddHostedService<SecretStartupService>());
-        var error = Assert.Throws<InvalidOperationException>(() => host.Browser());
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() => host.Browser());
         var text = ReadDirectory(DirectoryFor(host));
         Assert.Contains("Useful configured-secret failure", text); Assert.Contains("Application startup or hosting failed", text);
-        Assert.Null(error.InnerException); Assert.DoesNotContain("STARTUP_CONFIGURED_SECRET_SENTINEL", text + error + stderr);
+        Assert.IsNull(error.InnerException); Assert.DoesNotContain("STARTUP_CONFIGURED_SECRET_SENTINEL", text + error + stderr);
     }
 
     private sealed class SecretStartupService(SsrsPortal.Security.EntraOptions entra) : IHostedService

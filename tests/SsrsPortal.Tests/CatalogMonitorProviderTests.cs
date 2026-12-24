@@ -6,6 +6,7 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class CatalogMonitorProviderTests
 {
     private static DataTable[] Tables()
@@ -29,10 +30,10 @@ public sealed class CatalogMonitorProviderTests
         return [catalog, sources];
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task ProductionReaderConsumesTwoCompleteSetsAndPreservesNullableHiddenDatesLinksAndOwners(bool? hidden)
     {
         var tables = Tables();
@@ -41,50 +42,50 @@ public sealed class CatalogMonitorProviderTests
         tables[1].Rows[0][1] = DBNull.Value;
         using var reader = new DataTableReader(tables);
         var snapshot = await SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, default);
-        var item = Assert.Single(snapshot.Catalog.Values);
-        Assert.Null(item.ModifiedDate);
-        Assert.Null(item.LinkSourceId);
-        Assert.Equal(hidden, item.Hidden);
-        Assert.Null(Assert.Single(snapshot.DataSources.Values).ItemId);
-        Assert.Null(Assert.Single(snapshot.DataSources.Values).Link);
-        Assert.Equal(MonitorHarness.Fingerprint("synthetic source configuration"), Assert.Single(snapshot.DataSources.Values).Fingerprint);
+        var item = Assert.ContainsSingle(snapshot.Catalog.Values);
+        Assert.IsNull(item.ModifiedDate);
+        Assert.IsNull(item.LinkSourceId);
+        Assert.AreEqual(hidden, item.Hidden);
+        Assert.IsNull(Assert.ContainsSingle(snapshot.DataSources.Values).ItemId);
+        Assert.IsNull(Assert.ContainsSingle(snapshot.DataSources.Values).Link);
+        Assert.AreEqual(MonitorHarness.Fingerprint("synthetic source configuration"), Assert.ContainsSingle(snapshot.DataSources.Values).Fingerprint);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProductionReaderAcceptsTwoEmptyCompleteSets()
     {
         var tables = Tables();
         foreach (var table in tables) { table.Rows.Clear(); }
         using var reader = new DataTableReader(tables);
         var snapshot = await SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, default);
-        Assert.Empty(snapshot.Catalog);
-        Assert.Empty(snapshot.DataSources);
+        Assert.IsEmpty(snapshot.Catalog);
+        Assert.IsEmpty(snapshot.DataSources);
     }
 
-    [Theory]
-    [InlineData("shortSourceHash")]
-    [InlineData("longSourceHash")]
-    [InlineData("nullSourceHash")]
-    [InlineData("missingSources")]
-    [InlineData("missingCatalog")]
-    [InlineData("extraResultSet")]
-    [InlineData("wrongCatalogShape")]
-    [InlineData("wrongSourceShape")]
-    [InlineData("wrongCatalogType")]
-    [InlineData("wrongSourceType")]
-    [InlineData("wrongCatalogName")]
-    [InlineData("wrongSourceName")]
-    [InlineData("swappedCatalogColumns")]
-    [InlineData("swappedSourceColumns")]
-    [InlineData("duplicateCatalogId")]
-    [InlineData("duplicateSourceId")]
-    [InlineData("nullCatalogId")]
-    [InlineData("nullPath")]
-    [InlineData("nullType")]
-    [InlineData("nullSourceId")]
-    [InlineData("emptyCatalogId")]
-    [InlineData("emptySourceId")]
-    [InlineData("oversizedPath")]
+    [TestMethod]
+    [DataRow("shortSourceHash")]
+    [DataRow("longSourceHash")]
+    [DataRow("nullSourceHash")]
+    [DataRow("missingSources")]
+    [DataRow("missingCatalog")]
+    [DataRow("extraResultSet")]
+    [DataRow("wrongCatalogShape")]
+    [DataRow("wrongSourceShape")]
+    [DataRow("wrongCatalogType")]
+    [DataRow("wrongSourceType")]
+    [DataRow("wrongCatalogName")]
+    [DataRow("wrongSourceName")]
+    [DataRow("swappedCatalogColumns")]
+    [DataRow("swappedSourceColumns")]
+    [DataRow("duplicateCatalogId")]
+    [DataRow("duplicateSourceId")]
+    [DataRow("nullCatalogId")]
+    [DataRow("nullPath")]
+    [DataRow("nullType")]
+    [DataRow("nullSourceId")]
+    [DataRow("emptyCatalogId")]
+    [DataRow("emptySourceId")]
+    [DataRow("oversizedPath")]
     public async Task ProductionReaderRejectsIncompleteMalformedOrAmbiguousSnapshots(string fault)
     {
         var tables = Tables();
@@ -115,12 +116,12 @@ public sealed class CatalogMonitorProviderTests
             case "oversizedPath": tables[0].Rows[0][1] = "/" + new string('a', 512); break;
         }
         using var reader = new DataTableReader(tables);
-        await Assert.ThrowsAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, default));
+        await Assert.ThrowsExactlyAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, default));
     }
 
-    [Theory]
-    [InlineData("catalog")]
-    [InlineData("sources")]
+    [TestMethod]
+    [DataRow("catalog")]
+    [DataRow("sources")]
     public async Task ProductionReaderRejectsTheLimitDetectionRowWithoutReturningAPartialSnapshot(string table)
     {
         var tables = Tables();
@@ -133,66 +134,66 @@ public sealed class CatalogMonitorProviderTests
             target.Rows.Add(values);
         }
         using var reader = new DataTableReader(tables);
-        await Assert.ThrowsAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 1, default));
+        await Assert.ThrowsExactlyAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 1, default));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(10001)]
-    [InlineData(int.MaxValue)]
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(-1)]
+    [DataRow(10001)]
+    [DataRow(int.MaxValue)]
     public async Task ProductionReaderRejectsInvalidLimitsBeforeReading(int maximumItems)
     {
         using var reader = new DataTableReader(Tables());
-        await Assert.ThrowsAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, maximumItems, default));
+        await Assert.ThrowsExactlyAsync<CatalogSnapshotException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, maximumItems, default));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProductionReaderHonorsCancellationBeforePublishingSnapshot()
     {
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         using var reader = new DataTableReader(Tables());
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, cancelled.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, cancelled.Token));
     }
 
-    [Theory]
-    [InlineData("complete")]
-    [InlineData("cancel")]
-    [InlineData("truncated")]
+    [TestMethod]
+    [DataRow("complete")]
+    [DataRow("cancel")]
+    [DataRow("truncated")]
     public async Task ProductionReaderRequiresFinalResultCompletionAndRejectsCancellationOrTruncationAfterAllRows(string outcome)
     {
         using var cancellation = new CancellationTokenSource();
         using var reader = new FinalResultGateReader(new DataTableReader(Tables()));
         var reading = SqlCatalogSnapshotProvider.ReadSnapshotAsync(reader, 6000, cancellation.Token);
         await reader.ReachedFinalResult.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.False(reading.IsCompleted);
+        Assert.IsFalse(reading.IsCompleted);
         if (outcome == "cancel")
         {
             cancellation.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => reading);
         }
         else if (outcome == "truncated")
         {
             reader.CompletionFailure = new IOException("Synthetic SQL stream ended before result completion.");
             reader.Release.TrySetResult();
-            await Assert.ThrowsAsync<IOException>(() => reading);
+            await Assert.ThrowsExactlyAsync<IOException>(() => reading);
         }
         else
         {
             reader.Release.TrySetResult();
             var snapshot = await reading;
-            Assert.Single(snapshot.Catalog);
-            Assert.Single(snapshot.DataSources);
+            Assert.ContainsSingle(snapshot.Catalog);
+            Assert.ContainsSingle(snapshot.DataSources);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public void EmbeddedQueryUsesOnlyTwoBoundedStaticSetsAgainstTheVerifiedQualifiedObjects()
     {
         var sql = EmbeddedSql();
         var executable = WithoutComments(sql);
-        Assert.Equal(2, Regex.Matches(executable, @"\bSELECT\b", RegexOptions.IgnoreCase).Count);
+        Assert.AreEqual(2, Regex.Matches(executable, @"\bSELECT\b", RegexOptions.IgnoreCase).Count);
         Assert.Contains("SELECT TOP (@MaximumCatalogRows + 1)", executable);
         Assert.Contains("SELECT TOP (@MaximumDataSourceRows + 1)", executable);
         Assert.Contains("[ItemID], [Path], [Type], [ModifiedDate], [Hidden], [LinkSourceID]", executable);
@@ -209,10 +210,10 @@ public sealed class CatalogMonitorProviderTests
             Assert.DoesNotContain(forbidden, executable, StringComparison.OrdinalIgnoreCase);
         }
         Assert.DoesNotContain("SchemaFingerprint", typeof(CatalogSnapshot).GetProperties().Select(p => p.Name));
-        Assert.Equal(3, Assert.Single(typeof(CatalogSnapshot).GetConstructors()).GetParameters().Length);
+        Assert.AreEqual(3, Assert.ContainsSingle(typeof(CatalogSnapshot).GetConstructors()).GetParameters().Length);
     }
 
-    [Fact]
+    [TestMethod]
     public void EmbeddedQueryHashesEveryExplicitConfigurationFieldWithNullFramesAndMaxConversions()
     {
         var executable = WithoutComments(EmbeddedSql());
@@ -220,28 +221,28 @@ public sealed class CatalogMonitorProviderTests
             "OriginalConnectStringExpressionBased", "UserName", "Password", "Flags", "Version", "DSIDNum"];
         var framedFields = Regex.Matches(executable, @"CASE WHEN \[([^\]]+)\] IS NULL THEN 0x00 ELSE 0x01\s*\+ HASHBYTES\('SHA2_256', (.+?) END")
             .Cast<Match>().ToArray();
-        Assert.Equal(fields, framedFields.Select(match => match.Groups[1].Value));
-        Assert.Equal(fields.Length + 1, Regex.Matches(executable, @"HASHBYTES\('SHA2_256'").Count);
+        Assert.AreSequenceEqual(fields, framedFields.Select(match => match.Groups[1].Value));
+        Assert.AreEqual(fields.Length + 1, Regex.Matches(executable, @"HASHBYTES\('SHA2_256'").Count);
         Assert.Contains("HASHBYTES('SHA2_256', CONVERT(varbinary(max), 0x)", executable);
         foreach (var frame in framedFields)
         {
             var name = frame.Groups[1].Value;
             var input = frame.Groups[2].Value;
             Assert.Contains("CONVERT(varbinary(max),", input);
-            Assert.Equal(name is "Name" or "Extension" or "Prompt"
+            Assert.AreEqual(name is "Name" or "Extension" or "Prompt"
                 ? $"CONVERT(varbinary(max), CONVERT(nvarchar(max), [{name}])))"
                 : $"CONVERT(varbinary(max), [{name}]))", input);
         }
         // Only relationship identifiers and the server-side hash occur outside the hash expression.
         var sourceSelect = executable[(executable.IndexOf("SELECT TOP (@MaximumDataSourceRows", StringComparison.Ordinal))..];
-        Assert.Matches(@"^SELECT TOP \(@MaximumDataSourceRows \+ 1\)\s*\[DSID\], \[ItemID\], \[Link\],\s*HASHBYTES", sourceSelect);
+        Assert.MatchesRegex(@"^SELECT TOP \(@MaximumDataSourceRows \+ 1\)\s*\[DSID\], \[ItemID\], \[Link\],\s*HASHBYTES", sourceSelect);
         Assert.EndsWith(") AS [Fingerprint]\nFROM [ReportServer].[dbo].[DataSource]\nORDER BY [DSID];\n", sourceSelect.Replace("\r\n", "\n"));
     }
 
     private static string EmbeddedSql()
     {
         using var stream = typeof(SqlCatalogSnapshotProvider).Assembly.GetManifestResourceStream("SsrsPortal.ReadSsrsCatalogSnapshot.sql");
-        Assert.NotNull(stream);
+        Assert.IsNotNull(stream);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

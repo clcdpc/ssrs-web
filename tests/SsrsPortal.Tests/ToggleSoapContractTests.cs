@@ -7,6 +7,7 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class ToggleSoapContractTests
 {
     // Literal contract from MS-RSWSRE2005 revision 7, Appendix A. Do not replace
@@ -18,12 +19,12 @@ public sealed class ToggleSoapContractTests
     private static string Envelope(string body) => $"<s:Envelope xmlns:s='{SoapNs}'><s:Header/><s:Body>{body}</s:Body></s:Envelope>";
     private static string Response(string value) => Envelope($"<ToggleItemResponse xmlns='{Ns}'>{value}</ToggleItemResponse>");
 
-    [Theory]
-    [InlineData("true", true)]
-    [InlineData("1", true)]
-    [InlineData("false", false)]
-    [InlineData("0", false)]
-    [InlineData(" false ", false)]
+    [TestMethod]
+    [DataRow("true", true)]
+    [DataRow("1", true)]
+    [DataRow("false", false)]
+    [DataRow("0", false)]
+    [DataRow(" false ", false)]
     public async Task LiteralFoundAndIndependentlyAssertedWireContract(string value, bool expected)
     {
         var fixture = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "toggle.xml"));
@@ -32,59 +33,59 @@ public sealed class ToggleSoapContractTests
         var options = new PortalOptions { ReportServer = "https://synthetic.invalid/ReportServer" };
         using var transport = new SoapTransport(http, options, new CaptureLogger<SoapTransport>());
         var client = new SsrsClient(transport, options);
-        Assert.Equal(expected, await client.ToggleAsync("literal-execution", "runtime<&\"id", default));
-        Assert.Equal("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", handler.Uri);
-        Assert.Equal("\"" + Ns + "/ToggleItem\"", handler.Action);
-        Assert.Equal("text/xml", handler.MediaType);
-        Assert.Null(handler.UserAgent);
+        Assert.AreEqual(expected, await client.ToggleAsync("literal-execution", "runtime<&\"id", default));
+        Assert.AreEqual("https://synthetic.invalid/ReportServer/ReportExecution2005.asmx", handler.Uri);
+        Assert.AreEqual("\"" + Ns + "/ToggleItem\"", handler.Action);
+        Assert.AreEqual("text/xml", handler.MediaType);
+        Assert.IsNull(handler.UserAgent);
         var root = handler.Request!.Root!;
-        Assert.Equal(S + "Envelope", root.Name);
-        var header = Assert.Single(root.Element(S + "Header")!.Elements());
-        Assert.Equal(E + "ExecutionHeader", header.Name);
-        var executionId = Assert.Single(header.Elements());
-        Assert.Equal(E + "ExecutionID", executionId.Name); Assert.Equal("literal-execution", executionId.Value);
-        var operation = Assert.Single(root.Element(S + "Body")!.Elements());
-        Assert.Equal(E + "ToggleItem", operation.Name);
-        var argument = Assert.Single(operation.Elements());
-        Assert.Equal(E + "ToggleID", argument.Name); Assert.Equal("runtime<&\"id", argument.Value);
-        Assert.False(argument.HasElements); Assert.Equal(1, handler.Calls);
+        Assert.AreEqual(S + "Envelope", root.Name);
+        var header = Assert.ContainsSingle(root.Element(S + "Header")!.Elements());
+        Assert.AreEqual(E + "ExecutionHeader", header.Name);
+        var executionId = Assert.ContainsSingle(header.Elements());
+        Assert.AreEqual(E + "ExecutionID", executionId.Name); Assert.AreEqual("literal-execution", executionId.Value);
+        var operation = Assert.ContainsSingle(root.Element(S + "Body")!.Elements());
+        Assert.AreEqual(E + "ToggleItem", operation.Name);
+        var argument = Assert.ContainsSingle(operation.Elements());
+        Assert.AreEqual(E + "ToggleID", argument.Name); Assert.AreEqual("runtime<&\"id", argument.Value);
+        Assert.IsFalse(argument.HasElements); Assert.AreEqual(1, handler.Calls);
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("<Found/>")]
-    [InlineData("<Found>True</Found>")]
-    [InlineData("<Found>yes</Found>")]
-    [InlineData("<Found>2</Found>")]
-    [InlineData("<Found>&#160;true&#160;</Found>")]
-    [InlineData("<Found>true</Found><Found>false</Found>")]
-    [InlineData("<Found>true</Found><Unexpected/>")]
-    [InlineData("<Found xmlns=''>true</Found>")]
-    [InlineData("<Found xmlns='urn:wrong'>true</Found>")]
-    [InlineData("<Found><Value>true</Value></Found>")]
-    [InlineData("<Found xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='true'/>")]
-    [InlineData("unexpected<Found>true</Found>")]
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("<Found/>")]
+    [DataRow("<Found>True</Found>")]
+    [DataRow("<Found>yes</Found>")]
+    [DataRow("<Found>2</Found>")]
+    [DataRow("<Found>&#160;true&#160;</Found>")]
+    [DataRow("<Found>true</Found><Found>false</Found>")]
+    [DataRow("<Found>true</Found><Unexpected/>")]
+    [DataRow("<Found xmlns=''>true</Found>")]
+    [DataRow("<Found xmlns='urn:wrong'>true</Found>")]
+    [DataRow("<Found><Value>true</Value></Found>")]
+    [DataRow("<Found xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='true'/>")]
+    [DataRow("unexpected<Found>true</Found>")]
     public async Task MalformedAmbiguousAndUnexpectedFoundFailClosed(string body)
     {
         using var handler = new Handler(Response(body));
-        Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => Invoke(handler))).Code);
+        Assert.AreEqual("service", (await Assert.ThrowsExactlyAsync<PortalException>(() => Invoke(handler))).Code);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task UnexpectedResponseAttributesAreRejected()
     {
         using var handler = new Handler(Response("<Found>true</Found>").Replace("ToggleItemResponse xmlns", "ToggleItemResponse extra='value' xmlns", StringComparison.Ordinal));
-        Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => Invoke(handler))).Code);
+        Assert.AreEqual("service", (await Assert.ThrowsExactlyAsync<PortalException>(() => Invoke(handler))).Code);
     }
 
-    [Theory]
-    [InlineData("wrapper-namespace")]
-    [InlineData("wrapper-name")]
-    [InlineData("multiple-wrappers")]
-    [InlineData("fault")]
-    [InlineData("transport")]
-    [InlineData("oversized")]
-    [InlineData("malformed-xml")]
+    [TestMethod]
+    [DataRow("wrapper-namespace")]
+    [DataRow("wrapper-name")]
+    [DataRow("multiple-wrappers")]
+    [DataRow("fault")]
+    [DataRow("transport")]
+    [DataRow("oversized")]
+    [DataRow("malformed-xml")]
     public async Task TransportAndEnvelopeFailuresAreNotFoundFalse(string kind)
     {
         var response = kind switch
@@ -98,13 +99,13 @@ public sealed class ToggleSoapContractTests
             _ => Response("<Found>false</Found>")
         };
         using var handler = new Handler(response) { FailTransport = kind == "transport", Status = kind == "fault" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK };
-        Assert.Equal(kind == "oversized" ? "limit" : "service",
-            (await Assert.ThrowsAsync<PortalException>(() => Invoke(handler, maxBytes: 1024))).Code);
+        Assert.AreEqual(kind == "oversized" ? "limit" : "service",
+            (await Assert.ThrowsExactlyAsync<PortalException>(() => Invoke(handler, maxBytes: 1024))).Code);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task CancellationAndTimeoutDoNotRetry(bool timeout)
     {
         using var handler = new Handler(Response("<Found>true</Found>")) { Delay = 5000 };
@@ -113,30 +114,30 @@ public sealed class ToggleSoapContractTests
         // Cancel only after the handler has entered, rather than racing a 30ms
         // timer against transport startup on a busy test runner.
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if (timeout) { Assert.Equal("timeout", (await Assert.ThrowsAsync<PortalException>(() => pending)).Code); }
-        else { cancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); }
-        Assert.Equal(1, handler.Calls);
+        if (timeout) { Assert.AreEqual("timeout", (await Assert.ThrowsExactlyAsync<PortalException>(() => pending)).Code); }
+        else { cancellation.Cancel(); await Assert.ThrowsAsync<OperationCanceledException>(() => pending); }
+        Assert.AreEqual(1, handler.Calls);
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData(" ")]
-    [InlineData("bad\nidentifier")]
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(" ")]
+    [DataRow("bad\nidentifier")]
     public async Task InvalidIdsNeverReachTransport(string id)
     {
         using var handler = new Handler(Response("<Found>true</Found>"));
-        Assert.Equal("values", (await Assert.ThrowsAsync<PortalException>(() => Invoke(handler, toggleId: id))).Code);
-        Assert.Equal(0, handler.Calls);
-        Assert.Equal("values", (await Assert.ThrowsAsync<PortalException>(() => Invoke(handler, toggleId: new string('x', 257)))).Code);
+        Assert.AreEqual("values", (await Assert.ThrowsExactlyAsync<PortalException>(() => Invoke(handler, toggleId: id))).Code);
+        Assert.AreEqual(0, handler.Calls);
+        Assert.AreEqual("values", (await Assert.ThrowsExactlyAsync<PortalException>(() => Invoke(handler, toggleId: new string('x', 257)))).Code);
     }
 
-    [Theory]
-    [InlineData("valid")]
-    [InlineData("wrong-action")]
-    [InlineData("wrong-namespace")]
-    [InlineData("wrong-header")]
-    [InlineData("missing-id")]
-    [InlineData("duplicate-id")]
+    [TestMethod]
+    [DataRow("valid")]
+    [DataRow("wrong-action")]
+    [DataRow("wrong-namespace")]
+    [DataRow("wrong-header")]
+    [DataRow("missing-id")]
+    [DataRow("duplicate-id")]
     public async Task MockChecksRawMicrosoftRequestWithoutProductionBuilder(string change)
     {
         using var http = new HttpClient(new SyntheticSsrsHandler());
@@ -152,11 +153,11 @@ public sealed class ToggleSoapContractTests
         var header = $"<ExecutionHeader xmlns='{(change == "wrong-header" ? "urn:wrong" : Ns)}'><ExecutionID>{id}</ExecutionID></ExecutionHeader>";
         var arg = change == "missing-id" ? "" : "<ToggleID>not-found</ToggleID>" + (change == "duplicate-id" ? "<ToggleID>second</ToggleID>" : "");
         using var result = await Send("ToggleItem", $"<ToggleItem xmlns='{(change == "wrong-namespace" ? "urn:wrong" : Ns)}'>{arg}</ToggleItem>", header, change == "wrong-action" ? "urn:wrong" : Ns);
-        Assert.Equal(change == "valid" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, result.StatusCode);
+        Assert.AreEqual(change == "valid" ? HttpStatusCode.OK : HttpStatusCode.InternalServerError, result.StatusCode);
         if (change == "valid")
         {
             var found = XDocument.Parse(await result.Content.ReadAsStringAsync()).Root!.Element(S + "Body")!.Element(E + "ToggleItemResponse")!.Element(E + "Found");
-            Assert.Equal("false", found!.Value);
+            Assert.AreEqual("false", found!.Value);
         }
     }
 
@@ -167,7 +168,7 @@ public sealed class ToggleSoapContractTests
         var logger = new CaptureLogger<SoapTransport>();
         using var transport = new SoapTransport(http, options, logger);
         try { return await new SsrsClient(transport, options).ToggleAsync("literal-execution", toggleId, ct); }
-        finally { Assert.DoesNotContain(logger.Messages, m => m.Contains("private toggle identifier", StringComparison.Ordinal) || m.Contains("literal-execution", StringComparison.Ordinal)); }
+        finally { Assert.DoesNotContain(m => m.Contains("private toggle identifier", StringComparison.Ordinal) || m.Contains("literal-execution", StringComparison.Ordinal), logger.Messages); }
     }
 
     private sealed class Handler(string response) : HttpMessageHandler

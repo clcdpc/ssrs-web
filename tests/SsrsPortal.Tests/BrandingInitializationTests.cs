@@ -9,9 +9,10 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class BrandingInitializationTests
 {
-    [Fact]
+    [TestMethod]
     public async Task StartupAndConcurrentFirstRazorPagesShareOneRetrievalAndPinnedResources()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -26,18 +27,27 @@ public sealed class BrandingInitializationTests
         // finish startup while they are gated. It cannot require a reachable SSRS.
         var service = factory.Services.GetRequiredService<SsrsBrandingService>();
         await WaitFor(() => factory.Mock.BrandingCalls.Count == 2);
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
-        Assert.False(gate.Task.IsCompleted);
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
+        Assert.IsFalse(gate.Task.IsCompleted);
         using var user = await factory.Login();
         var reportUrl = await user.Url();
         using var aborted = new CancellationTokenSource();
         var cancelledPage = user.Http.GetAsync(reportUrl, aborted.Token);
         var pages = Enumerable.Range(0, 20).Select(i => user.Http.GetAsync(i % 2 == 0 ? "/" : reportUrl)).ToArray();
         await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.All(pages, page => Assert.False(page.IsCompleted));
+        foreach (var page in pages)
+        {
+            Assert.IsFalse(page.IsCompleted);
+        }
         aborted.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledPage);
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => cancelledPage);
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
         gate.SetResult();
         var responses = await Task.WhenAll(pages).WaitAsync(TimeSpan.FromSeconds(10));
         var snapshot = await service.GetInitialSnapshotAsync();
@@ -49,18 +59,21 @@ public sealed class BrandingInitializationTests
                 var doc = new HtmlParser().ParseDocument(await response.Content.ReadAsStringAsync());
                 var logo = doc.QuerySelector(".brand-logo")!.GetAttribute("src")!;
                 var theme = doc.QuerySelector("link[href$='theme.css']")!.GetAttribute("href")!;
-                Assert.Equal("/branding/" + snapshot.Version + "/logo.png", logo);
-                Assert.Equal("/branding/" + snapshot.Version + "/theme.css", theme);
-                Assert.Equal(SyntheticBranding.WideLogo, await user.Http.GetByteArrayAsync(logo));
-                Assert.Equal(snapshot.Css, await user.Http.GetStringAsync(theme));
+                Assert.AreEqual("/branding/" + snapshot.Version + "/logo.png", logo);
+                Assert.AreEqual("/branding/" + snapshot.Version + "/theme.css", theme);
+                Assert.AreSequenceEqual(SyntheticBranding.WideLogo, await user.Http.GetByteArrayAsync(logo));
+                Assert.AreEqual(snapshot.Css, await user.Http.GetStringAsync(theme));
             }
         }
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task InitialAbsenceOrTimeoutIsBoundedAndLaterPagesNeverWaitForRetry(bool unavailable)
     {
         var clock = new BrandingClock();
@@ -76,32 +89,38 @@ public sealed class BrandingInitializationTests
         using var user = await factory.Login();
         var first = user.Http.GetAsync("/");
         await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.False(first.IsCompleted);
+        Assert.IsFalse(first.IsCompleted);
         if (unavailable) { clock.Advance(TimeSpan.FromSeconds(5)); } else { gate.SetResult(); }
         using var response = await first.WaitAsync(TimeSpan.FromSeconds(10));
         response.EnsureSuccessStatusCode();
         var doc = new HtmlParser().ParseDocument(await response.Content.ReadAsStringAsync());
-        Assert.Null(doc.QuerySelector(".brand-logo")); Assert.Null(doc.QuerySelector("link[href$='theme.css']"));
-        Assert.NotNull(doc.QuerySelector(".brand-fallback:not([hidden])"));
+        Assert.IsNull(doc.QuerySelector(".brand-logo")); Assert.IsNull(doc.QuerySelector("link[href$='theme.css']"));
+        Assert.IsNotNull(doc.QuerySelector(".brand-fallback:not([hidden])"));
         var service = factory.Services.GetRequiredService<SsrsBrandingService>();
         var initial = await service.GetInitialSnapshotAsync();
-        Assert.Equal(unavailable, initial.Degraded);
+        Assert.AreEqual(unavailable, initial.Degraded);
         for (var i = 0; i < 5; i++) { (await user.Http.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10))).EnsureSuccessStatusCode().Dispose(); }
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
         var retryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         factory.Mock.Branding = SyntheticBranding.Dark with { Gate = retryGate.Task };
         clock.Advance(TimeSpan.FromMinutes(1));
         var cached = await user.Http.GetStringAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
         Assert.DoesNotContain("brand-logo", cached);
         await WaitFor(() => factory.Mock.BrandingCalls.Values.All(count => count == 2));
-        Assert.False(retryGate.Task.IsCompleted);
+        Assert.IsFalse(retryGate.Task.IsCompleted);
         retryGate.SetResult();
         await service.RefreshAsync();
         Assert.Contains("brand-logo", await user.Http.GetStringAsync("/"));
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(2, count));
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(2, count);
+        }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task WarmRazorPagesKeepLastGoodSnapshotDuringCoalescedRefreshAndRecoverWithoutRestart()
     {
         await using var factory = BrandingTests.WithBranding(SyntheticBranding.Dark);
@@ -114,23 +133,29 @@ public sealed class BrandingInitializationTests
         factory.Mock.Branding = SyntheticBranding.Light with { Gate = gate.Task };
         factory.Clock.Advance(TimeSpan.FromMinutes(10));
         var pages = await Task.WhenAll(Enumerable.Range(0, 15).Select(_ => user.Http.GetStringAsync("/"))).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.All(pages, html => Assert.Contains(first.Version, html));
+        foreach (var html in pages)
+        {
+            Assert.Contains(first.Version, html);
+        }
         await WaitFor(() => factory.Mock.BrandingCalls.Values.All(count => count == 2));
         gate.SetResult();
         var updated = await service.RefreshAsync();
-        Assert.NotEqual(first.Version, updated.Version);
+        Assert.AreNotEqual(first.Version, updated.Version);
         Assert.Contains(updated.Version, await user.Http.GetStringAsync("/"));
-        Assert.Equal(first.Logo, await user.Http.GetByteArrayAsync("/branding/" + first.Version + "/logo.png"));
+        Assert.AreSequenceEqual(first.Logo, await user.Http.GetByteArrayAsync("/branding/" + first.Version + "/logo.png"));
         factory.Clock.Advance(TimeSpan.FromMinutes(10));
         factory.Mock.Branding = SyntheticBranding.Dark with { Status = HttpStatusCode.ServiceUnavailable };
         Assert.Contains(updated.Version, await user.Http.GetStringAsync("/"));
-        Assert.Equal(updated.Version, (await service.RefreshAsync()).Version);
+        Assert.AreEqual(updated.Version, (await service.RefreshAsync()).Version);
         Assert.Contains(updated.Version, await user.Http.GetStringAsync("/"));
-        Assert.All(factory.Mock.BrandingCalls.Values, count => Assert.Equal(3, count));
+        foreach (var count in factory.Mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(3, count);
+        }
     }
 
-    [Theory]
-    [InlineData(true)] [InlineData(false)]
+    [TestMethod]
+    [DataRow(true)] [DataRow(false)]
     public async Task FirstRazorPageKeepsSuccessfulResourceWhenOtherResourceIsInvalid(bool logoSucceeds)
     {
         await using var factory = BrandingTests.WithBranding(new(
@@ -138,11 +163,11 @@ public sealed class BrandingInitializationTests
             logoSucceeds ? SyntheticBranding.Malformed.Colors : SyntheticBranding.Dark.Colors));
         using var user = await factory.Login();
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync("/"));
-        Assert.Equal(logoSucceeds, doc.QuerySelector(".brand-logo") is not null);
-        Assert.Equal(!logoSucceeds, doc.QuerySelector("link[href$='theme.css']") is not null);
+        Assert.AreEqual(logoSucceeds, doc.QuerySelector(".brand-logo") is not null);
+        Assert.AreEqual(!logoSucceeds, doc.QuerySelector("link[href$='theme.css']") is not null);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ShutdownCancelsStartupReadsAndPreventsPublicationOrNewRefresh()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,12 +180,15 @@ public sealed class BrandingInitializationTests
         await WaitFor(() => mock.ActiveCalls == 0);
         gate.SetResult();
         factory.Clock.Advance(TimeSpan.FromHours(1));
-        Assert.Null((await service.GetInitialSnapshotAsync()).Logo);
-        Assert.All(mock.BrandingCalls.Values, count => Assert.Equal(1, count));
+        Assert.IsNull((await service.GetInitialSnapshotAsync()).Logo);
+        foreach (var count in mock.BrandingCalls.Values)
+        {
+            Assert.AreEqual(1, count);
+        }
     }
 
-    [Theory]
-    [InlineData("white")] [InlineData("black")] [InlineData("partial")] [InlineData("small")]
+    [TestMethod]
+    [DataRow("white")] [DataRow("black")] [DataRow("partial")] [DataRow("small")]
     public async Task FirstRazorLogoEndpointPreservesEveryOriginalPngByteIncludingAlpha(string kind)
     {
         var png = kind switch
@@ -171,7 +199,7 @@ public sealed class BrandingInitializationTests
         await using var factory = BrandingTests.WithBranding(SyntheticBranding.Dark with { Logo = png });
         using var user = await factory.Login();
         var doc = new HtmlParser().ParseDocument(await user.Http.GetStringAsync("/"));
-        Assert.Equal(png, await user.Http.GetByteArrayAsync(doc.QuerySelector(".brand-logo")!.GetAttribute("src")!));
+        Assert.AreSequenceEqual(png, await user.Http.GetByteArrayAsync(doc.QuerySelector(".brand-logo")!.GetAttribute("src")!));
     }
 
     internal static async Task WaitFor(Func<bool> condition)

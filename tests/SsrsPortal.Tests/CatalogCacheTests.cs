@@ -5,6 +5,7 @@ using SsrsPortal.Services;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class CatalogCacheTests
 {
     private const string A = "/Training/Reports/A";
@@ -24,15 +25,20 @@ public sealed class CatalogCacheTests
     }
 
     internal static int Count(Harness h, string operation) => h.Mock.Calls.Where(p => p.Key.StartsWith(operation + "|", StringComparison.Ordinal)).Sum(p => p.Value);
-    internal static void MetadataOnly(Harness h) => Assert.All(h.Mock.Calls.Keys,
-        key => Assert.True(key.StartsWith("ListChildren|", StringComparison.Ordinal) || key.StartsWith("GetProperties|", StringComparison.Ordinal), key));
-    internal static void NoPreflight(Harness h) => Assert.DoesNotContain(h.Mock.Calls.Keys, key =>
+    internal static void MetadataOnly(Harness h)
+    {
+        foreach (var key in h.Mock.Calls.Keys)
+        {
+            Assert.IsTrue(key.StartsWith("ListChildren|", StringComparison.Ordinal) || key.StartsWith("GetProperties|", StringComparison.Ordinal), key);
+        }
+    }
+    internal static void NoPreflight(Harness h) => Assert.DoesNotContain(key =>
         key.StartsWith("GetItemDefinition|", StringComparison.Ordinal) || key.StartsWith("GetItemDataSources|", StringComparison.Ordinal) ||
-        key.StartsWith("GetDataSourceContents|", StringComparison.Ordinal) || key.StartsWith("GetItemLink|", StringComparison.Ordinal));
+        key.StartsWith("GetDataSourceContents|", StringComparison.Ordinal) || key.StartsWith("GetItemLink|", StringComparison.Ordinal), h.Mock.Calls.Keys);
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task UnknownPathsIdsAndFolderIdsCannotStartCatalogWork(bool expired)
     {
         using var h = new Harness(); Graph(h, A, B);
@@ -41,44 +47,44 @@ public sealed class CatalogCacheTests
         var before = h.Mock.Calls.Values.Sum();
         foreach (var id in new[] { A, new string('a', 64), established.Single(e => e.Name == "Reports").Id })
         {
-            var denied = await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("one", id, new(new()), default));
-            Assert.Equal("notfound", denied.Code); Assert.Equal(404, denied.Status);
+            var denied = await Assert.ThrowsExactlyAsync<PortalException>(() => h.Execution.RunAsync("one", id, new(new()), default));
+            Assert.AreEqual("notfound", denied.Code); Assert.AreEqual(404, denied.Status);
         }
-        Assert.Equal(before, h.Mock.Calls.Values.Sum());
-        Assert.Equal(A, (await h.Catalog.ResolveAsync(established.Single(e => e.Name == "A").Id, default)).Path);
-        Assert.Equal(expired ? 2 : 1, Count(h, "ListChildren"));
+        Assert.AreEqual(before, h.Mock.Calls.Values.Sum());
+        Assert.AreEqual(A, (await h.Catalog.ResolveAsync(established.Single(e => e.Name == "A").Id, default)).Path);
+        Assert.AreEqual(expired ? 2 : 1, Count(h, "ListChildren"));
         MetadataOnly(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ColdUnknownIdentifierCannotWarmTheCatalog()
     {
         using var h = new Harness();
-        await Assert.ThrowsAsync<PortalException>(() => h.Catalog.ResolveAsync(new string('a', 64), default));
-        Assert.Empty(h.Mock.Calls);
+        await Assert.ThrowsExactlyAsync<PortalException>(() => h.Catalog.ResolveAsync(new string('a', 64), default));
+        Assert.IsEmpty(h.Mock.Calls);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task WarmBrowsingAndExecutionReuseCatalogUntilMetadataExpiry()
     {
         using var h = new Harness(); Graph(h, A, B);
         var entries = await h.Catalog.BrowseAsync(default);
-        for (var i = 0; i < 5; i++) { Assert.Same(entries, await h.Catalog.BrowseAsync(default)); }
+        for (var i = 0; i < 5; i++) { Assert.AreSame(entries, await h.Catalog.BrowseAsync(default)); }
         await h.Execution.RunAsync("one", entries.Single(e => e.Name == "A").Id, new(new()), default);
         await h.Execution.RunAsync("two", entries.Single(e => e.Name == "A").Id, new(new()), default);
-        Assert.Equal(1, Count(h, "ListChildren")); Assert.Equal(1, Count(h, "GetProperties"));
+        Assert.AreEqual(1, Count(h, "ListChildren")); Assert.AreEqual(1, Count(h, "GetProperties"));
         h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1));
         var refreshed = await h.Catalog.BrowseAsync(default);
-        Assert.Equal(entries, refreshed); Assert.Same(refreshed, await h.Catalog.BrowseAsync(default));
-        Assert.Equal(2, Count(h, "ListChildren")); Assert.Equal(2, Count(h, "GetProperties"));
+        Assert.AreSequenceEqual(entries, refreshed); Assert.AreSame(refreshed, await h.Catalog.BrowseAsync(default));
+        Assert.AreEqual(2, Count(h, "ListChildren")); Assert.AreEqual(2, Count(h, "GetProperties"));
         NoPreflight(h);
     }
 
-    [Theory]
-    [InlineData("remove")]
-    [InlineData("hidden")]
-    [InlineData("rename")]
-    [InlineData("type")]
+    [TestMethod]
+    [DataRow("remove")]
+    [DataRow("hidden")]
+    [DataRow("rename")]
+    [DataRow("type")]
     public async Task ExpirationWithdrawsRemovedHiddenRenamedOrReconfiguredItems(string change)
     {
         using var h = new Harness(); Graph(h, A, B);
@@ -88,22 +94,22 @@ public sealed class CatalogCacheTests
             "hidden" => i with { Hidden = true }, "rename" => i with { Path = A + " renamed" }, _ => i with { Type = "Resource" }
         }).ToArray();
         h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1));
-        await Assert.ThrowsAsync<PortalException>(() => h.Catalog.ResolveAsync(id, default));
-        Assert.Equal(0, Count(h, "LoadReport")); MetadataOnly(h);
+        await Assert.ThrowsExactlyAsync<PortalException>(() => h.Catalog.ResolveAsync(id, default));
+        Assert.AreEqual(0, Count(h, "LoadReport")); MetadataOnly(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RemovedReportInWarmMetadataIsRejectedBySsrsAndNoSessionSurvives()
     {
         using var h = new Harness(); Graph(h, A);
         var id = (await h.Catalog.BrowseAsync(default)).Single(e => e.Name == "A").Id;
         h.Mock.CatalogItems = h.Mock.CatalogItems!.Where(i => i.Path != A).ToArray();
-        var error = await Assert.ThrowsAsync<PortalException>(() => h.Execution.RunAsync("owner", id, new(new()), default));
-        Assert.Equal("service", error.Code); Assert.Equal(0, h.Sessions.Snapshot().Count);
-        Assert.Equal(1, Count(h, "ListChildren")); NoPreflight(h);
+        var error = await Assert.ThrowsExactlyAsync<PortalException>(() => h.Execution.RunAsync("owner", id, new(new()), default));
+        Assert.AreEqual("service", error.Code); Assert.AreEqual(0, h.Sessions.Snapshot().Count);
+        Assert.AreEqual(1, Count(h, "ListChildren")); NoPreflight(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ConcurrentBrowsesShareMetadataAndCancelledWaiterLeavesProducerAvailable()
     {
         using var h = new Harness(); Graph(h, A, B);
@@ -114,16 +120,19 @@ public sealed class CatalogCacheTests
         var others = Enumerable.Range(0, 30).Select(_ => h.Catalog.BrowseAsync(default)).ToArray();
         await WaitUntil(() => Count(h, "ListChildren") == 1);
         cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => abandoned);
         gate.TrySetResult();
         var results = await Task.WhenAll(others);
-        Assert.All(results, entries => Assert.Same(results[0], entries));
-        Assert.Equal(1, Count(h, "ListChildren")); Assert.Equal(0, h.Mock.ActiveCalls); MetadataOnly(h);
+        foreach (var entries in results)
+        {
+            Assert.AreSame(results[0], entries);
+        }
+        Assert.AreEqual(1, Count(h, "ListChildren")); Assert.AreEqual(0, h.Mock.ActiveCalls); MetadataOnly(h);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task DelayedCatalogWaitersUseNewerMetadata(bool hidden)
     {
         using var h = new Harness(); Graph(h, A, B);
@@ -145,20 +154,20 @@ public sealed class CatalogCacheTests
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         gate.TrySetResult();
-        Assert.Contains(await ordinary, e => e.Name == "A");
+        Assert.Contains(e => e.Name == "A", await ordinary);
         await WaitUntil(() => paused.Count == 2);
         h.Mock.CatalogItems = h.Mock.CatalogItems!.Where(i => hidden || i.Path != A)
             .Select(i => i.Path == A ? i with { Hidden = true } : i).ToArray();
         h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1));
         var current = await h.Catalog.BrowseAsync(default);
-        Assert.DoesNotContain(current, e => e.Name == "A");
+        Assert.DoesNotContain(e => e.Name == "A", current);
         await paused.ResumeAsync(browse, resolve);
-        Assert.Same(current, await browse);
-        Assert.Equal(404, (await Assert.ThrowsAsync<PortalException>(() => resolve)).Status);
-        Assert.Equal(3, Count(h, "ListChildren")); MetadataOnly(h);
+        Assert.AreSame(current, await browse);
+        Assert.AreEqual(404, (await Assert.ThrowsExactlyAsync<PortalException>(() => resolve)).Status);
+        Assert.AreEqual(3, Count(h, "ListChildren")); MetadataOnly(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task DelayedResolutionRejectsCatalogReplacedAfterItsAwait()
     {
         using var h = new Harness(); Graph(h, A, B);
@@ -181,47 +190,47 @@ public sealed class CatalogCacheTests
         await ordinary;
         await WaitUntil(() => paused.Count == 1);
         // Let GetCatalogAsync accept A, but hold ResolveAsync's following continuation.
-        Assert.True(paused.RunOne());
+        Assert.IsTrue(paused.RunOne());
         await WaitUntil(() => paused.Count == 1);
-        Assert.False(resolve.IsCompleted);
+        Assert.IsFalse(resolve.IsCompleted);
         h.Mock.CatalogItems = h.Mock.CatalogItems!.Where(i => i.Path != A).ToArray();
         h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1));
-        Assert.DoesNotContain(await h.Catalog.BrowseAsync(default), e => e.Name == "A");
+        Assert.DoesNotContain(e => e.Name == "A", await h.Catalog.BrowseAsync(default));
         await paused.ResumeAsync(resolve);
-        Assert.Equal(404, (await Assert.ThrowsAsync<PortalException>(() => resolve)).Status);
-        Assert.Equal(3, Count(h, "ListChildren")); MetadataOnly(h);
+        Assert.AreEqual(404, (await Assert.ThrowsExactlyAsync<PortalException>(() => resolve)).Status);
+        Assert.AreEqual(3, Count(h, "ListChildren")); MetadataOnly(h);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
     public async Task FailedRefreshPublishesNoPartialCatalogAndRetriesImmediately(bool cold)
     {
         using var h = new Harness(); Graph(h, A, B);
         if (!cold) { await h.Catalog.BrowseAsync(default); h.Clock.Advance(TimeSpan.FromSeconds(h.Options.CatalogSeconds + 1)); }
         h.Mock.FaultTargets["ListChildren|/Training"] = true;
-        Assert.Equal("service", (await Assert.ThrowsAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
+        Assert.AreEqual("service", (await Assert.ThrowsExactlyAsync<PortalException>(() => h.Catalog.BrowseAsync(default))).Code);
         h.Mock.CatalogItems = h.Mock.CatalogItems!.Where(i => i.Path != A).ToArray();
         h.Mock.FaultTargets.Clear();
         var recovered = await h.Catalog.BrowseAsync(default);
-        Assert.DoesNotContain(recovered, e => e.Name == "A"); Assert.Contains(recovered, e => e.Name == "B");
-        Assert.Equal(cold ? 2 : 3, Count(h, "ListChildren")); MetadataOnly(h);
+        Assert.DoesNotContain(e => e.Name == "A", recovered); Assert.Contains(e => e.Name == "B", recovered);
+        Assert.AreEqual(cold ? 2 : 3, Count(h, "ListChildren")); MetadataOnly(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SharedRefreshDeadlineDrainsSoapAndCanRetryImmediately()
     {
         using var h = new Harness(o => o.RequestSeconds = 1, transportRequestSeconds: 10); Graph(h, A);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         h.Mock.TargetResponseGates["ListChildren|/Training"] = gate.Task;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Catalog.BrowseAsync(default));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => h.Catalog.BrowseAsync(default));
         await WaitUntil(() => h.Mock.ActiveCalls == 0);
         h.Mock.TargetResponseGates.Clear();
-        Assert.Contains(await h.Catalog.BrowseAsync(default), e => e.Name == "A");
-        Assert.Equal(2, Count(h, "ListChildren")); MetadataOnly(h);
+        Assert.Contains(e => e.Name == "A", await h.Catalog.BrowseAsync(default));
+        Assert.AreEqual(2, Count(h, "ListChildren")); MetadataOnly(h);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PolicyChangeDuringRefreshCannotPublishOldMembership()
     {
         ResponsePauseHandler? pause = null;
@@ -230,19 +239,19 @@ public sealed class CatalogCacheTests
         var browse = h.Catalog.BrowseAsync(default);
         await pause.Captured.Task.WaitAsync(TimeSpan.FromSeconds(5));
         h.Options.ExcludedPrefixes = [A]; pause.Release();
-        Assert.Equal("catalog", (await Assert.ThrowsAsync<PortalException>(() => browse)).Code);
+        Assert.AreEqual("catalog", (await Assert.ThrowsExactlyAsync<PortalException>(() => browse)).Code);
         var current = await h.Catalog.BrowseAsync(default);
-        Assert.DoesNotContain(current, e => e.Name == "A"); Assert.Contains(current, e => e.Name == "B");
+        Assert.DoesNotContain(e => e.Name == "A", current); Assert.Contains(e => e.Name == "B", current);
         MetadataOnly(h);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(3601)]
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(3601)]
     public void CatalogLifetimeBoundsAreValidated(int seconds)
     {
         using var h = new Harness(); h.Options.CatalogSeconds = seconds;
-        Assert.Throws<InvalidOperationException>(() => h.Options.Validate(true));
+        Assert.ThrowsExactly<InvalidOperationException>(() => h.Options.Validate(true));
     }
 
     internal static async Task WaitUntil(Func<bool> condition)

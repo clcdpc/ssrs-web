@@ -4,16 +4,17 @@ using Microsoft.Extensions.Logging;
 using SsrsPortal.Mock;
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class LogHygieneTests
 {
-    [Fact]
+    [TestMethod]
     public async Task ApplicationAndSoapLogsRetainFaultsWithoutSuccessfulOutputOrSessionTokens()
     {
         await using var f = new PortalFactory(); using var user = await f.Login(); var id = await user.Id();
         var input = Harness.Inputs(); input.Values!["note"] = ["RAW_SELECTION_SENTINEL"];
         var success = await user.Post("/api/reports/" + id + "/run", input); success.EnsureSuccessStatusCode();
         f.Mock.Failure = MockFailure.Fault; f.Mock.FailOperation = "GetItemParameters";
-        var response = await user.Post("/api/reports/" + id + "/parameters", input); Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var response = await user.Post("/api/reports/" + id + "/parameters", input); Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
         var logs = string.Join('\n', f.Logs.Messages);
         foreach (var value in new[] { "Synthetic library", "Synthetic collection", "synthetic-execution", "Demonstration row" })
         {

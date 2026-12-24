@@ -8,11 +8,12 @@ using SsrsPortal.Soap;
 
 namespace SsrsPortal.Tests;
 
+[TestClass]
 public sealed class ParameterSelectionTests
 {
-    [Theory]
-    [InlineData("Check Ins by Day of Week by Hour", "branch", 152)]
-    [InlineData("Default Showcase", "workstations", 4192)]
+    [TestMethod]
+    [DataRow("Check Ins by Day of Week by Hour", "branch", 152)]
+    [DataRow("Default Showcase", "workstations", 4192)]
     public async Task SelectAllReturnsEveryValidChoiceWithLabelsInOneBoundedResolution(string name, string parameter, int count)
     {
         using var h = new Harness(); var report = await h.Report(name);
@@ -20,118 +21,124 @@ public sealed class ParameterSelectionTests
         var input = new ParameterInput(initial.Values, Defaulted: initial.Defaulted);
         var before = CatalogCacheTests.Count(h, "GetItemParameters");
         var all = await h.Parameters.SelectAllAsync(report, input, parameter, default);
-        Assert.Equal(count, all.Options.Length);
-        Assert.All(all.Options, o => Assert.StartsWith("Synthetic ", o.Label));
-        Assert.InRange(CatalogCacheTests.Count(h, "GetItemParameters") - before, 2, 3); // Includes hidden dependent defaults; never page through choices.
-        Assert.Empty(initial.Fields.Single(f => f.Name == parameter).Options);
-        Assert.NotEqual(count, input.Values![parameter].Length); // Fetching choices never commits.
+        Assert.AreEqual(count, all.Options.Length);
+        foreach (var o in all.Options)
+        {
+            Assert.StartsWith("Synthetic ", o.Label);
+        }
+        Assert.IsInRange(2, 3, CatalogCacheTests.Count(h, "GetItemParameters") - before); // Includes hidden dependent defaults; never page through choices.
+        Assert.IsEmpty(initial.Fields.Single(f => f.Name == parameter).Options);
+        Assert.AreNotEqual(count, input.Values![parameter].Length); // Fetching choices never commits.
         input.Values[parameter] = all.Options.Select(o => o.Value).ToArray();
         var applied = (await h.Parameters.ResolveAsync(report, input with { Changed = [parameter] }, false, default)).Form;
-        Assert.True(applied.CanRun);
-        Assert.True(applied.Fields.Single(f => f.Name == parameter).AllSelected);
+        Assert.IsTrue(applied.CanRun);
+        Assert.IsTrue(applied.Fields.Single(f => f.Name == parameter).AllSelected);
         Assert.DoesNotContain(parameter, applied.Defaulted);
         await h.Execution.RunAsync("owner", report.Id, new(applied.Values, Defaulted: applied.Defaulted), default);
         var sent = h.Mock.Observations.Last(o => o.Operation == "SetExecutionParameters").Request.Descendants(SoapTransport.Execution + "ParameterValue")
             .Where(p => p.Element(SoapTransport.Execution + "Name")!.Value == parameter).Select(p => p.Element(SoapTransport.Execution + "Value")?.Value);
-        Assert.Equal(applied.Values[parameter], sent);
+        Assert.AreSequenceEqual(applied.Values[parameter], sent);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SelectAllUsesCurrentParentsAndExplicitClearStaysCleared()
     {
         using var h = new Harness(); var report = await h.Report();
         var input = Harness.Inputs("2", "true");
         var all = await h.Parameters.SelectAllAsync(report, input, "collections", default);
-        Assert.Equal(73, all.Options.Length);
-        Assert.All(all.Options, o => Assert.StartsWith("2-on-", o.Value));
+        Assert.AreEqual(73, all.Options.Length);
+        foreach (var o in all.Options)
+        {
+            Assert.StartsWith("2-on-", o.Value);
+        }
         input.Values!["collections"] = [];
         var cleared = await h.Parameters.ResolveAsync(report, input with { Changed = ["collections"] }, false, default);
-        Assert.Empty(cleared.Form.Values["collections"]);
-        Assert.False(cleared.Form.CanRun);
+        Assert.IsEmpty(cleared.Form.Values["collections"]);
+        Assert.IsFalse(cleared.Form.CanRun);
     }
 
-    [Theory]
-    [InlineData("branch")]
-    [InlineData("lines")]
-    [InlineData("internal")]
-    [InlineData("unknown")]
+    [TestMethod]
+    [DataRow("branch")]
+    [DataRow("lines")]
+    [DataRow("internal")]
+    [DataRow("unknown")]
     public async Task SelectAllRejectsSingleFreeEntryHiddenAndUnknownParameters(string parameter)
     {
         using var h = new Harness(); var report = await h.Report("Default Showcase");
-        Assert.Equal("notfound", (await Assert.ThrowsAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null, true), parameter, default))).Code);
+        Assert.AreEqual("notfound", (await Assert.ThrowsExactlyAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null, true), parameter, default))).Code);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SelectionEndpointPreservesPolicyCsrfAndCancellation()
     {
         await using var factory = new PortalFactory(); using var anonymous = factory.Browser();
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync("/api/reports/x/options/branch/all", new { })).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync("/api/reports/x/options/branch/all", new { })).StatusCode);
         using var user = await factory.Login(); var id = await user.Id("Check Ins by Day of Week by Hour");
         var url = "/api/reports/" + id + "/options/branch/all";
-        Assert.Equal(HttpStatusCode.BadRequest, (await user.Http.PostAsJsonAsync(url, new ParameterInput(null))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await user.Http.PostAsJsonAsync(url, new ParameterInput(null))).StatusCode);
         using var response = await user.Post(url, new ParameterInput(null, true));
-        Assert.Equal(152, (await response.Content.ReadFromJsonAsync<OptionSelection>())!.Options.Length);
-        Assert.Equal(HttpStatusCode.NotFound, (await user.Post("/api/reports/unknown/options/branch/all", new ParameterInput(null))).StatusCode);
+        Assert.AreEqual(152, (await response.Content.ReadFromJsonAsync<OptionSelection>())!.Options.Length);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await user.Post("/api/reports/unknown/options/branch/all", new ParameterInput(null))).StatusCode);
         using var h = new Harness(); var report = await h.Report("Default Showcase");
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
         var before = h.Mock.Observations.Length;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", cancelled.Token));
-        Assert.Equal(before, h.Mock.Observations.Length);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", cancelled.Token));
+        Assert.AreEqual(before, h.Mock.Observations.Length);
         h.Options.ExcludedPrefixes = [report.Path];
-        Assert.Equal("notfound", (await Assert.ThrowsAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", default))).Code);
+        Assert.AreEqual("notfound", (await Assert.ThrowsExactlyAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", default))).Code);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SelectAllCannotUseUnavailableOrOutstandingChoices()
     {
         using var h = new Harness(); var report = await h.Report();
-        Assert.Equal("values", (await Assert.ThrowsAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "collections", default))).Code);
+        Assert.AreEqual("values", (await Assert.ThrowsExactlyAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "collections", default))).Code);
         h.Mock.ParameterQueryUnavailable = true;
-        Assert.Equal("query", (await Assert.ThrowsAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, Harness.Inputs(), "collections", default))).Code);
+        Assert.AreEqual("query", (await Assert.ThrowsExactlyAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, Harness.Inputs(), "collections", default))).Code);
     }
 
-    [Theory]
-    [InlineData(5001, 6)]
-    [InlineData(152, 2000)]
+    [TestMethod]
+    [DataRow(5001, 6)]
+    [DataRow(152, 2000)]
     public async Task SelectAllRejectsSelectionAndSerializedRequestLimits(int count, int valueLength)
     {
         using var h = new Harness(o => o.MaxOptions = 6000, wrapHandler: inner => new LargeChoices(inner, count, valueLength));
         var report = await h.Report("Default Showcase");
-        var error = await Assert.ThrowsAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", default));
-        Assert.Equal("selection-limit", error.Code);
+        var error = await Assert.ThrowsExactlyAsync<PortalException>(() => h.Parameters.SelectAllAsync(report, new(null), "workstations", default));
+        Assert.AreEqual("selection-limit", error.Code);
         Assert.Contains("Select fewer", PortalException.Description(error.Code));
-        Assert.DoesNotContain(h.Mock.Observations, o => o.Operation == "LoadReport");
+        Assert.DoesNotContain(o => o.Operation == "LoadReport", h.Mock.Observations);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task NullBlankLiteralNullAndNamedChoicesRemainDistinctThroughCommitAndExecution()
     {
         using var h = new Harness(); var report = await h.Report("Check Ins by Day of Week by Hour");
         var initial = (await h.Parameters.ResolveAsync(report, new(null), true, default)).Form;
-        Assert.Equal("", Assert.Single(initial.Values["blankChoices"]));
+        Assert.AreEqual("", Assert.ContainsSingle(initial.Values["blankChoices"]));
         initial.Values["blankChoices"] = [null, "", "null", "named"];
         await h.Execution.RunAsync("owner", report.Id, new(initial.Values, Changed: ["blankChoices"]), default);
         var sent = h.Mock.Observations.Last(o => o.Operation == "SetExecutionParameters").Request.Descendants(SoapTransport.Execution + "ParameterValue")
             .Where(p => p.Element(SoapTransport.Execution + "Name")!.Value == "blankChoices").Select(p => p.Element(SoapTransport.Execution + "Value")?.Value);
-        Assert.Equal(new string?[] { null, "", "null", "named" }, sent);
+        Assert.AreSequenceEqual(new string?[] { null, "", "null", "named" }, sent);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SelectedMaterialLabelsFollowSsrsOrderWithoutReorderingExecutionValues()
     {
         using var h = new Harness(); var report = await h.Report("Check Ins by Day of Week by Hour");
         var form = (await h.Parameters.ResolveAsync(report, new(null), false, default)).Form;
-        Assert.Equal(52, form.Values["materials"].Length);
+        Assert.AreEqual(52, form.Values["materials"].Length);
         form.Values["materials"] = ["material-3", "material-1"];
         var changed = (await h.Parameters.ResolveAsync(report, new(form.Values, Changed: ["materials"], Defaulted: form.Defaulted), false, default)).Form;
-        Assert.Equal(new[] { "Abstract", "Atlas" }, changed.Fields.Single(f => f.Name == "materials").SelectedOptions.Select(o => o.Label));
-        Assert.Equal(new[] { "material-3", "material-1" }, changed.Values["materials"]);
+        Assert.AreSequenceEqual(new[] { "Abstract", "Atlas" }, changed.Fields.Single(f => f.Name == "materials").SelectedOptions.Select(o => o.Label));
+        Assert.AreSequenceEqual(new[] { "material-3", "material-1" }, changed.Values["materials"]);
         Assert.DoesNotContain("materials", changed.Defaulted);
         Assert.Contains("branch", changed.Defaulted);
         Assert.DoesNotContain("(Select All)", changed.Values.SelectMany(p => p.Value));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PreviousFullManualSelectionDoesNotSelectNewlyAvailableChoices()
     {
         var expanded = false;
@@ -139,20 +146,20 @@ public sealed class ParameterSelectionTests
         var report = await h.Report("Check Ins by Day of Week by Hour");
         var form = (await h.Parameters.ResolveAsync(report, new(null), false, default)).Form;
         var all = await h.Parameters.SelectAllAsync(report, new(form.Values, Defaulted: form.Defaulted), "blankChoices", default);
-        Assert.Equal(2, all.Options.Length);
+        Assert.AreEqual(2, all.Options.Length);
         form.Values["blankChoices"] = all.Options.Select(o => o.Value).ToArray();
         var manual = (await h.Parameters.ResolveAsync(report, new(form.Values, Changed: ["blankChoices"], Defaulted: form.Defaulted), false, default)).Form;
-        Assert.Equal(new[] { "", "named" }, manual.Values["blankChoices"]);
-        Assert.True(manual.Fields.Single(f => f.Name == "blankChoices").AllSelected);
+        Assert.AreSequenceEqual(new[] { "", "named" }, manual.Values["blankChoices"]);
+        Assert.IsTrue(manual.Fields.Single(f => f.Name == "blankChoices").AllSelected);
         expanded = true;
         manual.Values["branch"] = ["80"];
         var changed = (await h.Parameters.ResolveAsync(report, new(manual.Values, Changed: ["branch"], Defaulted: manual.Defaulted), false, default)).Form;
-        Assert.Equal(3, changed.Fields.Single(f => f.Name == "blankChoices").OptionCount);
-        Assert.Equal(manual.Values["blankChoices"], changed.Values["blankChoices"]);
-        Assert.False(changed.Fields.Single(f => f.Name == "blankChoices").AllSelected);
-        Assert.NotEqual(manual.Fields.Single(f => f.Name == "blankChoices").OptionsKey, changed.Fields.Single(f => f.Name == "blankChoices").OptionsKey);
+        Assert.AreEqual(3, changed.Fields.Single(f => f.Name == "blankChoices").OptionCount);
+        Assert.AreSequenceEqual(manual.Values["blankChoices"], changed.Values["blankChoices"]);
+        Assert.IsFalse(changed.Fields.Single(f => f.Name == "blankChoices").AllSelected);
+        Assert.AreNotEqual(manual.Fields.Single(f => f.Name == "blankChoices").OptionsKey, changed.Fields.Single(f => f.Name == "blankChoices").OptionsKey);
         Assert.DoesNotContain("blankChoices", changed.Defaulted);
-        Assert.Equal(new[] { "80-team" }, changed.Values["department"]);
+        Assert.AreSequenceEqual(new[] { "80-team" }, changed.Values["department"]);
     }
 
     private sealed class ExpandingChoices(HttpMessageHandler inner, Func<bool> expanded) : DelegatingHandler(inner)
