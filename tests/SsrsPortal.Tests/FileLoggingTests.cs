@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Clc.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -57,19 +58,24 @@ public sealed class FileLoggingTests
     }
 
     [Fact]
-    public async Task ExternalFileControlsLevelsAndRotationAndCannotBeOverriddenByHostSettings()
+    public async Task ExternalFileControlsLevelsAndRetentionAndCannotBeOverriddenByHostSettings()
     {
         await using var host = new PortalFactory(new()
         {
-            ["Logging:LogLevel:SsrsPortal"] = "Warning", ["Logging:File:MaxFileSizeBytes"] = "4096", ["Logging:File:RetentionDays"] = "7"
+            ["Logging:LogLevel:SsrsPortal"] = "Warning", ["Logging:File:RetentionDays"] = "7"
         }, hostSettings: new() { ["Logging:LogLevel:SsrsPortal"] = "Trace", ["Logging:File:RetentionDays"] = "1" });
+        var directory = DirectoryFor(host);
+        Directory.CreateDirectory(directory);
+        var retained = Path.Combine(directory, DailyFileName(DateTime.Today.AddDays(-5)));
+        var expired = Path.Combine(directory, DailyFileName(DateTime.Today.AddDays(-8)));
+        File.WriteAllText(retained, "recent");
+        File.WriteAllText(expired, "expired");
         using var browser = host.Browser();
         var logger = Logger(host); logger.LogDebug("filtered debug sentinel"); logger.LogWarning("retained warning sentinel");
         var text = Read(host);
         Assert.DoesNotContain("filtered debug sentinel", text); Assert.Contains("retained warning sentinel", text);
-        var target = Logging(host).Factory.Configuration!.FindTargetByName<FileTarget>("file");
-        Assert.NotNull(target);
-        Assert.Equal(4096, target.ArchiveAboveSize); Assert.Equal(7, target.MaxArchiveDays);
+        Assert.True(File.Exists(retained));
+        Assert.False(File.Exists(expired));
     }
 
     [Fact]
@@ -107,7 +113,14 @@ public sealed class FileLoggingTests
         Assert.Contains("Application bootstrap started", output.ToString()); Assert.DoesNotContain("Application bootstrap started", text);
         Assert.Contains("Application started", text); Assert.Contains("SERVICE_STOP_SENTINEL", text); Assert.Contains("SERVICE_DISPOSAL_SENTINEL", text);
         Assert.Contains("Application stopping", text); Assert.Contains("Application stopped", text); Assert.Contains("survives shutdown sentinel", text);
-        Assert.All(Directory.GetFiles(directory), path => Assert.Matches(@"ssrs-web-\d{4}-\d{2}-\d{2}(\.\d+)?\.log$", Path.GetFileName(path)));
+        Assert.True(File.Exists(Path.Combine(directory, ".clc-logging-writer.lock")));
+        Assert.All(Directory.GetFiles(directory), path =>
+        {
+            if (Path.GetFileName(path) != ".clc-logging-writer.lock")
+            {
+                Assert.Matches(@"^\d{4}-\d{2}-\d{2}\.log$", Path.GetFileName(path));
+            }
+        });
         // Closed handles permit deletion, as required by fixture cleanup and recycling.
         foreach (var path in Directory.GetFiles(directory)) { using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
     }
@@ -115,6 +128,7 @@ public sealed class FileLoggingTests
     [Theory]
     [InlineData("Logging:File:Rotation", "Hourly")]
     [InlineData("Logging:File:Rotation", "Daily")]
+    [InlineData("Logging:File:MaxArchiveFiles", "17")]
     [InlineData("Logging:File:MaxArchiveFiles", "0")]
     [InlineData("Logging:File:MaxArchiveFiles", "10001")]
     [InlineData("Logging:File:MaxArchiveFiles", "1.5")]
@@ -122,6 +136,7 @@ public sealed class FileLoggingTests
     [InlineData("Logging:File:RetentionDays", "-1")]
     [InlineData("Logging:File:RetentionDays", "0")]
     [InlineData("Logging:File:RetentionDays", "3651")]
+    [InlineData("Logging:File:MaxFileSizeBytes", "52428800")]
     [InlineData("Logging:File:MaxFileSizeBytes", "0")]
     [InlineData("Logging:File:MaxFileSizeBytes", "-100")]
     [InlineData("Logging:File:MaxFileSizeBytes", "1073741825")]
@@ -421,45 +436,56 @@ public sealed class FileLoggingTests
         Assert.False(Directory.Exists(firstDirectory)); Assert.False(Directory.Exists(secondDirectory));
     }
 
+    private static string DailyFileName(DateTime date) =>
+        date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".log";
+
     [Fact]
-    public void DailyAndSizeRotationAppendAfterRecycleAndRetainMultipleSameDayFiles()
+    public void DailyFilesUseEventDateAndAppendAcrossRestartWithoutSizeRotation()
     {
-        using var fixture = new TestConfigurationFile(new() { ["Logging:File:MaxFileSizeBytes"] = "1024" });
+        using var fixture = new TestConfigurationFile();
         var directory = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs");
-        var yesterday = DateTime.Now.AddDays(-1);
+        var today = DateTime.Today;
+        var yesterday = today.AddDays(-1);
         using (var logging = CreateLogging(fixture))
         {
             var logger = logging.Factory.GetLogger("SsrsPortal.Rotation");
             logger.Log(new LogEventInfo(NLog.LogLevel.Info, logger.Name, "YESTERDAY_SENTINEL") { TimeStamp = yesterday });
-            // Separate completed writes exercise NLog's native size checks, rather than one flush batch.
-            for (var i = 0; i < 12; i++) { logger.Info("ROLLOVER_{0:D2} {1}", i, new string('x', 600)); logging.Flush(); }
+            Assert.Equal(0, logging.Factory.Configuration!.FindTargetByName<FileTarget>("file")!.ArchiveAboveSize);
+            for (var i = 0; i < 12; i++)
+            {
+                logger.Info("ROLLOVER_{0:D2} {1}", i, new string('x', 600));
+                logging.Flush();
+            }
         }
-        var initial = ReadDirectory(directory);
-        Assert.Contains("YESTERDAY_SENTINEL", initial);
-        var files = Directory.GetFiles(directory, "*.log"); Assert.True(files.Length >= 4);
-        Assert.Contains(files, file => Path.GetFileName(file).Contains(yesterday.ToString("yyyy-MM-dd"), StringComparison.Ordinal));
-        Assert.Contains(files, file => Path.GetFileName(file).Contains(DateTime.Now.ToString("yyyy-MM-dd"), StringComparison.Ordinal));
+        Assert.Contains("YESTERDAY_SENTINEL", File.ReadAllText(Path.Combine(directory, DailyFileName(yesterday))));
         using (var logging = CreateLogging(fixture)) { logging.Factory.GetLogger("SsrsPortal.Rotation").Info("AFTER_RECYCLE_SENTINEL"); }
-        var final = ReadDirectory(directory);
-        for (var i = 0; i < 12; i++) { Assert.Single(Regex.Matches(final, "ROLLOVER_" + i.ToString("D2"))); }
-        Assert.Contains("AFTER_RECYCLE_SENTINEL", final);
-        Assert.Contains(Directory.GetFiles(directory), path => Regex.IsMatch(path, @"\.\d{3}\.log$"));
-        Assert.All(Directory.GetFiles(directory, "*.log"), path => Assert.True(new FileInfo(path).Length < 4096));
+        var current = File.ReadAllText(Path.Combine(directory, DailyFileName(today)));
+        Assert.DoesNotContain("YESTERDAY_SENTINEL", current);
+        for (var i = 0; i < 12; i++) { Assert.Single(Regex.Matches(current, "ROLLOVER_" + i.ToString("D2"))); }
+        Assert.Contains("AFTER_RECYCLE_SENTINEL", current);
+        Assert.Equal(2, Directory.GetFiles(directory, "*.log").Length);
     }
 
     [Fact]
-    public void RetentionRemovesExpiredArchivesAndPreservesEveryRecentSameDayArchive()
+    public void DefaultRetentionUsesFilenameDatesAndLeavesLegacyAndNumberedLogsAlone()
     {
-        using var fixture = new TestConfigurationFile(); var directory = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs"); Directory.CreateDirectory(directory);
-        var old = new[] { "ssrs-web-2000-01-01.000.log", "ssrs-web-2000-01-01.001.log" };
-        foreach (var name in old)
+        using var fixture = new TestConfigurationFile();
+        var directory = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs");
+        Directory.CreateDirectory(directory);
+        var today = DateTime.Today;
+        var expired = Path.Combine(directory, DailyFileName(today.AddDays(-31)));
+        File.WriteAllText(expired, "expired");
+        string[] preserved = [DailyFileName(today.AddDays(-30)), "ssrs-web-2000-01-01.log", "ssrs-web-2000-01-01.001.log", "2000-01-01.001.log"];
+        foreach (var name in preserved)
         {
-            var path = Path.Combine(directory, name); File.WriteAllText(path, "OLD_SENTINEL"); File.SetLastWriteTime(path, DateTime.Now.AddDays(-40)); File.SetCreationTime(path, DateTime.Now.AddDays(-40));
+            var path = Path.Combine(directory, name);
+            File.WriteAllText(path, "preserved");
+            File.SetLastWriteTime(path, today.AddDays(-45));
         }
-        var recent = Path.Combine(directory, "ssrs-web-" + DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd") + ".009.log"); File.WriteAllText(recent, "RECENT_SENTINEL");
         using (var logging = CreateLogging(fixture)) { logging.Factory.GetLogger("SsrsPortal.Retention").Info("CURRENT_SENTINEL"); }
-        Assert.All(old, name => Assert.False(File.Exists(Path.Combine(directory, name))));
-        Assert.True(File.Exists(recent)); Assert.Contains("CURRENT_SENTINEL", ReadDirectory(directory));
+        Assert.False(File.Exists(expired));
+        Assert.All(preserved, name => Assert.Equal("preserved", File.ReadAllText(Path.Combine(directory, name))));
+        Assert.Contains("CURRENT_SENTINEL", ReadDirectory(directory));
     }
 
     [Fact]
@@ -467,13 +493,12 @@ public sealed class FileLoggingTests
     {
         using var fixture = new TestConfigurationFile(new() { ["Logging:File:RetentionDays"] = "90" });
         var directory = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs"); Directory.CreateDirectory(directory);
-        var older = Path.Combine(directory, "ssrs-web-" + DateTime.Now.AddDays(-45).ToString("yyyy-MM-dd") + ".009.log");
+        var older = Path.Combine(directory, DailyFileName(DateTime.Today.AddDays(-45)));
         File.WriteAllText(older, "RETAIN_LONGER_SENTINEL"); File.SetLastWriteTime(older, DateTime.Now.AddDays(-45)); File.SetCreationTime(older, DateTime.Now.AddDays(-45));
         var builder = LoggingBuilder(fixture);
         using var logging = ApplicationLogging.Create(builder);
         Assert.True(File.Exists(older));
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
-        Assert.Equal(90, logging.Factory.Configuration!.FindTargetByName<FileTarget>("file")!.MaxArchiveDays);
         Assert.True(File.Exists(older));
     }
 
@@ -512,14 +537,20 @@ public sealed class FileLoggingTests
         Assert.Contains("[truncated]", text);
     }
 
-    [Theory]
-    [InlineData(null, -1)]
-    [InlineData("17", 17)]
-    public void ArchiveCountPreservesHistoricalDefaultUnlessExplicitlyConfigured(string? setting, int expected)
+    [Fact]
+    public void OverlappingWriterCannotPassReadinessUntilFirstWriterCloses()
     {
-        using var fixture = new TestConfigurationFile(setting is null ? null : new() { ["Logging:File:MaxArchiveFiles"] = setting });
-        using var logging = CreateLogging(fixture);
-        Assert.Equal(expected, logging.Factory.Configuration!.FindTargetByName<FileTarget>("file")!.MaxArchiveFiles);
+        using var stderr = new StderrCapture();
+        using var fixture = new TestConfigurationFile();
+        using var first = CreateLogging(fixture);
+        using var next = CreateLogging(fixture, verify: false);
+        var original = ReadDirectory(first.DirectoryPath);
+        Assert.Throws<InvalidOperationException>(next.VerifyFileLogging);
+        Assert.Contains("logging-ready-", stderr.ToString());
+        Assert.Equal(original, ReadDirectory(first.DirectoryPath));
+        first.Dispose();
+        next.VerifyFileLogging();
+        Assert.Equal(2, Regex.Matches(ReadDirectory(next.DirectoryPath), "Message=Persistent file logging configured/verified").Count);
     }
 
     [Fact]
@@ -546,7 +577,7 @@ public sealed class FileLoggingTests
     {
         using var fixture = new TestConfigurationFile();
         var directory = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "Logs"); Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "ssrs-web-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+        var path = Path.Combine(directory, DailyFileName(DateTime.Today));
         if (!locked) { Directory.CreateDirectory(path); }
         using var lease = locked ? new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None) : null;
         using var logging = CreateLogging(fixture, verify: false);
@@ -615,7 +646,7 @@ public sealed class FileLoggingTests
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
         await using (var app = builder.Build())
         {
-            Assert.IsType<NLog.Extensions.Logging.NLogLoggerProvider>(Assert.Single(app.Services.GetServices<ILoggerProvider>()));
+            Assert.IsAssignableFrom<NLog.Extensions.Logging.NLogLoggerProvider>(Assert.Single(app.Services.GetServices<ILoggerProvider>()));
             app.Services.GetRequiredService<ILogger<FileLoggingTests>>().LogWarning("SINGLE_PROVIDER_SENTINEL");
             logging.Flush();
             Assert.Single(Regex.Matches(ReadDirectory(logging.DirectoryPath), "Message=SINGLE_PROVIDER_SENTINEL"));
@@ -690,7 +721,9 @@ public sealed class FileLoggingTests
         var builder = LoggingBuilder(fixture);
         using var logging = ApplicationLogging.Create(builder);
         ExternalConfigurationLoader.AddTo(builder); logging.Register(builder); logging.VerifyFileLogging();
-        await using var services = builder.Services.BuildServiceProvider();
+        builder.WebHost.UseTestServer();
+        await using var host = builder.Build();
+        var services = host.Services;
         // Exercise the primary Microsoft filters independently of the NLog safeguard.
         var configuration = logging.Factory.Configuration!;
         foreach (var guard in configuration.LoggingRules.Where(rule => rule.FinalMinLevel is not null).ToArray())
@@ -799,7 +832,9 @@ public sealed class FileLoggingTests
             options.Rules.Clear(); options.MinLevel = LogLevel.Trace;
             options.Rules.Add(new LoggerFilterRule(null, "Microsoft.IdentityModel.Predicate", null, (_, _, level) => level != LogLevel.Warning));
         });
-        await using var services = builder.Services.BuildServiceProvider();
+        builder.WebHost.UseTestServer();
+        await using var host = builder.Build();
+        var services = host.Services;
         var configuration = logging.Factory.Configuration!;
         foreach (var guard in configuration.LoggingRules.Where(rule => rule.FinalMinLevel is not null).ToArray())
         {

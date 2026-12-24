@@ -438,7 +438,7 @@ public sealed class ProgramDeploymentIntegrationTests
             var readiness = await WaitForReadiness(client, process, address, TimeSpan.FromSeconds(30));
             AssertReadiness(readiness, publishedIdentity);
             Assert.IsTrue(Directory.Exists(logDirectory), "The actual host should initialize its conventional Logs directory.");
-            var startupLogs = string.Join('\n', Directory.GetFiles(logDirectory, "ssrs-web-*.log").Select(path =>
+            var startupLogs = string.Join('\n', Directory.GetFiles(logDirectory, "*.log").Select(path =>
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream);
@@ -612,7 +612,7 @@ public sealed class ProgramDeploymentIntegrationTests
         },
         ["Logging"] = new JsonObject
         {
-            ["File"] = new JsonObject { ["Enabled"] = true, ["MaxFileSizeBytes"] = 52428800, ["RetentionDays"] = 30 },
+            ["File"] = new JsonObject { ["Enabled"] = true, ["RetentionDays"] = 30 },
             ["LogLevel"] = new JsonObject { ["Default"] = "Information", ["Microsoft"] = "Warning", ["Microsoft.AspNetCore"] = "Warning" }
         }
     };
@@ -780,7 +780,7 @@ public sealed class ProgramDeploymentIntegrationTests
 
     private static void AssertStartupLogsDoNotExposeRetainedKeyMetadata(string logDirectory)
     {
-        foreach (var path in Directory.GetFiles(logDirectory, "ssrs-web-*.log"))
+        foreach (var path in Directory.GetFiles(logDirectory, "*.log"))
         {
             var text = Encoding.UTF8.GetString(File.ReadAllBytes(path));
             Assert.IsFalse(text.Contains("decryptorType", StringComparison.OrdinalIgnoreCase), "Startup logs must not disclose retained key XML metadata.");
@@ -818,7 +818,8 @@ public sealed class ProgramDeploymentIntegrationTests
             var known = relative.Equals(markerName, StringComparison.OrdinalIgnoreCase) ||
                 relative.Equals("Config/application.json", StringComparison.OrdinalIgnoreCase) ||
                 Regex.IsMatch(relative, @"\AKeys/key-[a-f0-9-]{36}\.xml\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
-                Regex.IsMatch(relative, @"\ALogs/ssrs-web-[0-9]{4}-[0-9]{2}-[0-9]{2}\.log\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                relative.Equals("Logs/.clc-logging-writer.lock", StringComparison.Ordinal) ||
+                Regex.IsMatch(relative, @"\ALogs/[0-9]{4}-[0-9]{2}-[0-9]{2}\.log\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (!known) { throw new InvalidOperationException("Unexpected file found in synthetic ProgramData; cleanup stopped."); }
         }
 

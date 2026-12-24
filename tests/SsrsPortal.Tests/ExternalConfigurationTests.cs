@@ -26,15 +26,17 @@ public sealed class EnvironmentSensitiveCollection
 public sealed class ExternalConfigurationTests
 {
     [Theory]
-    [InlineData("MaxArchiveFiles", "1", true)]
-    [InlineData("MaxArchiveFiles", "10000", true)]
+    [InlineData("MaxArchiveFiles", "1", false)]
+    [InlineData("MaxArchiveFiles", "10000", false)]
     [InlineData("MaxArchiveFiles", "-1", false)]
     [InlineData("MaxArchiveFiles", "0", false)]
     [InlineData("MaxArchiveFiles", "10001", false)]
     [InlineData("MaxArchiveFiles", "1.5", false)]
+    [InlineData("RetentionDays", "1", true)]
+    [InlineData("RetentionDays", "3650", true)]
     [InlineData("RetentionDays", "+2", false)]
-    [InlineData("MaxFileSizeBytes", "1024", true)]
-    [InlineData("MaxFileSizeBytes", "1073741824", true)]
+    [InlineData("MaxFileSizeBytes", "1024", false)]
+    [InlineData("MaxFileSizeBytes", "1073741824", false)]
     [InlineData("Rotation", "Daily", false)]
     public async Task ReadOnlyDeploymentConfigurationAndStartupAgreeOnFileOptions(string setting, string value, bool accepted)
     {

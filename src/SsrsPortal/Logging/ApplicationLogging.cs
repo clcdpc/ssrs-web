@@ -2,8 +2,6 @@ using Clc.Logging;
 using NLog;
 using NLog.Config;
 using NLog.Extensions.Logging;
-using NLog.Layouts;
-using NLog.Targets;
 using NLog.Targets.Wrappers;
 using SsrsPortal.Configuration;
 using SsrsPortal.Soap;
@@ -18,7 +16,6 @@ internal sealed class ApplicationLogging : IDisposable
     private readonly SafeLogLayout _layout;
     private LogFactory? _factory;
     private string? _clientSecret;
-    private bool _archiveLimitConfigured;
     internal string DirectoryPath => _logging.DirectoryPath;
     internal LogFactory Factory => _factory ?? throw new InvalidOperationException("Configured logging is not registered.");
     internal bool FileEnabled { get; private set; } = true;
@@ -66,7 +63,6 @@ internal sealed class ApplicationLogging : IDisposable
         // Register the known secret before validating any other operational settings.
         _clientSecret = builder.Configuration["Entra:ClientSecret"];
         FileLoggingOptions.Validate(builder.Configuration);
-        _archiveLimitConfigured = builder.Configuration["Logging:File:MaxArchiveFiles"] is not null;
         builder.Logging.ClearProviders();
         builder.AddClcLogging(_logging);
         // Protocol diagnostics can contain callback credentials. Operators can tune all
@@ -93,15 +89,6 @@ internal sealed class ApplicationLogging : IDisposable
     private void ConfigureApplicationNLog(LoggingConfiguration configuration)
     {
         _factory = configuration.LogFactory;
-        var file = configuration.FindTargetByName<FileTarget>("file");
-        if (file is not null)
-        {
-            file.FileName = new CompoundLayout
-            {
-                Layouts = { Layout.FromLiteral(Path.Combine(DirectoryPath, "ssrs-web-")), new SimpleLayout("${shortdate}.log") }
-            };
-            if (!_archiveLimitConfigured) { file.MaxArchiveFiles = -1; }
-        }
         // Wrap the package's whole route so file failure and recovery keep their ordering.
         var rule = configuration.LoggingRules.Single();
         var asynchronous = new AsyncTargetWrapper(rule.Targets.Single(), 256, AsyncTargetWrapperOverflowAction.Block)
@@ -165,22 +152,17 @@ internal sealed class ApplicationLogging : IDisposable
         {
             var marker = "logging-ready-" + Guid.NewGuid().ToString("N");
             var probe = new LogEventInfo(NLog.LogLevel.Info, "SsrsPortal.Lifecycle", "Persistent file logging configured/verified; " + marker);
-            // The same event supplies the local date, including across midnight/size rollover.
-            var filePrefix = "ssrs-web-" + probe.TimeStamp.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            // Use the event's local date even if the flush crosses midnight.
+            var date = probe.TimeStamp.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             Factory.GetLogger(probe.LoggerName).Log(probe);
             Flush();
-            // NLog 6 can continue in a numbered file after size rollover/restart.
-            foreach (var path in Directory.EnumerateFiles(DirectoryPath, filePrefix + "*.log").OrderByDescending(File.GetLastWriteTimeUtc))
-            {
-                if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path), "^" + filePrefix + @"(?:\.\d+)?\.log$")) { continue; }
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                // SafeLogLayout bounds a record to 128K characters. Read only its bounded UTF-8 tail.
-                var length = stream.Length;
-                stream.Seek(Math.Max(0, length - SafeLogLayout.MaximumEventCharacters * 4L), SeekOrigin.Begin);
-                var tail = new byte[checked((int)(length - stream.Position))];
-                stream.ReadExactly(tail);
-                if (System.Text.Encoding.UTF8.GetString(tail).Contains(marker, StringComparison.Ordinal)) { return; }
-            }
+            using var stream = new FileStream(Path.Combine(DirectoryPath, date + ".log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // SafeLogLayout bounds a record to 128K characters. Read only its bounded UTF-8 tail.
+            var length = stream.Length;
+            stream.Seek(Math.Max(0, length - SafeLogLayout.MaximumEventCharacters * 4L), SeekOrigin.Begin);
+            var tail = new byte[checked((int)(length - stream.Position))];
+            stream.ReadExactly(tail);
+            if (System.Text.Encoding.UTF8.GetString(tail).Contains(marker, StringComparison.Ordinal)) { return; }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NLogRuntimeException)
         {
