@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $ToolkitRoot,
+    [Parameter(Mandatory)][string] $ToolsRoot,
+    [Parameter(Mandatory)][string] $AdministrationArchive,
     [Parameter(Mandatory)][string] $Tag,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string] $SourceCommit,
     [Parameter(Mandatory)][string] $PublishDirectory,
@@ -34,6 +36,7 @@ try {
         '-p:SelfContained=false'
         '-p:UseAppHost=false'
         '-p:ClcIdentityKind=Release'
+        "-p:ClcExpectedApplicationId=$($config.applicationId)"
         "-p:ClcReleaseId=$($identity.releaseId)"
         "-p:ClcSourceCommit=$SourceCommit"
         "-p:ClcReleaseTag=$Tag"
@@ -51,6 +54,7 @@ try {
     if ((& $captureLock -SourceRoot $repository -RelativePath $relativeLock) -cne $lockSha256) {
         throw 'The release dependency lock changed during restore.'
     }
+    $assets = & $dotnet msbuild $project -nologo -getProperty:ProjectAssetsFile @restoreProperties
     # NuGet assemblies from different versions can have identical timestamps and lengths.
     & $dotnet publish $project --no-restore -p:SkipCopyUnchangedFiles=false -p:DebugType=None -p:DebugSymbols=false @properties --output $publishRoot | Out-Host
 } finally {
@@ -59,7 +63,17 @@ try {
 $assemblyPath = Join-Path $publishRoot 'SsrsPortal.dll'
 $metadata = Get-ClcEmbeddedMetadata $assemblyPath
 Assert-ClcCompiledApplicationIdentity $metadata $config.applicationId $identity.releaseId $SourceCommit
-Assert-PortalCompiledReleaseTarget $assemblyPath $Tag $targetId
+# The toolkit also supports unbound releases. SSRS Web requires the compiled pair on every route.
+if ($metadata['Clc.ReleaseTag'] -cne $Tag -or $metadata['Clc.TargetId'] -cne $targetId) {
+    throw 'The compiled SSRS release tag or target differs from the authorized package.'
+}
 & "$PSScriptRoot/Export-ThirdPartyNotices.ps1" -PublishDirectory $publishRoot | Out-Host
 Assert-PortalPublish $publishRoot
+& "$PSScriptRoot/Test-SubscriptionPublish.ps1" -PublishDirectory $publishRoot -AdministrationArchive $AdministrationArchive -ExpectedSourceCommit $SourceCommit | Out-Host
+
+# Verify the final publish while the qualifying restore and its package cache are still available.
+& "$toolkitRelease/Test-ClcApplicationIntegration.ps1" -SourceRoot $repository -Repository $config.repository `
+    -OutputDirectory "$publishRoot.verification" -ToolsRoot $ToolsRoot -QualifiedPublishRoot $publishRoot -Reference $Tag `
+    -DotnetPath $dotnet -SdkVersion $sdk -ApplicationEntryPoint SsrsPortal.dll `
+    -DependencyLockPath $relativeLock -DependencyLockSha256 $lockSha256 -ProjectAssetsPath $assets | Out-Host
 $lockSha256

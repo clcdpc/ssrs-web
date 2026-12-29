@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 35c62247da6891725c725f77006d361710212182
+          ref: 72583bddc8dc5d604efe8d8dfab139d2028a3040
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Verify the exact tag and producer source
@@ -53,20 +53,20 @@ jobs:
           }
           $api = { param($method, $path, $body) Invoke-ClcReleaseApi -Repository $config.repository -Method $method -Path $path -Body $body }
           $null = Get-ClcVerifiedSource $config $env:GITHUB_REF_NAME $env:GITHUB_SHA ([long]$env:GITHUB_RUN_ID) $api
-      - name: Read the exact SDK version and isolate its installation
-        id: sdk
+      - name: Isolate the application SDK
         run: |
           "DOTNET_INSTALL_DIR=$env:RUNNER_TEMP/ssrs-dotnet" >> $env:GITHUB_ENV
-          $version = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
-          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
-          dotnet-version: ${{ steps.sdk.outputs.version }}
-      - name: Select the pinned packaging PowerShell
+          global-json-file: global.json
+      - name: Provision pinned qualification tools on NTFS
         run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'ssrs-build-tools'
-          ./scripts/release/Initialize-ToolkitTestTools.ps1 -ToolkitRoot artifacts/clc-deployment -Destination $tools -PackagingOnly
-          (Join-Path $tools 'pwsh') >> $env:GITHUB_PATH
+          . ./artifacts/clc-deployment/tools/HostedScratch.ps1
+          $root = New-ClcHostedScratchDirectory
+          "CLC_PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          $tools = Join-Path $root 'tools'
+          ./artifacts/clc-deployment/tools/Initialize-VerificationTools.ps1 -DestinationRoot $tools -Actionlint
+          (Join-Path $tools 'powershell') >> $env:GITHUB_PATH
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
@@ -97,18 +97,15 @@ jobs:
         id: qualify
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          . ./artifacts/clc-deployment/tools/HostedScratch.ps1
-          $root = New-ClcHostedScratchDirectory
-          "CLC_PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          $root = $env:CLC_PACKAGE_ROOT
           $ordinary = Join-Path $root 'ordinary-publish'
           $publish = Join-Path $root 'qualified-publish'
           dotnet publish src/SsrsPortal/SsrsPortal.csproj -c Release --no-build --no-restore --output $ordinary
-          $lockSha256 = ./scripts/release/Publish-QualifiedPortal.ps1 -ToolkitRoot artifacts/clc-deployment -Tag $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA `
-              -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary
-          "lock_sha256=$lockSha256" >> $env:GITHUB_OUTPUT
           $admin = Join-Path $env:RUNNER_TEMP 'administrative-setup.zip'
           $null = ./scripts/release/New-SubscriptionSetupArtifact.ps1 -OutputPath $admin -SourceCommit $env:GITHUB_SHA
-          ./scripts/release/Test-SubscriptionPublish.ps1 -PublishDirectory $publish -AdministrationArchive $admin -ExpectedSourceCommit $env:GITHUB_SHA
+          $lockSha256 = ./scripts/release/Publish-QualifiedPortal.ps1 -ToolkitRoot artifacts/clc-deployment -ToolsRoot (Join-Path $root 'tools') `
+              -Tag $env:GITHUB_REF_NAME -SourceCommit $env:GITHUB_SHA -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary -AdministrationArchive $admin
+          "lock_sha256=$lockSha256" >> $env:GITHUB_OUTPUT
       - name: Build the qualified release package
         id: package
         env:
@@ -156,7 +153,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@35c62247da6891725c725f77006d361710212182
+    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@72583bddc8dc5d604efe8d8dfab139d2028a3040
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}

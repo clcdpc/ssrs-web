@@ -44,35 +44,34 @@ node scripts/check-generated-artifacts.cjs
 git diff --check
 ```
 
-Keep generated screenshots, logs, builds, and downloads under ignored `artifacts/`. [CI](.github/workflows/verify.yml) runs on PR updates and cancels superseded runs. Ordinary CI uses GitHub-hosted `ubuntu-latest` for Linux/browser checks and GitHub-hosted Windows for compatibility checks, admitting only trusted same-repository pull requests. After Chromium setup succeeds, each independent browser suite runs even if an earlier suite fails. The hosted Windows job checks the consumer contract, release packaging, deployment compatibility and workflow syntax against the pinned toolkit. Run the [workflow syntax command](.github/workflows/verify.yml) from the repository root. The pinned actionlint version needs the single diagnostic exception for GitHub's `concurrency.queue` key.
+Keep generated screenshots, logs, builds, and downloads under ignored `artifacts/`. [CI](.github/workflows/verify.yml) runs on PR updates and cancels superseded runs. Ordinary CI uses GitHub-hosted `ubuntu-latest` for Linux/browser checks and GitHub-hosted Windows for compatibility checks, admitting only trusted same-repository pull requests. After Chromium setup succeeds, each independent browser suite runs even if an earlier suite fails. The [shared verification caller](.github/workflows/verify-deployment.yml) checks workflow wiring and routes on trusted PRs and manual dispatch. The Windows job checks deployment compatibility and workflow syntax, then qualifies actual packages for all four routes.
 
 Windows CI also starts a private SQL Server Express LocalDB instance with the runner's Windows identity. Both subscription SQL suites create GUID-named fixture databases. Discovery must match each suite's checked-in `*.required-cases.txt` list, including data rows, and each discovered case must pass in the TRX results. A separate CI step verifies both suites' output for the current run before artifact upload. The fixtures use the default MSTest method and data-row names. Update the corresponding list when intentionally adding, renaming, or removing cases. After the Release build, run `./scripts/Test-SubscriptionSql.ps1` to require the same coverage against a local default SQL Server where your Windows account is a SQL sysadmin. Ordinary `dotnet test` reports unavailable SQL fixtures as inconclusive.
 
-To reproduce the Windows contract checks, set `$toolkit` to a checkout of the pinned revision and `$pesterManifest` to the Pester manifest provisioned by the test tool installer. Use stable PowerShell 7.6.6 or later within 7.x. The toolkit selects verified writable NTFS for native packaging. [Consumer configuration](.clc/release.json) · [Test tool installer](scripts/release/Initialize-ToolkitTestTools.ps1)
-
-The compatibility suite includes the upstream commissioning wrapper, host preflight, IIS lifecycle and archive regressions. Native IIS preflight requires an elevated Windows Server 2022 PowerShell session with IIS and the supported .NET 10 Hosting Bundle. Record unavailable native checks as **NOT RUN**. The beta.20 foundation job ran its disposable Windows IIS qualification. [Upstream qualification](https://github.com/clcdpc/clc-deployment/actions/runs/48856815787/job/150236700749)
+To reproduce the Windows checks, use a clean checkout of the [pinned toolkit](.clc/release.json) with Git line-ending conversion disabled. From the SSRS Web root in stable x64 PowerShell 7.6.6 or later within 7.x, set `$toolkit` to that checkout. The [toolkit installer](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/tools/Initialize-VerificationTools.ps1) verifies PowerShell, Pester, actionlint and the YAML reader in disposable NTFS storage. Keep the exact application SDK from `global.json` first on PATH.
 
 ```powershell
 . (Join-Path $toolkit 'tools/HostedScratch.ps1')
 $scratch = New-ClcHostedScratchDirectory
-try {
-    ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit -PesterManifest $pesterManifest
-    pwsh -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -OutputDirectory (Join-Path $scratch 'qualification')
-    if ($LASTEXITCODE -ne 0) { throw "Package qualification exited with code $LASTEXITCODE." }
-    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
-} catch {
-    Write-Warning "Qualification scratch directory: $scratch"
-    throw
-}
+$tools = Join-Path $scratch 'tools'
+& "$toolkit/tools/Initialize-VerificationTools.ps1" -DestinationRoot $tools -Actionlint -Pester
+& "$tools/actionlint/actionlint.exe"
+if ($LASTEXITCODE) { throw 'Workflow syntax check failed.' }
+& "$tools/powershell/pwsh.exe" -NoProfile -File ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot $toolkit -ToolsRoot $tools
+if ($LASTEXITCODE) { throw 'Consumer compatibility checks failed.' }
+& "$tools/powershell/pwsh.exe" -NoProfile -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot $toolkit -ToolsRoot $tools -OutputDirectory "$scratch/qualification"
+if ($LASTEXITCODE) { throw 'Package qualification failed.' }
 ```
+
+Use a disposable shell and remove the scratch directory after reviewing the results. The compatibility suite uses simulated hosts. Native IIS preflight requires elevated Windows Server 2022 with IIS and the supported .NET 10 Hosting Bundle. Record unavailable native checks as **NOT RUN**. [Prior beta.20 foundation run](https://github.com/clcdpc/clc-deployment/actions/runs/48856815787/job/150236700749) · [Upstream beta.21 qualification](https://github.com/clcdpc/clc-deployment/actions/runs/52438132314)
 
 ## Tagged releases
 
 The [tag workflow](.github/workflows/release.yml) qualifies and publishes an immutable GitHub Release on hosted runners. The combined shared workflow verifies the qualified artifact, publishes it, and routes eligible releases to the dedicated Windows target. Authorized DEV tags may select unmerged source. Stable tags require protected `master` ancestry. Beta and RC publish artifacts only.
 
-Commission from protected `master` using the ordinary `ssrs-web-dev` or `ssrs-web-production` environment with `deployment: false`. For a fresh host, run **Preview** and **Initialize**, configure the IIS pool credentials locally, finish external provisioning, then run **Validate**. For an existing dedicated host with fresh deployment storage, use **Adopt existing** with Preview and Initialize. See the [DEVWEB handoff](docs/clc-deployment.md#devweb-fresh-state-handoff) for the pilot. Tagged releases retain GitHub deployment tracking. [Commissioning guide](docs/clc-deployment.md)
+Commission from protected `master` using the ordinary `ssrs-web-dev` or `ssrs-web-production` environment with `deployment: false`. For a fresh host, run **Preview** and **Initialize**, configure the IIS pool credentials locally, finish external provisioning, then run **Validate**. For an existing dedicated host with fresh deployment storage, use **Adopt existing** with Preview and Initialize. On [managed hosts including DEVWEB](docs/clc-deployment.md#existing-managed-hosts), preserve the deployment records and go directly to **Validate**. Tagged releases retain GitHub deployment tracking. [Commissioning guide](docs/clc-deployment.md)
 
-The shared workflows and toolkit are pinned to commit `35c62247da6891725c725f77006d361710212182`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.20`. [Clc.Deployment v0.1.0-beta.20](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.20) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.20)
+The shared workflows and toolkit are pinned to commit `72583bddc8dc5d604efe8d8dfab139d2028a3040`. The application locks `Clc.Deployment.AspNetCore` at `0.1.0-beta.21`. [Clc.Deployment v0.1.0-beta.21](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.21) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.21)
 
 Deployed DEV and Production both run on IIS with the `Production` ASP.NET Core environment, a compiled release identity and persistent Windows keys. Commission each host through the protected-master initialization, configuration and read-only validation procedure. An authorized tag push triggers routine deployment. [Commissioning guide](docs/clc-deployment.md) · [Release reference](docs/operations/README.md#release-and-toolkit-reference)
 

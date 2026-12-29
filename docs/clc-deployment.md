@@ -2,9 +2,9 @@
 
 Commission DEV first, then repeat the procedure on the dedicated Production server. Each host has its own runner, configuration, permissions and deployment state. The runner service uses a deployment account with an enabled local Administrators token. A separate, least-privilege, nonadministrator AD service account is recommended for the IIS pool.
 
-Provision application settings and persistent data, initialize a fresh host or adopt existing IIS resources, and run read-only **Validate**. Push an authorized release tag and verify the workflow and application. For the existing DEVWEB pilot, start with the [fresh-state handoff](#devweb-fresh-state-handoff).
+Provision application settings and persistent data, initialize a fresh host or adopt existing IIS resources, and run read-only **Validate**. Push an authorized release tag and verify the workflow and application. For DEVWEB and [other managed hosts](#existing-managed-hosts), start with [Validate](#7-validate-the-deployment-host).
 
-SSRS Web uses Clc.Deployment `v0.1.0-beta.20` and `Clc.Deployment.AspNetCore` `0.1.0-beta.20`. Fresh commissioning provisions stopped IIS resources, recommended runtime ACLs and optional HTTPS bindings. Existing-host adoption creates fresh deployment records using the administrator-managed site and pool. [Toolkit release](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.20) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.20)
+SSRS Web uses Clc.Deployment `v0.1.0-beta.21` and `Clc.Deployment.AspNetCore` `0.1.0-beta.21`. Fresh commissioning provisions stopped IIS resources, recommended runtime ACLs and optional HTTPS bindings. Existing-host adoption creates fresh deployment records using the administrator-managed site and pool. [Toolkit release](https://github.com/clcdpc/clc-deployment/releases/tag/v0.1.0-beta.21) · [NuGet companion](https://www.nuget.org/packages/Clc.Deployment.AspNetCore/0.1.0-beta.21)
 
 ## 1. Verify GitHub configuration
 
@@ -112,7 +112,7 @@ Proceed to phase 4 once the service is installed.
 5. In the repository's **Settings → Actions → Runners**, confirm the runner is online and shows **Idle** when free. [GitHub runner status](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/monitor-and-troubleshoot#checking-the-status-of-a-self-hosted-runner)
 6. Compare the registered runner name with the Windows hostname from phase 3.
 7. Verify all four labels. Only the intended host should carry its target label. Both host workflows select on `self-hosted`, `Windows`, `X64` and that target label.
-8. Verify that the runner service account can run Git and the approved PowerShell from its PATH. The workflow uses Git to verify the consumer and toolkit checkout commits. After installing Git, updating either tool or changing the runner service environment, restart the idle runner service and check resolution again.
+8. Verify that the runner service account can run Git and the approved PowerShell from its PATH. The pinned [commissioning workflow](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/.github/workflows/application-initialize.yml) checks out only the toolkit on the host and reads the consumer configuration at the admitted commit through the GitHub API. After installing Git, updating either tool or changing the runner service environment, restart the idle runner service and check resolution again.
 
    ```powershell
    git --version
@@ -121,7 +121,7 @@ Proceed to phase 4 once the service is installed.
        [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture'
    ```
 
-9. For a fresh host, use **Preview** in phase 5 for the runner-service checks. In **Set up job**, match the runner and machine names to the hostname. In **Verify stable PowerShell on the runner**, match the shell path to the approved installation. The toolkit verifies the x64 process and elevated administrator token during host preflight.
+9. For a fresh host, use **Preview** in phase 5 for the runner-service checks. In **Set up job**, match the runner and machine names to the hostname. In **Run the pinned host operation**, match the shell path to the approved installation. The toolkit verifies the x64 process and elevated administrator token during host preflight.
 
 ## 5. Preview and initialize IIS
 
@@ -174,57 +174,18 @@ Set `CLC_HTTPS_BINDINGS` to a JSON array of up to 16 binding objects for the sel
 ]
 ```
 
-Replace the illustrative values with the target's approved local values. An omitted `https-bindings` input uses `CLC_HTTPS_BINDINGS`. A supplied array replaces the whole setting. Supply `[]` to defer bindings even when the variable is set. If both inputs are absent, use the manual binding procedure in phase 6. Keep the same binding selection for Preview and Initialize. [Upstream binding contract](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/contracts.md#host-initialization)
+Replace the illustrative values with the target's approved local values. An omitted `https-bindings` input uses `CLC_HTTPS_BINDINGS`. A supplied array replaces the whole setting. Supply `[]` to defer bindings even when the variable is set. If both inputs are absent, use the manual binding procedure in phase 6. Keep the same binding selection for Preview and Initialize. [Upstream binding contract](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/contracts.md#host-initialization)
 
 ### Existing managed hosts
 
-For a host with current toolkit records, use read-only [Validate](#7-validate-the-deployment-host). For a dedicated existing site and pool with fresh deployment storage, use **Adopt existing** for **Preview** and **Initialize**. Use the same target and IIS names for both runs. Adoption uses the configured runtime account and existing bindings and permissions. Leave the HTTPS override blank and manage IIS settings through the normal administrator procedure. Expect `Preview` followed by `Adopted`. Run **Validate** with adoption unchecked. [Upstream adoption procedure](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/setup-guide.md#adopt-an-existing-host)
+For a host with current toolkit records, use read-only [Validate](#7-validate-the-deployment-host). For a dedicated existing site and pool with fresh deployment storage, use **Adopt existing** for **Preview** and **Initialize**. Use the same target and IIS names for both runs. Adoption uses the configured runtime account and existing bindings and permissions. Leave the HTTPS override blank and manage IIS settings through the normal administrator procedure. Expect `Preview` followed by `Adopted`. Run **Validate** with adoption unchecked. [Upstream adoption procedure](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/setup-guide.md#adopt-an-existing-host)
 
-### DEVWEB fresh-state handoff
+Upgrading from beta.20 to beta.21 requires no commissioning or record migration. Keep `%ProgramData%\clc-ssrs-web` in place, including `Deployment` receipts and attempt records, external configuration and keys. Keep the existing site, pool, credentials, bindings, ACLs and runner. After validation, follow the [normal authorized tag procedure](#8-preflight-and-deploy-an-authorized-release) and [live checks](#9-verify-live-application-acceptance) on DEV before Production.
 
-`v0.1.0-dev.2` published successfully. Attempt `420d3c6a-f481-4786-a756-c49a37068a4f` stopped during application validation before file replacement or IIS activation. DEVWEB has no successful managed receipt. Use the procedure below after the beta.20 adoption lands on protected `master` and the operator authorizes the maintenance window. [Previous workflow run](https://github.com/clcdpc/ssrs-web/actions/runs/48789282843)
+<a id="devweb-fresh-state-handoff"></a>
+### DEVWEB deployment history
 
-1. In GitHub Actions, verify that no release, commissioning or recovery operation for `ssrs-web-dev` is running or queued. Verify on DEVWEB that no manual operation holds the target lock. Keep the maintenance window exclusive through Validate.
-2. Inspect `C:\ProgramData\clc-ssrs-web\Application`, including hidden entries. Confirm it is empty or intact in the expected pre-installation state. Investigate any unexpected files before proceeding.
-3. In elevated PowerShell on DEVWEB, move the obsolete records to an administrator-controlled sibling directory outside the managed root. Preserve `Config`, `Keys`, `Logs`, `Inbox` and all other persistent data. Keep the existing IIS site and pool `ssrs-web`, the `clcdpc\ssrs-web` identity and credentials, bindings, certificates, ownership and permissions.
-
-   ```powershell
-   $records = 'C:\ProgramData\clc-ssrs-web\Deployment'
-   $archive = 'C:\ProgramData\clc-ssrs-web.Deployment-dev.2-420d3c6a'
-   if (Test-Path -LiteralPath $archive) { throw 'Choose an unused administrator-controlled archive path.' }
-   Move-Item -LiteralPath $records -Destination $archive -ErrorAction Stop
-   ```
-
-4. Edit the authoritative `C:\ProgramData\clc-ssrs-web\Config\application.json` in place. Set `Portal.Diagnostics.ShowDetailsInBrowser` to `false`. DEVWEB uses the `Production` ASP.NET Core environment. Keep the remaining operational settings and file permissions.
-5. Open **Actions → Initialize Deployment Host → Run workflow**. Select branch **master**, target **DEV**, operation **Preview**, and check **Adopt existing**. Leave the site, pool and HTTPS overrides blank. If Preview reports `Blocked`, open the **Run the pinned host operation** step log for the detailed findings. The log reports when files left in `Deployment` prevent adoption. Review the successful plan before dispatching the next operation.
-6. Dispatch **Initialize** with the same branch, target and **Adopt existing** setting. Verify the job reports `Adopted` and creates fresh `host.json` and `state.json`. The ordinary `ssrs-web-dev` environment supplies `CLC_RUNTIME_ACCOUNT` and the runner label.
-7. Dispatch **Validate** for **DEV** on **master** with **Adopt existing** unchecked and all overrides blank. Resolve findings and obtain `ReadyForFirstDeployment` before the release.
-
-   These commands are the equivalent dispatches. Wait for each run and review its result before sending the next command.
-
-   ```powershell
-   gh workflow run initialize-deployment.yml --repo clcdpc/ssrs-web --ref master -f target=DEV -f operation=Preview -f adopt-existing=true
-   gh workflow run initialize-deployment.yml --repo clcdpc/ssrs-web --ref master -f target=DEV -f operation=Initialize -f adopt-existing=true
-   gh workflow run initialize-deployment.yml --repo clcdpc/ssrs-web --ref master -f target=DEV -f operation=Validate -f adopt-existing=false
-   ```
-
-   For direct execution, use elevated stable x64 PowerShell on DEVWEB and import `Clc.Deployment.psd1` from the verified beta.20 distribution. Run the same sequence and review each result before continuing. [Toolkit installation](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/installation.md)
-
-   ```powershell
-   $hostInputs = @{
-       ApplicationId = 'ssrs-web'
-       TargetId = 'ssrs-web-dev'
-       ExpectedRuntimeAccount = 'clcdpc\ssrs-web'
-       RuntimeEnvironment = 'Production'
-   }
-   Initialize-ClcDeploymentHost -Operation Preview @hostInputs -AdoptExisting
-   Initialize-ClcDeploymentHost -Operation Initialize @hostInputs -AdoptExisting
-   Test-ClcDeploymentHost @hostInputs
-   ```
-
-8. After successful Validate and explicit release authorization, follow [the tag procedure](#8-preflight-and-deploy-an-authorized-release) for `v0.1.0-dev.3` at the reviewed beta.20 consumer commit. The tag was unused at adoption. Check the exact ref again immediately before creation. Preserve both earlier DEV tags and the published `v0.1.0-dev.2` release.
-
-**NOT RUN** for this adoption. Live DEVWEB fresh-state reset, live DEVWEB commissioning and validation, first managed DEV deployment, and Production deployment and acceptance.
+[`v0.1.0-dev.2`](https://github.com/clcdpc/ssrs-web/actions/runs/48789282843) published, then attempt `420d3c6a-f481-4786-a756-c49a37068a4f` stopped during application validation before replacement or activation. The [host adoption](https://github.com/clcdpc/ssrs-web/actions/runs/48914768929) and managed deployments [dev.3](https://github.com/clcdpc/ssrs-web/actions/runs/48892177537/job/150441265620) and [dev.4](https://github.com/clcdpc/ssrs-web/actions/runs/51609135729) supersede that one-time handoff. Preserve the earlier tags, immutable releases and host history. Live beta.21 deployment, recovery and Production acceptance remain outstanding.
 
 ## 6. Configure the application and IIS
 
@@ -232,7 +193,7 @@ Keep the site and pool stopped with both automatic startup flags disabled throug
 
 ### Configure IIS
 
-1. In **IIS Manager → Application Pools**, select `ssrs-web` or the pool name chosen during commissioning. Open **Advanced Settings → Identity → Custom account → Set** and enter the approved `clcdpc\ssrs-web` account and password. The identity must match `CLC_RUNTIME_ACCOUNT`. Initialize already provisions the runtime ACLs. Administrators using direct PowerShell can optionally supply `RuntimeCredential` locally. [Upstream pool identity setup](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/setup-guide.md#complete-application-provisioning)
+1. In **IIS Manager → Application Pools**, select `ssrs-web` or the pool name chosen during commissioning. Open **Advanced Settings → Identity → Custom account → Set** and enter the approved `clcdpc\ssrs-web` account and password. The identity must match `CLC_RUNTIME_ACCOUNT`. Initialize already provisions the runtime ACLs. Administrators using direct PowerShell can optionally supply `RuntimeCredential` locally. [Upstream pool identity setup](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/setup-guide.md#complete-application-provisioning)
 2. Verify the account's effective Windows logon right for the configured IIS process model. The default `LogonBatch` requires **Log on as a batch job**. `LogonService` requires **Log on as a service**. Check effective domain Group Policy and applicable deny rights for the account and its groups. Grant only the required right through the approved Windows administration procedure. [IIS process model](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/applicationpools/add/processmodel)
 3. If bindings were deferred, configure one or more HTTPS bindings with explicit portal DNS hostnames and ports. Use SNI for names sharing an address and port and a current, trusted hostname-matching Local Computer certificate with a private key for each binding. Confirm the site reports `Stopped` after binding. Configure DNS and maintain the certificates and their intermediates for all intended clients. The Windows hostname identifies the GitHub runner. IIS supplies the portal hostnames.
 4. Verify the intended `Production` runtime settings, site Anonymous Authentication and applicable ANCM and pool policies. Use approved maintenance for any required changes to an existing host. Retain one-worker in-process hosting and keep detailed errors, routine stdout logging, request/body tracing and query logging disabled. [IIS hosting settings](operations/README.md#host-setup)
@@ -301,7 +262,7 @@ Leave `CatalogMonitor:Enabled` and `Subscriptions:Enabled` false until their pre
 6. Review the summary. For a first deployment, expect `ReadyForFirstDeployment` with the site and pool stopped. A previously deployed host that passes returns `ReadyForDeployment`. Both results describe the predeployment checks below.
 7. Resolve findings and repeat **Validate**. If it reports a pending cutover, use the [explicit recovery procedure](operations/troubleshooting.md#deployment-failure-and-explicit-recovery).
 
-Validate is read-only. It checks the configured IIS resources, runtime identity, local HTTPS prerequisites, external configuration file, deployment state and the deployment account's access to the `Deployment` directory. A clear runtime environment mismatch is reported when IIS can determine it. The released application verifies its actual environment and dependencies at startup. [Toolkit host checks](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/contracts.md#iis-hosting-checks)
+Validate is read-only. It checks the configured IIS resources, runtime identity, local HTTPS prerequisites, external configuration file, deployment state and the deployment account's access to the `Deployment` directory. A clear runtime environment mismatch is reported when IIS can determine it. The released application verifies its actual environment and dependencies at startup. [Toolkit host checks](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/contracts.md#iis-hosting-checks)
 
 Managed IIS startup exercises the actual worker's credentials and permissions. Deployment validates application configuration and requires exact application readiness, including the application's startup checks for Data Protection and logging. Verify Entra sign-in, SSRS execution and any enabled SQL or delivery services during live acceptance. [Live acceptance checklist](#9-verify-live-application-acceptance)
 
@@ -405,13 +366,13 @@ Use the version format for the target you validated. If the host has a successfu
 9. Verify publication succeeded and the GitHub Release for that tag is marked **Immutable**. Record the published `release.zip` SHA-256 digest. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 10. Verify the shared deployment ran unattended on the Windows runner named for the intended host and returned `Deployed`. For a failure, preserve the run summary and consult [explicit recovery](operations/troubleshooting.md#deployment-failure-and-explicit-recovery).
 11. Confirm the site and pool are **Started**, one worker is running and both automatic startup flags are enabled. The deployment checks exact readiness before enabling startup and again afterward. [Release and toolkit reference](operations/README.md#release-and-toolkit-reference)
-12. Review the verified and unsuccessful counts. At each startup check the toolkit probes `/health/ready` on eligible local IIS addresses while keeping the binding's hostname, port, HTTP Host header, TLS SNI and normal certificate validation. Public DNS, proxies, Cloudflare and other servers cannot satisfy this local check. Every binding must pass structural and certificate checks. Deployment requires at least one exact response for this application, release, source commit, runtime environment, with a single worker. Check external access and sign-in for each intended hostname in phase 9. [Toolkit readiness and capacity checks](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/deployment.md#routine-deployment)
+12. Review the verified and unsuccessful counts. At each startup check the toolkit probes `/health/ready` on eligible local IIS addresses while keeping the binding's hostname, port, HTTP Host header, TLS SNI and normal certificate validation. Public DNS, proxies, Cloudflare and other servers cannot satisfy this local check. Every binding must pass structural and certificate checks. Deployment requires at least one exact response for this application, release, source commit, runtime environment, with a single worker. Check external access and sign-in for each intended hostname in phase 9. [Toolkit readiness and capacity checks](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/deployment.md#routine-deployment)
 
     Run Validate after changes to IIS bindings and verify each intended hostname through the usual client route.
 
 ### Toolkit operating boundaries
 
-Keep the managed `Application` directory dedicated to SSRS Web and all required persistent state outside it. The overlap check cannot exhaustively resolve unusual UNC forms, including IPv6 or extended UNC representations. Avoid case-only renames of entries with special explicit ACLs. Preservation or restoration of named NTFS alternate data streams is unspecified. [Toolkit host setup](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/setup-guide.md#prepare-the-host) · [File verification contract](https://github.com/clcdpc/clc-deployment/blob/35c62247da6891725c725f77006d361710212182/docs/contracts.md#release-and-readiness-formats)
+Keep the managed `Application` directory dedicated to SSRS Web and all required persistent state outside it. The overlap check cannot exhaustively resolve unusual UNC forms, including IPv6 or extended UNC representations. Avoid case-only renames of entries with special explicit ACLs. Preservation or restoration of named NTFS alternate data streams is unspecified. [Toolkit host setup](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/setup-guide.md#prepare-the-host) · [File verification contract](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/contracts.md#release-and-readiness-formats)
 
 ## 9. Verify live application acceptance
 

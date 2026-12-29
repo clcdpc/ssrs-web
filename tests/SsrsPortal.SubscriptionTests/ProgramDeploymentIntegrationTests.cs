@@ -65,22 +65,45 @@ public sealed class ProgramDeploymentIntegrationTests
     }
 
     [TestMethod]
+    public void LocalBuildHasOnlySyntheticDeploymentMetadata()
+    {
+        var metadata = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Where(attribute => attribute.Key.StartsWith("Clc.", StringComparison.Ordinal))
+            .ToDictionary(attribute => attribute.Key, attribute => attribute.Value);
+        Assert.AreEqual(4, metadata.Count);
+        Assert.AreEqual("ssrs-web", metadata["Clc.ApplicationId"]);
+        Assert.AreEqual("Synthetic", metadata["Clc.IdentityKind"]);
+        Assert.AreEqual("synthetic-local", metadata["Clc.ReleaseId"]);
+        Assert.AreEqual(new string('0', 40), metadata["Clc.SourceCommit"]);
+    }
+
+    [TestMethod]
+    public void UnboundReleaseCannotDiscoverOrValidateDeployedStorage()
+    {
+        var assembly = CreateIdentityAssembly("ssrs-web", "v1-0-0-dev-1", SyntheticReleaseSourceCommit, "Release", null, null);
+        Assert.IsTrue(ClcApplicationIdentity.ReadFromAssembly(assembly, "ssrs-web").IsRelease);
+        Assert.ThrowsExactly<InvalidOperationException>(() => DeploymentContract.ReleaseDirectoryName(assembly));
+        Assert.AreEqual("ReleaseTarget.Invalid", DeploymentContract.ValidateRequest(new(Path.GetTempPath(), "Production"), assembly));
+    }
+
+    [TestMethod]
     [DataRow("v1.0.0-dev.1", "ssrs-web-dev")]
     [DataRow("v1.0.0", "ssrs-web-production")]
     public void ValidCompiledTargetUsesTheApplicationDirectory(string tag, string target)
     {
-        Assert.AreEqual("clc-ssrs-web", ReleaseTarget.DirectoryName(CreateIdentityAssembly("ssrs-web", tag.Replace('.', '-'), SyntheticReleaseSourceCommit, "Release", tag, target)));
+        Assert.AreEqual("clc-ssrs-web", DeploymentContract.ReleaseDirectoryName(CreateIdentityAssembly("ssrs-web", tag.Replace('.', '-'), SyntheticReleaseSourceCommit, "Release", tag, target)));
         Assert.AreEqual("clc-ssrs-web", Program.ApplicationDirectoryName);
         Assert.AreEqual("clc-ssrs-web", PersistentKeyOptions.ApplicationName);
     }
 
     [TestMethod]
-    [DataRow("another-app", "test-release", SyntheticReleaseSourceCommit)]
+    [DataRow("another-app", "v1-0-0-dev-1", SyntheticReleaseSourceCommit)]
+    [DataRow("ssrs-web", "v1-0-0-dev-2", SyntheticReleaseSourceCommit)]
     [DataRow("ssrs-web", "synthetic-local", SyntheticReleaseSourceCommit)]
-    [DataRow("ssrs-web", "test-release", "0000000000000000000000000000000000000000")]
+    [DataRow("ssrs-web", "v1-0-0-dev-1", "0000000000000000000000000000000000000000")]
     public void InvalidCompiledIdentityCannotSelectTheApplicationDirectory(string applicationId, string releaseId, string sourceCommit)
     {
-        Assert.ThrowsExactly<InvalidOperationException>(() => ReleaseTarget.DirectoryName(CreateIdentityAssembly(applicationId, releaseId, sourceCommit, "Release")));
+        Assert.ThrowsExactly<InvalidOperationException>(() => DeploymentContract.ReleaseDirectoryName(CreateIdentityAssembly(applicationId, releaseId, sourceCommit, "Release")));
     }
 
     [TestMethod]
@@ -93,27 +116,28 @@ public sealed class ProgramDeploymentIntegrationTests
     [DataRow("v1.0.0-dev.9999", "ssrs-web-dev")]
     public void InvalidOrArtifactOnlyReleaseCannotSelectAnApplicationDirectory(string tag, string target)
     {
-        Assert.ThrowsExactly<InvalidOperationException>(() => ReleaseTarget.DirectoryName(CreateIdentityAssembly("ssrs-web", "test-release", SyntheticReleaseSourceCommit, "Release", tag, target)));
+        Assert.ThrowsExactly<InvalidOperationException>(() => DeploymentContract.ReleaseDirectoryName(CreateIdentityAssembly("ssrs-web", tag.Replace('.', '-'), SyntheticReleaseSourceCommit, "Release", tag, target)));
     }
 
     [TestMethod]
-    [DataRow("", "ssrs-web-dev", "Release requires an exact supported ClcReleaseTag")]
-    [DataRow("v1.0.0-dev.1", "", "ClcTargetId must match")]
-    [DataRow("v1.0.0-dev.1", "ssrs-web-production", "ClcTargetId must match")]
-    [DataRow("v1.0.0", "ssrs-web-dev", "ClcTargetId must match")]
-    [DataRow("v1.0.0-beta.1", "ssrs-web-dev", "ClcTargetId must match")]
-    [DataRow("v1.0.0-dev.9999", "ssrs-web-dev", "Release requires an exact supported ClcReleaseTag")]
-    public async Task ActualReleaseBuildRejectsMissingInvalidOrOverriddenTarget(string tag, string target, string diagnostic)
+    [DataRow("", "ssrs-web-dev", "v1-0-0-dev-1")]
+    [DataRow("v1.0.0-dev.1", "", "v1-0-0-dev-1")]
+    [DataRow("v1.0.0-dev.1", "ssrs-web-production", "v1-0-0-dev-1")]
+    [DataRow("v1.0.0-dev.1", "ssrs-web-dev", "v1-0-0-dev-2")]
+    [DataRow("v1.0.0", "ssrs-web-dev", "v1-0-0")]
+    [DataRow("v1.0.0-beta.1", "ssrs-web-dev", "v1-0-0-beta-1")]
+    [DataRow("v1.0.0-dev.9999", "ssrs-web-dev", "v1-0-0-dev-9999")]
+    public async Task ActualReleaseBuildRejectsMissingInvalidOrOverriddenTarget(string tag, string target, string releaseId)
     {
         var repository = RepositoryRoot();
         var artifacts = CreateArtifacts("invalid-release-binding");
         var result = await RunProcess("dotnet", repository,
             ["build", Path.Combine(repository, "src", "SsrsPortal", "SsrsPortal.csproj"), "-c", "Release", "--artifacts-path", artifacts,
-                "-p:ClcIdentityKind=Release", "-p:ClcReleaseId=ssrs-web-negative-test", "-p:ClcSourceCommit=" + SyntheticReleaseSourceCommit,
+                "-p:RestoreLockedMode=true", "-p:ClcIdentityKind=Release", "-p:ClcReleaseId=" + releaseId, "-p:ClcSourceCommit=" + SyntheticReleaseSourceCommit,
                 "-p:ClcReleaseTag=" + tag, "-p:ClcTargetId=" + target],
             timeout: TimeSpan.FromMinutes(2), preserveEnvironment: true);
         Assert.AreNotEqual(0, result.ExitCode);
-        StringAssert.Contains(result.StandardOutput + result.StandardError, diagnostic);
+        StringAssert.Contains(result.StandardOutput + result.StandardError, "CLC release tag, release ID and deployment target must agree.");
     }
 
     [TestMethod]
@@ -126,10 +150,13 @@ public sealed class ProgramDeploymentIntegrationTests
         var publish = Path.Combine(artifacts, "publish");
         var result = await RunProcess("dotnet", repository,
             ["publish", Path.Combine(repository, "src", "SsrsPortal", "SsrsPortal.csproj"), "-c", "Release", "--artifacts-path", Path.Combine(artifacts, "build"),
-                "--output", publish, "-p:ClcIdentityKind=Release", "-p:ClcReleaseId=" + tag.Replace('.', '-'), "-p:ClcSourceCommit=" + SyntheticReleaseSourceCommit,
+                "--output", publish, "-p:RestoreLockedMode=true", "-p:ClcIdentityKind=Release", "-p:ClcReleaseId=" + tag.Replace('.', '-'), "-p:ClcSourceCommit=" + SyntheticReleaseSourceCommit,
                 "-p:ClcReleaseTag=" + tag, "-p:ClcTargetId="],
             timeout: TimeSpan.FromMinutes(2), preserveEnvironment: true);
         Assert.AreEqual(0, result.ExitCode, result.StandardOutput + result.StandardError);
+        var validation = await RunValidator(publish, Path.Combine(artifacts, "application.json"));
+        Assert.IsFalse(validation.Valid);
+        Assert.AreEqual("ReleaseIdentity.Invalid", validation.Diagnostic);
         foreach (var arguments in new[] { new[] { "--clc-appdata-directory" }, new[] { "--validate-deployment", "--environment", "Production" }, new[] { "--environment", "Production", "--urls", "http://127.0.0.1:1" } })
         {
             var rejected = await RunPublishedArguments(publish, arguments);
@@ -157,7 +184,7 @@ public sealed class ProgramDeploymentIntegrationTests
         var publishResult = await RunProcess("dotnet", repository,
             ["publish", Path.Combine(repository, "src", "SsrsPortal", "SsrsPortal.csproj"), "--configuration", "Release",
                 "--artifacts-path", Path.Combine(artifacts, "build"), "--output", publish,
-                "-p:ClcIdentityKind=Release", "-p:ClcReleaseTag=" + releaseTag, "-p:ClcTargetId=" + targetId, "-p:ClcReleaseId=" + syntheticIdentity.ReleaseId,
+                "-p:RestoreLockedMode=true", "-p:ClcIdentityKind=Release", "-p:ClcReleaseTag=" + releaseTag, "-p:ClcTargetId=" + targetId, "-p:ClcReleaseId=" + syntheticIdentity.ReleaseId,
                 "-p:ClcSourceCommit=" + syntheticIdentity.SourceCommit],
             timeout: TimeSpan.FromMinutes(2), preserveEnvironment: true);
         Assert.AreEqual(0, publishResult.ExitCode, publishResult.StandardOutput + publishResult.StandardError);
@@ -579,7 +606,7 @@ public sealed class ProgramDeploymentIntegrationTests
             File.WriteAllBytes(sentinel, sentinelContents);
 
             var before = GitStateSnapshot(repository);
-            var syntheticIdentity = PrepareSyntheticReleaseIdentity("integration-test-regression", repository);
+            var syntheticIdentity = PrepareSyntheticReleaseIdentity("v1-0-0-dev-1", repository);
             Assert.AreEqual(SyntheticReleaseSourceCommit, syntheticIdentity.SourceCommit);
             Assert.AreEqual(40, syntheticIdentity.SourceCommit.Length);
             Assert.IsTrue(syntheticIdentity.SourceCommit.All(character => character == '1'));
@@ -999,19 +1026,20 @@ public sealed class ProgramDeploymentIntegrationTests
         Assert.AreEqual(1, validationCalls);
     }
 
-    private static Assembly CreateIdentityAssembly(string applicationId, string releaseId, string sourceCommit, string kind, string releaseTag = "v1.0.0-dev.1", string targetId = "ssrs-web-dev")
+    private static Assembly CreateIdentityAssembly(string applicationId, string releaseId, string sourceCommit, string kind, string? releaseTag = "v1.0.0-dev.1", string? targetId = "ssrs-web-dev")
     {
         var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Clc.SyntheticIdentity." + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.Run);
         foreach (var pair in new[]
         {
-            new KeyValuePair<string, string>("Clc.ApplicationId", applicationId),
-            new KeyValuePair<string, string>("Clc.ReleaseId", releaseId),
-            new KeyValuePair<string, string>("Clc.SourceCommit", sourceCommit),
-            new KeyValuePair<string, string>("Clc.IdentityKind", kind),
-            new KeyValuePair<string, string>("Clc.ReleaseTag", releaseTag),
-            new KeyValuePair<string, string>("Clc.TargetId", targetId)
+            new KeyValuePair<string, string?>("Clc.ApplicationId", applicationId),
+            new KeyValuePair<string, string?>("Clc.ReleaseId", releaseId),
+            new KeyValuePair<string, string?>("Clc.SourceCommit", sourceCommit),
+            new KeyValuePair<string, string?>("Clc.IdentityKind", kind),
+            new KeyValuePair<string, string?>("Clc.ReleaseTag", releaseTag),
+            new KeyValuePair<string, string?>("Clc.TargetId", targetId)
         })
         {
+            if (pair.Value is null) { continue; }
             var constructor = typeof(AssemblyMetadataAttribute).GetConstructor([typeof(string), typeof(string)])!;
             assembly.SetCustomAttribute(new CustomAttributeBuilder(constructor, [pair.Key, pair.Value]));
         }
