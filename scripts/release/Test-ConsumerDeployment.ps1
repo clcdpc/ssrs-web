@@ -83,6 +83,9 @@ $verify = $reader.Deserialize([IO.File]::ReadAllText((Join-Path $workflows 'veri
 foreach ($job in @($package, $verify['jobs']['windows-deployment-compatibility'])) {
     $checkout = @($job['steps'] | Where-Object { $_['with']?['repository'] -ceq 'clcdpc/clc-deployment' })
     Assert-Contract ($checkout.Count -eq 1 -and $checkout[0]['with']['ref'] -ceq $pin) 'The Windows qualification checkout must match the toolkit pin.'
+    $sdk = @($job['steps'] | Where-Object { $_['uses'] -clike 'actions/setup-dotnet@*' })
+    Assert-Contract ($sdk.Count -eq 1 -and $sdk[0]['with']['dotnet-version'] -ceq '${{ steps.sdk.outputs.version }}' -and
+        -not $sdk[0]['with'].ContainsKey('global-json-file')) 'Install the exact application SDK in both jobs without rolling forward to a newer feature band.'
 }
 
 foreach ($case in @(

@@ -34,14 +34,17 @@ jobs:
           ref: 72583bddc8dc5d604efe8d8dfab139d2028a3040
           path: artifacts/clc-deployment
           persist-credentials: false
-      - name: Isolate the application SDK
+      - name: Read the exact SDK version and isolate its installation
+        id: sdk
         shell: pwsh
         run: |
           "DOTNET_INSTALL_DIR=$env:RUNNER_TEMP/ssrs-dotnet" >> $env:GITHUB_ENV
           "NUGET_PACKAGES=$env:RUNNER_TEMP/ssrs-nuget" >> $env:GITHUB_ENV
+          $version = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
-          global-json-file: global.json
+          dotnet-version: ${{ steps.sdk.outputs.version }}
       - name: Provision pinned qualification tools on NTFS
         shell: pwsh
         run: |
@@ -133,7 +136,7 @@ jobs:
           echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ssrs-playwright" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v5
         with:
-          global-json-file: global.json
+          dotnet-version: 10.0.303
       - uses: actions/setup-node@v4
         with:
           node-version: 24
