@@ -7,25 +7,27 @@ internal static class DeploymentContract
 {
     internal static bool EnvironmentSupported(string value) => value is "Production" or "Staging";
 
-    internal static bool TryRun(string[] args, Assembly applicationAssembly, TextWriter output, out int exitCode)
+    private const string ApplicationId = "ssrs-web";
+    internal const string DirectoryName = "clc-" + ApplicationId;
+
+    // Path discovery precedes host registration. Only strictly bound releases may use deployed storage.
+    internal static string ReleaseDirectoryName(Assembly assembly)
     {
-        // Reject malformed validator switches before normal host startup as well.
-        if (args.Any(argument => argument.StartsWith("--validate-deployment", StringComparison.OrdinalIgnoreCase) &&
-            !argument.Equals("--validate-deployment", StringComparison.OrdinalIgnoreCase)))
+        if (ClcApplicationIdentity.ReadFromAssembly(assembly, ApplicationId).TargetId is null)
         {
-            args = ["--validate-deployment"];
+            throw new InvalidOperationException("A compiled SSRS Web deployment target is required.");
         }
-        return ClcDeploymentValidator.TryRun(args, request => ValidateRequest(request, applicationAssembly), output, out exitCode);
+        return DirectoryName;
     }
+
+    internal static bool TryRun(string[] args, Assembly applicationAssembly, TextWriter output, out int exitCode) =>
+        ClcDeploymentValidator.TryRun(args, request => ValidateRequest(request, applicationAssembly), output, out exitCode);
 
     internal static string? ValidateRequest(DeploymentValidationRequest request, Assembly applicationAssembly, string? expectedPath = null)
     {
-        if (!ClcApplicationIdentity.ReadFromAssembly(applicationAssembly, "ssrs-web").IsRelease)
-        {
-            return "ReleaseIdentity.Invalid";
-        }
-        try { _ = ReleaseTarget.DirectoryName(applicationAssembly); }
-        catch (InvalidOperationException) { return "ReleaseTarget.Invalid"; }
+        var identity = ClcApplicationIdentity.ReadFromAssembly(applicationAssembly, ApplicationId);
+        if (!identity.IsRelease) { return "ReleaseIdentity.Invalid"; }
+        if (identity.TargetId is null) { return "ReleaseTarget.Invalid"; }
 
         try { ExternalConfigurationLoader.RejectPreLoadSources(null, development: false); }
         catch (InvalidOperationException) { return "ConfigurationSource.Ambiguous"; }

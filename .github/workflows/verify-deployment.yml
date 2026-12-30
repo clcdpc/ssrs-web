@@ -1,0 +1,16 @@
+name: Verify deployment integration
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+    uses: clcdpc/clc-deployment/.github/workflows/application-verify.yml@a981e65ca4c9791a372d33523b3138974541c8f6
+    with:
+      full: ${{ github.event_name == 'workflow_dispatch' }}

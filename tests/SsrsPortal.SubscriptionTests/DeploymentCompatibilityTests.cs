@@ -437,11 +437,12 @@ public sealed class DeploymentCompatibilityTests
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, Args = [] });
         builder.WebHost.UseTestServer();
-        var state = new DeploymentReadinessGate();
-        var identity = ClcApplicationIdentity.ReadFromAssembly(Identity, "ssrs-web");
+        builder.Services.AddClcDeployment(Identity);
         await using var app = builder.Build();
-        app.UseClcDeploymentReadiness(identity, app.Environment.EnvironmentName, state);
-        state.MarkReady();
+        var identity = app.Services.GetRequiredService<ClcApplicationIdentity>();
+        Assert.AreEqual("ssrs-web-dev", identity.TargetId);
+        app.UseClcDeploymentReadiness();
+        app.MarkClcDeploymentReady();
         await app.StartAsync();
         using var client = app.GetTestClient();
         var response = await client.GetAsync("/health/ready");
@@ -455,7 +456,7 @@ public sealed class DeploymentCompatibilityTests
         Assert.AreEqual(2, document.RootElement.GetProperty("readinessContractVersion").GetInt32());
         Assert.AreEqual("ready", document.RootElement.GetProperty("status").GetString());
         Assert.AreEqual("ssrs-web", document.RootElement.GetProperty("applicationId").GetString());
-        Assert.AreEqual("ssrs-web-test-001", document.RootElement.GetProperty("releaseId").GetString());
+        Assert.AreEqual("v1-0-0-dev-1", document.RootElement.GetProperty("releaseId").GetString());
         Assert.AreEqual(identity.SourceCommit, document.RootElement.GetProperty("sourceCommit").GetString());
         Assert.AreEqual(environment, document.RootElement.GetProperty("runtimeEnvironment").GetString());
         await app.StopAsync();

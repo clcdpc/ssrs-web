@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $ToolkitRoot,
+    [Parameter(Mandatory)][string] $ToolsRoot,
     [Parameter(Mandatory)][string] $OutputDirectory
 )
 . "$PSScriptRoot/Release.Common.ps1"
@@ -24,7 +25,6 @@ $releaseLockBytes = [IO.File]::ReadAllBytes($releaseLockPath)
 $releaseLock = Read-ReleaseJson $releaseLockBytes
 $expectedDigest = (Get-FileHash -LiteralPath $releaseLockPath).Hash.ToLowerInvariant()
 $companionLock = $releaseLock.dependencies['net10.0']['Clc.Deployment.AspNetCore']
-$companion = "Clc.Deployment.AspNetCore/$($companionLock.resolved)"
 $ordinary = Join-Path $work 'ordinary'
 $sourceCommit = git -C $repository rev-parse --verify HEAD
 $admin = Join-Path $work 'administrative-setup.zip'
@@ -91,28 +91,22 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
     $route = Get-ClcDeploymentRoute $config @{ identity = $identity }
     $publish = Join-Path $work $identity.releaseId
     $digest = & "$PSScriptRoot/Publish-QualifiedPortal.ps1" -ToolkitRoot $ToolkitRoot -Tag $tag -SourceCommit $sourceCommit `
-        -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary
-    & "$PSScriptRoot/Test-SubscriptionPublish.ps1" -PublishDirectory $publish -AdministrationArchive $admin -ExpectedSourceCommit $sourceCommit
+        -PublishDirectory $publish -OrdinaryPublishDirectory $ordinary -AdministrationArchive $admin -ToolsRoot $ToolsRoot
     $packageDirectory = Join-Path $work "$($identity.releaseId)-package"
     $package = New-OfflinePackage $tag $publish $digest $packageDirectory
     $archive = $package.archivePath
     $source = @{ identity = @{ repository = $config.repository; sourceCommit = $sourceCommit; releaseId = $identity.releaseId; channel = $identity.channel } }
     $producer = @{ workflowPath = $config.producer.workflowPath; runId = 123; runAttempt = 2; buildJob = $config.producer.job }
     $inspection = Get-ClcVerifiedPackage $config $source $producer $archive
+    # The verification archive uses fixture run IDs. Compare the complete application inventory.
+    $verified = Test-ClcRelease -ArchivePath (Join-Path "$publish.verification" "$tag/qualified/release.zip")
+    if ($inspection.inventorySha256 -cne $verified.inventorySha256 -or $digest -cne $expectedDigest) {
+        throw "Producer output differs from the verified application or selected lock for $tag."
+    }
     if (-not $inspection.integrityVerified -or $inspection.packageContractVersion -ne 4 -or
         $inspection.applicationId -cne $config.applicationId -or $inspection.sourceCommit -cne $sourceCommit -or
         $inspection.releaseId -cne $identity.releaseId -or $inspection.targetId -cne $route.targetId) {
         throw "Package identity disagrees with the release route for $tag."
-    }
-    if ($tag -ceq 'v1.2.3-dev.1') {
-        $validationDisabled = Read-ClcConsumerConfiguration $configPath
-        $validationDisabled.validateConfiguration = $false
-        try {
-            $null = Get-ClcVerifiedPackage $validationDisabled $source $producer $archive
-            throw 'Publication accepted a package with a different validation opt-in.'
-        } catch {
-            if ($_.Exception.Message -cne 'Package validateConfiguration differs from the protected consumer configuration.') { throw }
-        }
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
@@ -141,17 +135,6 @@ foreach ($tag in @('v1.2.3-dev.1', 'v1.2.3', 'v1.2.3-beta.1', 'v1.2.3-rc.1')) {
         if (-not $notice.Contains(('`Microsoft.Data.SqlClient.SNI.dll` (SHA-256 {0})' -f $sniHash))) {
             throw "The SNI notice for $tag does not match the packaged native DLL."
         }
-        $dependencies = Read-ReleaseJson (Read-ReleaseEntry ($zip.GetEntry('application/SsrsPortal.deps.json')))
-        $library = $dependencies.libraries[$companion]
-        if ($null -eq $library -or $library.sha512 -cne "sha512-$($companionLock.contentHash)") {
-            throw "Package for $tag does not contain the locked companion dependency $companion."
-        }
-        $assets = Read-ReleaseJson ([IO.File]::ReadAllBytes((Join-Path $repository 'src/SsrsPortal/obj/project.assets.json')))
-        $restoredDll = Join-Path $assets.project.restore.packagesPath $assets.libraries[$companion].path 'lib/net10.0/Clc.Deployment.AspNetCore.dll'
-        $entry = $zip.GetEntry('application/Clc.Deployment.AspNetCore.dll')
-        if ((Get-ReleaseBytesHash (Read-ReleaseEntry $entry)) -cne (Get-ReleaseHash $restoredDll)) {
-            throw "Packaged companion DLL for $tag differs from the restored NuGet package."
-        }
     } finally {
         $zip.Dispose()
     }
@@ -176,7 +159,7 @@ foreach ($case in @('Missing', 'Modified')) {
     $failure = $null
     try {
         $null = & (Join-Path $fixture 'scripts/release/Publish-QualifiedPortal.ps1') -ToolkitRoot $ToolkitRoot `
-            -Tag 'v1.2.3-dev.1' -SourceCommit $sourceCommit -PublishDirectory $fixturePublish -OrdinaryPublishDirectory $ordinary
+            -ToolsRoot $ToolsRoot -AdministrationArchive $admin -Tag 'v1.2.3-dev.1' -SourceCommit $sourceCommit -PublishDirectory $fixturePublish -OrdinaryPublishDirectory $ordinary
     } catch {
         $failure = $_
     }

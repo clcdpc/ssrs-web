@@ -53,10 +53,8 @@ fileLogging.VerifyFileLogging();
 var portal = settings.Portal;
 var monitor = settings.Monitor;
 var entra = settings.Entra;
-var deploymentIdentity = ClcApplicationIdentity.ReadFromAssembly(typeof(Program).Assembly, "ssrs-web");
+builder.Services.AddClcDeployment();
 PersistentKeys.Register(builder, settings);
-var readiness = new DeploymentReadinessGate();
-builder.Services.AddSingleton(deploymentIdentity);
 builder.Services.AddSingleton(portal);
 builder.Services.AddSingleton(monitor);
 builder.Services.AddSingleton(entra);
@@ -254,10 +252,10 @@ startupBuilder = null; // The built host now owns and disposes configuration/pro
 fileLogging.ObserveLifetime(app);
 if (!app.Environment.IsDevelopment())
 {
-    if (!deploymentIdentity.IsRelease || !DeploymentContract.EnvironmentSupported(app.Environment.EnvironmentName))
+    if (app.Services.GetRequiredService<ClcApplicationIdentity>().TargetId is null || !DeploymentContract.EnvironmentSupported(app.Environment.EnvironmentName))
     { throw new InvalidOperationException("Deployed startup requires a compiled release identity and Production or Staging."); }
     PersistentKeys.VerifyUsable(app.Services, settings.Keys.KeyRingPath, app.Environment.ContentRootPath);
-    readiness.MarkReady();
+    app.MarkClcDeploymentReady();
 }
 var requests = app.Services.GetRequiredService<ConcurrencyLimiter>();
 // Keep the actual connection peer as well as the forwarded address. A remote
@@ -271,7 +269,7 @@ app.Use(async (context, next) =>
 app.UseForwardedHeaders();
 // Handle deployment readiness before redirects and authentication so the probe is anonymous,
 // cookie-free, and independent of the incoming staff authentication cookie.
-app.UseClcDeploymentReadiness(deploymentIdentity, app.Environment.EnvironmentName, readiness);
+app.UseClcDeploymentReadiness();
 if (!app.Environment.IsDevelopment())
 {
     app.UseHsts();
@@ -411,5 +409,9 @@ static async Task FailureAsync(HttpContext context, string code, int status, Exc
 
 public partial class Program
 {
-    internal static string ApplicationDirectoryName => ReleaseTarget.ApplicationDirectoryName;
+#if CLC_RELEASE
+    internal static string ApplicationDirectoryName => DeploymentContract.ReleaseDirectoryName(typeof(Program).Assembly);
+#else
+    internal static string ApplicationDirectoryName => DeploymentContract.DirectoryName;
+#endif
 }

@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: clcdpc/clc-deployment
-          ref: 35c62247da6891725c725f77006d361710212182
+          ref: a981e65ca4c9791a372d33523b3138974541c8f6
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Read the exact SDK version and isolate its installation
@@ -42,30 +42,29 @@ jobs:
           "NUGET_PACKAGES=$env:RUNNER_TEMP/ssrs-nuget" >> $env:GITHUB_ENV
           $version = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
           "version=$version" >> $env:GITHUB_OUTPUT
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: ${{ steps.sdk.outputs.version }}
-      - name: Provision the verified test tools
-        shell: pwsh
-        run: ./scripts/release/Initialize-ToolkitTestTools.ps1 -ToolkitRoot artifacts/clc-deployment -Destination "$env:RUNNER_TEMP/ssrs-test-tools"
-      - name: Check workflow syntax
-        shell: pwsh
-        run: |
-          # shortcut: actionlint 1.7.12 rejects concurrency.queue, remove the exception when the pinned version supports it.
-          $queueDiagnostic = '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
-          & "$env:RUNNER_TEMP/ssrs-test-tools/actionlint/actionlint.exe" -ignore $queueDiagnostic
-          if ($LASTEXITCODE -ne 0) { throw 'Actionlint failed.' }
-      - name: Check consumer workflow and toolkit lifecycle contracts
+      - name: Provision pinned qualification tools on NTFS
         shell: pwsh
         run: |
           . ./artifacts/clc-deployment/tools/HostedScratch.ps1
           $scratch = New-ClcHostedScratchDirectory
           "CLC_TEST_SCRATCH=$scratch" >> $env:GITHUB_ENV
+          $tools = Join-Path $scratch 'tools'
+          ./artifacts/clc-deployment/tools/Initialize-VerificationTools.ps1 -DestinationRoot $tools -Actionlint -Pester
+          (Join-Path $tools 'powershell') >> $env:GITHUB_PATH
+      - name: Check workflow syntax and consumer deployment contracts
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:CLC_TEST_SCRATCH 'tools'
+          & "$tools/actionlint/actionlint.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Actionlint failed.' }
           # Pester's native lifecycle and packaging fixtures require an NTFS TestDrive.
-          $env:TEMP = $scratch
-          $env:TMP = $scratch
-          & "$env:RUNNER_TEMP/ssrs-test-tools/pwsh/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot artifacts/clc-deployment -PesterManifest "$env:RUNNER_TEMP/ssrs-test-tools/pester/Pester.psd1"
-          if ($LASTEXITCODE -ne 0) { throw 'Consumer deployment contract checks failed.' }
+          $env:TEMP = $env:CLC_TEST_SCRATCH
+          $env:TMP = $env:CLC_TEST_SCRATCH
+          & "$tools/powershell/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-ConsumerDeployment.ps1 -ToolkitRoot artifacts/clc-deployment -ToolsRoot $tools
+          if ($LASTEXITCODE) { throw 'Consumer deployment contract checks failed.' }
       - name: Test commit-bound administrative archives
         run: python tests/release/test_setup_archive.py
       - run: dotnet restore SsrsPortal.slnx --locked-mode --no-http-cache
@@ -75,8 +74,9 @@ jobs:
         shell: pwsh
         run: |
           $work = Join-Path $env:CLC_TEST_SCRATCH 'qualification'
-          & "$env:RUNNER_TEMP/ssrs-test-tools/pwsh/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot artifacts/clc-deployment -OutputDirectory $work
-          if ($LASTEXITCODE -ne 0) { throw 'Release package qualification failed.' }
+          $tools = Join-Path $env:CLC_TEST_SCRATCH 'tools'
+          & "$tools/powershell/pwsh.exe" -NoProfile -NonInteractive -File ./scripts/release/Test-QualifiedPackage.ps1 -ToolkitRoot artifacts/clc-deployment -ToolsRoot $tools -OutputDirectory $work
+          if ($LASTEXITCODE) { throw 'Release package qualification failed.' }
       - name: Run both subscription SQL suites on private SQL Server Express LocalDB
         id: sql
         shell: pwsh
