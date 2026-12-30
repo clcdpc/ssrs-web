@@ -30,11 +30,12 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: clcdpc/clc-deployment
-          ref: 72583bddc8dc5d604efe8d8dfab139d2028a3040
+          ref: a981e65ca4c9791a372d33523b3138974541c8f6
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Verify the exact tag and producer source
         env:
+          CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID: ${{ vars.CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $configurationPath = Join-Path $PWD '.clc/release.json'
@@ -112,6 +113,7 @@ jobs:
       - name: Build the qualified release package
         id: package
         env:
+          CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID: ${{ vars.CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID }}
           GH_TOKEN: ${{ github.token }}
           CLC_LOCK_SHA256: ${{ steps.qualify.outputs.lock_sha256 }}
         run: |
@@ -156,7 +158,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@72583bddc8dc5d604efe8d8dfab139d2028a3040
+    uses: clcdpc/clc-deployment/.github/workflows/application-release.yml@a981e65ca4c9791a372d33523b3138974541c8f6
     with:
       reference: ${{ github.ref_name }}
       source-commit: ${{ github.sha }}

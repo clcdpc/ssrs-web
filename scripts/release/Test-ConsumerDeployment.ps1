@@ -15,7 +15,7 @@ function Assert-Contract([bool] $Condition, [string] $Message) {
 
 $configPath = Join-Path $repository '.clc/release.json'
 $pin = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).orchestration.sharedRevision
-Assert-Contract ($pin -ceq '72583bddc8dc5d604efe8d8dfab139d2028a3040') 'Use the released beta.21 toolkit commit.'
+Assert-Contract ($pin -ceq 'a981e65ca4c9791a372d33523b3138974541c8f6') 'Use the released beta.23 toolkit commit.'
 $head = git -C $ToolkitRoot rev-parse HEAD
 Assert-Contract ($LASTEXITCODE -eq 0 -and $head -ceq $pin) 'The toolkit checkout must match the orchestration pin.'
 . (Join-Path $ToolkitRoot 'tools/release/Workflow.Common.ps1')
@@ -31,8 +31,8 @@ Assert-Contract ($config.Contains('commissioning') -and $config.commissioning.an
     $config.commissioning.preloadEnabled -and $config.commissioning.applicationInitializationEnabled) 'Wrong SSRS Web commissioning defaults.'
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $repository 'src/SsrsPortal/SsrsPortal.csproj')
 $companion = $project.SelectNodes("/Project/ItemGroup/PackageReference[@Include='Clc.Deployment.AspNetCore']")
-$companionVersion = '0.1.0-beta.21'
-$companionHash = '4u6vpj+YK0lTeTleGqKbrKqT4hq1Yw4YIl+o9v2j/DJGM7LLb7WuQsK/OVaHqQMu0cBYLG10RtjT3hXv9/dazw=='
+$companionVersion = '0.1.0-beta.23'
+$companionHash = 'UEft+IDMIrpzrQBbyFwknBKHd2xaxCAkJmJS8sAF3ydUkljZ30BKn8hrE/EJJQeJJ/FaisbAIQX5GQhm9jMPJA=='
 Assert-Contract ($companion.Count -eq 1 -and $companion[0].Version -ceq "[$companionVersion]") "Pin the exact $companionVersion companion package."
 foreach ($lockPath in @(
     'src/SsrsPortal/packages.lock.json'
@@ -62,6 +62,9 @@ $package = $release['jobs']['package']
 Assert-Contract ($release['on'].Count -eq 1 -and ($release['on']['push']['tags'] -join ',') -ceq 'v*' -and
     $release['jobs'].Count -eq 2 -and $package['runs-on'] -ceq 'windows-2022' -and
     $package['permissions'].Count -eq 1 -and $package['permissions']['contents'] -ceq 'read') 'Use the hosted, read-only tagged producer.'
+foreach ($step in $package['steps'] | Where-Object { $_['run'] -match 'Get-ClcVerifiedSource|New-ClcApplicationPackage' }) {
+    Assert-Contract ($step['env']['CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID'] -ceq '${{ vars.CLC_ALLOW_UNPROTECTED_PRIVATE_REPOSITORY_ID }}') 'Pass the repository opt-in to each shared source check.'
+}
 $outputs = $package['outputs']
 Assert-Contract ($outputs['producer-run-id'] -ceq '${{ steps.package.outputs.producer_run_id }}' -and
     $outputs['producer-run-attempt'] -ceq '${{ steps.package.outputs.producer_run_attempt }}' -and
@@ -89,8 +92,8 @@ foreach ($job in @($package, $verify['jobs']['windows-deployment-compatibility']
 }
 
 foreach ($case in @(
-    @{ tag = 'v1.2.3-dev.4'; id = 'v1-2-3-dev-4'; channel = 'DEV'; target = 'ssrs-web-dev' }
-    @{ tag = 'v1.2.3'; id = 'v1-2-3'; channel = 'Production'; target = 'ssrs-web-production' }
+    @{ tag = 'v1.2.3-dev.4'; id = 'v1-2-3-dev-4'; channel = 'DEV'; target = 'ssrs-web-dev'; group = 'clc-deployment-dev' }
+    @{ tag = 'v1.2.3'; id = 'v1-2-3'; channel = 'Production'; target = 'ssrs-web-production'; group = 'clc-deployment-production' }
     @{ tag = 'v1.2.3-beta.1'; id = 'v1-2-3-beta-1'; channel = 'ArtifactOnly'; target = $null }
     @{ tag = 'v1.2.3-rc.1'; id = 'v1-2-3-rc-1'; channel = 'ArtifactOnly'; target = $null }
 )) {
@@ -100,7 +103,7 @@ foreach ($case in @(
         $identity.channel -ceq $case.channel) "Wrong identity for $($case.tag)."
     if ($case.target) {
         Assert-Contract ($route.environment -ceq $case.target -and $route.runtimeEnvironment -ceq 'Production' -and
-            ($route.runnerLabels -join '/') -ceq "self-hosted/Windows/X64/$($case.target)") "Wrong route for $($case.tag)."
+            $route.runnerGroup -ceq $case.group -and -not $route.Contains('runnerLabels')) "Wrong route for $($case.tag)."
     } else {
         Assert-Contract ($route.Count -eq 1) "Artifact-only tag $($case.tag) must not select an environment or runner."
     }

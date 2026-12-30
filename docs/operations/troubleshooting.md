@@ -6,7 +6,7 @@
 
 A failure before the Windows deployment job usually concerns the tagged source, producer job, package contract, shared source pin, release immutability or published digest. Check the hosted job summaries and the [release and toolkit reference](README.md#release-and-toolkit-reference). Keep published assets immutable. If a built release needs new bytes, qualify a new permitted tag.
 
-Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/tools/HostedScratch.ps1)
+Hosted package creation, publication and routing use the pinned toolkit's scratch selector. It verifies that `RUNNER_TEMP` is writable NTFS and falls back to the runner account's `LocalApplicationData` if needed, including when the temporary volume uses ReFS. If selection fails, check both locations for writable NTFS. [Pinned scratch selector](https://github.com/clcdpc/clc-deployment/blob/a981e65ca4c9791a372d33523b3138974541c8f6/tools/HostedScratch.ps1)
 
 ## Persistent file logging
 
@@ -47,7 +47,7 @@ Use the [SSRS Web Deployment and Commissioning Guide](../clc-deployment.md) for 
 
 If hosted admission reports broader variables, remove both commissioning variable definitions from repository and organization scope, including empty definitions. For `Clc.RuntimeIdentity`, verify the selected target environment's `CLC_RUNTIME_ACCOUNT` and check the local pool identity and effective Windows logon rights after credential setup. [GitHub configuration](../clc-deployment.md#1-verify-github-configuration) · [IIS pool identity](../clc-deployment.md#configure-iis)
 
-For a blocked fresh Preview, inspect the toolkit's findings in the workflow summary. Check the selected certificate and competing IIS or HTTP.sys registrations for `Clc.HttpsBinding`. For `Clc.IisEnvironment`, inspect the reported environment selector and scope. A machine-level change may require an IIS service restart during maintenance. Preserve a partial fresh scaffold for administrator review. [Toolkit host setup](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/setup-guide.md)
+For a blocked fresh Preview, inspect the toolkit's findings in the workflow summary. Check the selected certificate and competing IIS or HTTP.sys registrations for `Clc.HttpsBinding`. For `Clc.IisEnvironment`, inspect the reported environment selector and scope. A machine-level change may require an IIS service restart during maintenance. Preserve a partial fresh scaffold for administrator review. [Toolkit host setup](https://github.com/clcdpc/clc-deployment/blob/a981e65ca4c9791a372d33523b3138974541c8f6/docs/setup-guide.md)
 
 For a blocked existing-host adoption, open the **Run the pinned host operation** step log. It contains the detailed findings, including when obsolete files remain in `Deployment`. Follow the [DEVWEB handoff](../clc-deployment.md#devweb-fresh-state-handoff) for the pilot.
 
@@ -70,9 +70,9 @@ Restore-ClcIisDeployment -ApplicationId ssrs-web -TargetId $targetId `
     -AttemptId $unresolvedAttemptId -Reason $incidentReference
 ```
 
-Restore verifies the backup and checks readiness for the previous managed release. For a failed first install it restores the original application files and leaves IIS stopped. An authorized repair-forward can instead use the verified package and the unresolved ID through `Invoke-ClcIisDeployment -RepairFromAttempt`. Persistent configuration, keys, logs, SQL and delivery state follow their respective operational procedures. [Toolkit retry and recovery](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/deployment.md#retry-and-recovery)
+Restore verifies the backup and checks readiness for the previous managed release. For a failed first install it restores the original application files and leaves IIS stopped. An authorized repair-forward can instead use the verified package and the unresolved ID through `Invoke-ClcIisDeployment -RepairFromAttempt`. Persistent configuration, keys, logs, SQL and delivery state follow their respective operational procedures. [Toolkit retry and recovery](https://github.com/clcdpc/clc-deployment/blob/a981e65ca4c9791a372d33523b3138974541c8f6/docs/deployment.md#retry-and-recovery)
 
-For HTTPS readiness failures, inspect `TlsFailure` against the selected hostname, certificate and chain, and `LocalConnectionFailure` against the active listener. For `IdentityMismatch`, compare the application ID, release ID, source commit and runtime environment with the authorized release. Read the startup logs when IIS returns HTTP 500 or 503. [Toolkit diagnostics](https://github.com/clcdpc/clc-deployment/blob/72583bddc8dc5d604efe8d8dfab139d2028a3040/docs/deployment.md#retry-and-recovery)
+For HTTPS readiness failures, inspect `TlsFailure` against the selected hostname, certificate and chain, and `LocalConnectionFailure` against the active listener. For `IdentityMismatch`, compare the application ID, release ID, source commit and runtime environment with the authorized release. Read the startup logs when IIS returns HTTP 500 or 503. [Toolkit diagnostics](https://github.com/clcdpc/clc-deployment/blob/a981e65ca4c9791a372d33523b3138974541c8f6/docs/deployment.md#retry-and-recovery)
 
 ### Live IIS acceptance
 

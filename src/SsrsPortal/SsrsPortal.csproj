@@ -7,7 +7,7 @@
   <ItemGroup>
     <PackageReference Include="Clc.Configuration" Version="[0.1.0-beta.7]" />
     <PackageReference Include="Clc.Logging" Version="[0.3.0-beta.1]" />
-    <PackageReference Include="Clc.Deployment.AspNetCore" Version="[0.1.0-beta.21]" />
+    <PackageReference Include="Clc.Deployment.AspNetCore" Version="[0.1.0-beta.23]" />
     <PackageReference Include="AngleSharp" Version="1.11.3" />
     <PackageReference Include="Cronos" Version="0.13.0" />
     <PackageReference Include="Dapper" Version="2.1.100" />

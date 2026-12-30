@@ -170,7 +170,7 @@ prove report filtering.
   package manifest. Follow the [release and toolkit reference](docs/operations/README.md#release-and-toolkit-reference).
 - Authorized DEV tags may select unmerged changes. Stable tags require protected `master` ancestry. Beta and
   RC publish artifacts only. Deployed DEV and Production both use the `Production` ASP.NET Core environment.
-- Use dedicated repository-scoped Windows runners for host operations in [initialization](.github/workflows/initialize-deployment.yml)
+- Use shared channel-specific organization runner groups for host operations in [initialization](.github/workflows/initialize-deployment.yml)
   and pinned shared deployment. [Commission](docs/clc-deployment.md) from protected `master` in ordinary
   target environments with `deployment: false`, application-derived IIS names, stopped fresh resources,
   optional HTTPS bindings using installed certificates and read-only host validation. Set IIS credentials

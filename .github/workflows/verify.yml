@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: clcdpc/clc-deployment
-          ref: 72583bddc8dc5d604efe8d8dfab139d2028a3040
+          ref: a981e65ca4c9791a372d33523b3138974541c8f6
           path: artifacts/clc-deployment
           persist-credentials: false
       - name: Read the exact SDK version and isolate its installation
